@@ -1,5 +1,9 @@
 # Universal player
 
+See the [character and gameplay guide](../../../DESIGN.md) for duplication,
+kit shaders and rigging, and [Godot sources](../../../art-source/quaternius/godot/README.md)
+for the original 65-joint models and their import instructions.
+
 The game uses this player by default. Append `?player=classic` to compare the
 original player on the same pitch.
 

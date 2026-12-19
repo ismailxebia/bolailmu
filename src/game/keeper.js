@@ -1,11 +1,12 @@
 import * as THREE from 'three';
 import { resolveCollisions, clampToBounds } from './colliders.js';
-import { rollDistance } from './ball.js';
+import { rollDistance, rollSpeedFor } from './ball.js';
 import { SHARK_SPEED } from './sharkShot.js';
 
 const G = 9.8;
 const CRADLE_HEIGHT = 1.18;
 const CRADLE_REACH = 0.235;
+const THROW_RELEASE = 0.68;
 const isSlowRoll = (ball) => ball.onGround && ball.speed < 2 && Math.abs(ball.vel.y) < 0.4;
 const clamp = THREE.MathUtils.clamp;
 const lerp = THREE.MathUtils.lerp;
@@ -190,6 +191,7 @@ export class Goalkeeper {
       parryDir: null,
       handTarget: null,
       throwPhase: -1,
+      throwStyle: 'overarm',
       grip: 0,
     };
 
@@ -256,6 +258,7 @@ export class Goalkeeper {
     this.torsoYaw = this.torsoPitch = this.torsoRoll = 0;
     this.recoilSide = this.recoilLegs = this.recoilAmount = this.standUp = 0;
     this.throwReleased = false;
+    this.throwStyle = 'overarm';
     this.hasHandTarget = false;
     this.grip = 0;
     this.lowCatch = false;
@@ -520,7 +523,31 @@ export class Goalkeeper {
   _prepareThrowTarget() {
     const spread = (this.rng() - 0.5) * 3.4;
     this.throwTarget.set(0, 0, clamp(spread, -this.field.halfWidth * 0.25, this.field.halfWidth * 0.25));
+    this.throwStyle = 'overarm';
     this.throwReleased = false;
+  }
+
+  // Decide once, after settling. A roll should clear the box without putting
+  // the ball at the striker's feet. Keep the same bearing for both deliveries.
+  _chooseThrow(player) {
+    const dx = this.throwTarget.x - this.pos.x;
+    const dz = this.throwTarget.z - this.pos.z;
+    const toCenter = Math.hypot(dx, dz);
+    if (toCenter < 7) return;
+    const exit = this.field.halfLength - this.field.penaltyDepth;
+    const distance = clamp((this.pos.x - exit + 3) * toCenter / Math.max(1, -dx), 6.5, 11.5);
+    const fx = dx / toCenter, fz = dz / toCenter;
+    let space = 1;
+    if (player) {
+      const x = player.pos.x - this.pos.x, z = player.pos.z - this.pos.z;
+      const along = clamp(x * fx + z * fz, 0, distance);
+      const lane = Math.hypot(x - along * fx, z - along * fz);
+      space = smooth(3, 7, Math.hypot(x, z)) * smooth(1.6, 3.8, lane);
+    }
+    if (this.rng() < 0.45 * space) {
+      this.throwStyle = 'roll';
+      this.throwTarget.set(this.pos.x + fx * distance, 0, this.pos.z + fz * distance);
+    }
   }
 
   _releaseThrow(ball) {
@@ -528,12 +555,20 @@ export class Goalkeeper {
     const dx = this.throwTarget.x - ball.pos.x;
     const dz = this.throwTarget.z - ball.pos.z;
     const dist = Math.hypot(dx, dz) || 1;
-    // Aim the first landing ~74% of the way to center so bounce + roll finishes right around midfield.
-    const airDist = dist * 0.74;
-    const T = clamp(airDist / 10.8, 0.9, 1.72);
-    const vh = clamp(airDist / T, 7.5, 16.5);
-    const vy = clamp((ball.R - ball.pos.y + 0.5 * G * T * T) / T, 4.2, 8.2);
-    ball.vel.set((dx / dist) * vh, vy, (dz / dist) * vh);
+    if (this.throwStyle === 'roll') {
+      // Release just above the grass. Let gravity cover the last centimeters
+      // and account for that free travel before grass friction takes over.
+      const fallTime = Math.sqrt(2 * Math.max(0, ball.pos.y - ball.R) / G);
+      const speed = rollSpeedFor(dist, 4) / (1 + 0.85 * fallTime);
+      ball.vel.set(dx / dist * speed, 0, dz / dist * speed);
+    } else {
+      // First landing ~74% of the way to center, with room for bounce and roll.
+      const airDist = dist * 0.74;
+      const T = clamp(airDist / 10.8, 0.9, 1.72);
+      const vh = clamp(airDist / T, 7.5, 16.5);
+      const vy = clamp((ball.R - ball.pos.y + 0.5 * G * T * T) / T, 4.2, 8.2);
+      ball.vel.set(dx / dist * vh, vy, dz / dist * vh);
+    }
     ball.impact = null;
     this.throwCD = 0.85;
     this.saveCD = 0.45;
@@ -1110,7 +1145,7 @@ export class Goalkeeper {
       this.settledTime = planted ? this.settledTime + dt : 0;
       if (this.settledTime >= 0.52) {
         this.goalClaimed = false;
-        this.throwReleased = false;
+        this._chooseThrow(player);
         this._setState('throw');
       }
     } else if (this.state === 'throw') {
@@ -1118,19 +1153,10 @@ export class Goalkeeper {
       this.vel.multiplyScalar(Math.exp(-dt * 12));
       const targetYaw = Math.atan2(this.throwTarget.x - this.pos.x, this.throwTarget.z - this.pos.z);
       this.yaw = wrap(this.yaw + wrap(targetYaw - this.yaw) * clamp(dt * 14, 0, 1));
-      throwPhase = clamp(this.stateTime / 0.78, 0, 1);
-      // Smooth athletic weight shift: coil side-on, arch back slightly, then whip forward.
-      const wind = smooth(0, 0.44, throwPhase) * (1 - smooth(0.46, 0.72, throwPhase));
-      const whip = smooth(0.48, 0.74, throwPhase) * (1 - smooth(0.76, 1.0, throwPhase));
-      this.torsoYaw = -0.68 * wind + 0.24 * whip;
-      this.torsoPitch = -0.09 * wind + 0.16 * whip;
-      this.torsoRoll = -0.1 * wind + 0.08 * whip;
-      if (this.stateTime >= 0.78) {
-        this.torsoYaw = 0;
-        this.torsoPitch = 0;
-        this.torsoRoll = 0;
-        this._setState('guard');
-      }
+      const duration = this.throwStyle === 'roll' ? 1.04 : 1.12;
+      // Sample the actual release pose even on a long frame.
+      throwPhase = Math.min(this.stateTime / duration, this.throwReleased ? 1 : THROW_RELEASE);
+      if (throwPhase >= 1) this._setState('guard');
     } else if (this.state === 'kick_clear') {
       rigMode = 'alert';
       const kt = this.character.kickTime;
@@ -1373,6 +1399,7 @@ export class Goalkeeper {
     rs.parryDir = this.parryDir;
     rs.handTarget = handTarget;
     rs.throwPhase = throwPhase;
+    rs.throwStyle = this.throwStyle;
     rs.grip = this.grip;
     rs.scoop = scoop;
     rs.fall = fall;
@@ -1384,7 +1411,7 @@ export class Goalkeeper {
     if (rigMode === 'throw' && !this.throwReleased) {
       this.character.rig.getThrowBallPos(ball.pos);
       ball.vel.set(0, 0, 0);
-      if (throwPhase >= 0.68) this._releaseThrow(ball);
+      if (throwPhase >= THROW_RELEASE) this._releaseThrow(ball);
     }
     // Gloves can also reach a nearly stationary ball between physics ticks.
     if (this.state === 'dive' || this.state === 'knee_scoop') {

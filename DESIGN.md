@@ -1,0 +1,534 @@
+# Bola Ilmu · Character, gameplay and shader guide
+
+**To add a player, start with the [fitted Universal character](src/assets/universal/player.gltf.json).** Call `createCharacter` once per actor. Customize that instance and keep the 53-joint rig, four locomotion clips and boot contact checks intact. For a player with a different kick or visual effect, follow the [new shot workflow](#new-shot). Use the [65-joint source assets](art-source/quaternius/godot/README.md) for body edits or a future Godot port.
+
+This guide covers the new keeper deliveries and the game systems inherited from [976d651](https://github.com/ismailxebia/bolailmu/commit/976d651e82be539676cdc54383f771d9ee32bbb0). It identifies optional examples and source assets separately. When changing a value or the order of operations, update the relevant tests and section here. Use the linked functions to locate code as line numbers change.
+
+## Find your task
+
+| Task | Start here | Also check |
+|---|---|---|
+| Duplicate a player or create an opponent | [02 · Duplication](#duplication) | [06 · Frame order and ball ownership](#frame) |
+| Locate the original models and Godot files | [01 · Asset sources](#assets) | [Godot notes](art-source/quaternius/godot/README.md), [joint map](art-source/quaternius/rig-map.json) |
+| Change the kit, number, skin, face, hair or gloves | [03 · Appearance](#kit) | [09 · Shader quality](#shader) |
+| Replace a mesh or prepare a rig in a 3D editor | [04 · Rigging and export](#rig) | [Rig equivalence tests](tests/character.test.js) |
+| Fix running, dribbling, foot placement or kicking | [05 · Movement and ball control](#movement) | [06 · Physics](#frame) |
+| Change goalkeeper decisions, catches or throws | [07 · Goalkeeper](#keeper) | [08 · Ultimate saves](#ultimate) |
+| Give a new player a different kick or effect | [08 · New shot workflow](#new-shot) | [02 · Duplication](#duplication), [05 · Contact](#movement) |
+| Change the camera, sound or water | [08 · Sharky Shot](#ultimate) | [09 · Rendering costs](#shader) |
+| Test on another device or track down a regression | [10 · Verification](#verification) | [11 · Troubleshooting](#diagnosis) |
+
+### Run a fresh checkout
+
+Use a Node.js version supported by the Vite release in [package-lock.json](package-lock.json). The current range is `^20.19.0 || >=22.12.0`. Run these commands from the project root. On a fresh checkout, `npm ci` installs the locked dependencies. If the correct dependencies are already installed, start the server directly.
+
+```sh
+npm ci
+npm run dev
+```
+
+Open the URL printed by Vite. Start with `?map=park&cam=low&time=day&style=normal&debug` and compare it with `?map=kampung&cam=low&time=night&style=anime&q=low&debug`. The `?player=classic` option changes only the controlled player. The goalkeeper still uses Universal.
+
+## 01 · Asset sources and project layout
+<a id="assets"></a>
+
+| What you need | Where to find it | Contents and scope |
+|---|---|---|
+| Original body | [Quaternius Universal Base Characters](https://quaternius.itch.io/universal-base-characters), Standard edition. Local copy of [Superhero_Male_FullBody.gltf](art-source/quaternius/godot/body/Superhero_Male_FullBody.gltf) | Body, eyebrows, eyes and 65 joints. This glTF contains no animation clips. The archive path is `Base Characters/Godot - UE/`. |
+| Reference game rig | [src/assets/player.gltf.json](src/assets/player.gltf.json) | Classic mannequin from the [Universal Animation Library](https://quaternius.itch.io/universal-animation-library). Supplies 53 joints, inverse bind matrices and four clips. Keep it as the test reference. |
+| In-game player and goalkeeper body | [src/assets/universal/player.gltf.json](src/assets/universal/player.gltf.json) | Fitted mesh with embedded buffers, skeleton and animations. The game can animate it directly without retargeting 65 joints each frame. |
+| Runtime textures | [skin.jpg](src/assets/universal/skin.jpg), [hair.jpg](src/assets/universal/hair.jpg), [eyes.png](src/assets/universal/eyes.png) | `dressUniversal` loads the light skin, tinted hair and brown eyes separately. The [textures folder](art-source/quaternius/godot/textures/) contains the original high-resolution maps. |
+| Goalkeeper hair and facial features | [keeper-hair.gltf.json](src/assets/universal/keeper-hair.gltf.json) | One static mesh with a buzz cut, eyebrows and beard. Attaching it to `head-frame` makes it follow the head bone. |
+| Source rigs and variants | [Godot folder](art-source/quaternius/godot/) | Two bodies, eight rigged hair and facial parts, and eight static equivalents. Keep the folder layout, `.bin` files and textures together. These art sources live outside `src` and `public`. |
+| Licensing | [Standard kit license](art-source/quaternius/godot/LICENSE.txt), [runtime copy](src/assets/universal/LICENSE.txt), [asset notes](src/assets/universal/README.md) | Quaternius lists CC0 1.0 for the character kit. Document the source and license of each new asset separately. The kit license covers only the associated assets. |
+
+**Two files share a name.** `src/assets/player.gltf.json` is the classic reference. `src/assets/universal/player.gltf.json` is the default character. Both contain glTF 2.0 data. The `.json` suffix and `new URL(..., import.meta.url).href` in [character.js](src/game/character.js) let Vite emit them as build assets. Dropping the 65-joint art source into the default path would break bone, clip and material lookups.
+
+**History.** Use `git show --stat 8848410` for the original game and player, `e353c9e` for the Universal fit, `566c805` for the goalkeeper hair and rig, `4a8e1d2` for the grip and run, and `976d651` for the ultimate collision. The repository contains the finished meshes. The original fitting script, production Blender files and full animation library are unavailable here. Reuse the fitted mesh to reproduce the current silhouette exactly.
+
+**Moving between devices.** Copy the full project, including `art-source/`, `src/assets/`, `src/game/` and the lockfile. The `dist/` folder contains only the built application. All required paths are project-relative. The original computer's Downloads folder is unnecessary.
+
+## 02 · Duplicate a character independently
+<a id="duplication"></a>
+
+### Choose the actor's role
+
+| Role | Appearance factory | Controller |
+|---|---|---|
+| Controlled player | `await createCharacter()` | `new Player(character, colliders, bounds, map.start)` |
+| Another Universal player | `await createCharacter(undefined, 'universal')` | Create a separate controller. The explicit variant selects Universal even with `player=classic` in the URL. |
+| Idle NPC, spectator or preview | Same factory | Supply a pose and call `character.update` directly. Keep the actor outside ball control. |
+| Goalkeeper defending the right goal | `await createGoalkeeperCharacter()` | `new Goalkeeper(keeperCharacter, colliders, bounds, map.field)` |
+
+`createCharacter(loader, variant)` accepts a loader as its first argument. `createGoalkeeperCharacter(loader)` loads the body and hair in parallel. Each factory call builds its own `root`, `model`, bones, mixer, animation state and materials. The Universal body, hair and eyes of a single actor share a skeleton. Different actors need separate skeletons. `Player.pos` or `Goalkeeper.pos` points to the same vector as `root.position`. Use `.copy` or `.set` to preserve that reference.
+
+### Example · Add a red-shirted NPC
+
+This optional example extends the current one-player, one-goalkeeper scene. Insert the first block into `init` in [main.js](src/main.js) after creating the goalkeeper and before `addLampLightToScene` and `tagScene`. The file already has the necessary imports.
+
+```js
+const extra = await createCharacter(undefined, 'universal')
+extra.root.name = 'red-player'
+extra.root.position.set(-4, 0, -3)
+extra.root.rotation.y = Math.PI / 2
+extra.root.updateMatrixWorld(true)
+extra.snapFeet()
+
+// Run the existing kit hook, then change only this actor’s jersey uniform.
+const mat = extra.material
+const applyOriginalKit = mat.onBeforeCompile
+const red = new THREE.Color('#ba303c')
+mat.onBeforeCompile = function (shader, renderer) {
+  applyOriginalKit.call(this, shader, renderer)
+  shader.uniforms.jersey.value = red
+}
+scene.add(extra.root)
+const extraPose = {
+  speed: 0, vel: new THREE.Vector3(), yawRate: 0,
+  accelFwd: 0, accelSide: 0, look: ball.pos,
+  carrying: false, touching: false
+}
+```
+
+Add the following line in `frame` immediately after `shot.update(realDt, dt)`. An ambient NPC uses world time to keep moving during the cinematic hold. Use `dt` for an actor that must stay synchronized with gameplay.
+
+```js
+if (worldDt > 0) extra.update(worldDt, extraPose)
+```
+
+The NPC should breathe and look toward the ball. Its jersey should be red, the player's yellow and the goalkeeper's green. This example adds no collisions, team logic, input, custom number or ability to win possession. To change the color after compilation, call `red.set('#1767cf')`. For a permanent kit system, pass per-actor data from the factory through `dressUniversal` to `applyKitShader`. The current API selects `player` or `keeper` and GLSL draws the shirt number.
+
+### If the NPC needs to run or compete for the ball
+
+1. Create a controller with the new character, a distinct spawn point and the active map's `colliders` and `bounds`. `Player.update(dt, input, camera, ball)` updates the rig internally. Remove the direct `extra.update` call for that actor.
+2. Supply independent `{x, y, sprint, charging}` input. The `x,y` axes are camera-relative. For AI moving in world space, project its direction onto the camera's right and forward axes as in [player.js](src/game/player.js), or separate input conversion from locomotion. Reusing a joystick for both actors produces mirrored commands.
+3. Use the rig and a simple path controller for an NPC that only moves. `Player._control` can take possession even with zero input. Before adding more competitors, define who owns the ball and whose touch wins a tie. The current system tests one attacker against one goalkeeper.
+4. Keep one `Ball` per match. Capture one starting position, select valid contacts, integrate ball physics once, then handle keeper contact. When the keeper holds the ball, cancel planned touches for every attacker. Extend body separation, keeper targeting, resets, energy and camera focus to handle the active player.
+5. Prioritize grass marks by distance and importance. `createTrail` accepts at most eight stamps per frame. Reserve room for the ball and effects. Add a test with two players reaching the ball simultaneously before treating multiplayer possession as complete.
+
+**Keep actor state independent.** Calling `Object3D.clone(true)` on `root` and reusing old mixer, controller or bone references can couple the actors. If you add caching, keep an undressed template in bind pose and call `SkeletonUtils.clone` from `three/addons/utils/SkeletonUtils.js` on the entire subtree before dressing it. Clone mutable materials and any geometry you plan to reshape, especially the keeper sleeves. Rebuild the material hooks and rig for each actor. Retain shared textures until the last user releases them. Trigger a kick on one actor and check that the other actor's bones, jersey and foot anchors stay independent.
+
+## 03 · Kits, numbers, faces and accessories
+<a id="kit"></a>
+
+### How the game assembles a Universal character
+
+[character.js](src/game/character.js) loads the raw scene, sets the `model` scale, calls [dressUniversal](src/game/universalKit.js), builds the `root → model` hierarchy, updates world matrices and then measures the rig. The player scale is `0.91` and the keeper scale is `0.95`. The kit coordinates below refer to the mesh before that scaling.
+
+| glTF material | Runtime mesh | Vertices / triangles | Surface |
+|---|---|---:|---|
+| `player-kit` | `player-body` | 8,437 / 15,014 | Skin and shader-drawn kit details, roughness 0.72 |
+| `player-hair` | `player-hair` | 1,403 / 2,285 | Side-parted hair and eyebrows, double-sided, roughness 0.78 |
+| `player-eyes` | `player-eyes` | 556 / 768 | Eyes, roughness 0.34, no shadow casting |
+| `keeper-hair` from a separate file | `keeper-hair` | 1,708 / 2,848 | Static mesh with a material created by the keeper factory |
+
+`dressUniversal` finds every `SkinnedMesh` and looks up `parts` by `mesh.material.name`. Register a fourth material before introducing it, or keep a rigid accessory in a separate static mesh. All three skinned meshes receive shadows. `frustumCulled = false` keeps limbs visible when they move beyond the initial pose bounds. In the browser, color maps use `SRGBColorSpace`, `flipY = false` and `RepeatWrapping`. The Node tests skip this texture loading when there is no DOM. Inspect UVs, color and shading in a browser.
+
+### Colors and graphics
+
+- The player uses `KIT` in [outfit.js](src/game/outfit.js). The keeper uses `KEEPER_KIT` in [universalKit.js](src/game/universalKit.js). The palette maps to shader uniforms as `shirt → jersey`, `trim → navy`, `shorts → shorts`, `sock → whiteKit`, `boot → cleats` and `sole → sole`, plus `gloveMain` and `gloveAccent`. `whiteKit` also colors stripes, laces and the number border. Give socks a separate uniform if only they should change.
+- In that order the player colors are `#f0b33a`, `#22345c`, `#22345c`, `#f3efe6`, `#e0573b` and `#f4efe4`. The keeper colors are `#20b47f`, `#142a30`, `#1c2833`, `#e9f6ef`, `#1e242b` and `#eef4f0`. Keep the global palettes unchanged when customizing one actor.
+- The Universal player's skin and hair materials in `parts` use tints `0xffffff` and `0x594238`. The keeper uses `KEEPER_KIT.skin` and `KEEPER_KIT.hair`. Changing `KIT.skin` alone affects the classic character. For individual eye color, edit that actor's `player-eyes` material.
+- The fitted geometry already defines the collar, sleeves, shorts, socks and boots. `applyKitShader` captures `vKit = position` at `<begin_vertex>` before skinning. After `<map_fragment>`, `footballKit(vKit, diffuseColor.rgb)` draws patterns from those original coordinates. The number follows the bending back without sliding across the shirt. Changes to thickness and silhouette require geometry edits.
+- Use `edgeAt` with `fwidth` and `stripe` to keep fine lines legible at a distance. The sign of `p.x` selects a side. Use `abs(p.x)` for symmetry. The chest mask uses `z` around `+0.02` and the back mask uses about `-0.05`. `squadNumber(vec2(-p.x, y))` reverses the horizontal axis for a viewer behind the player. Distance functions based on `octagon` draw player number 10 and keeper number 1 without fonts. The number's vertical center is near `1.27`.
+- To support per-player numbers, pass a separate number uniform from the factory into `applyKitShader` and use it to select digit shapes. Keep `isKeeper` responsible for keeper-specific details. Actors can share a program when only uniform values differ. If GLSL source, defines or shader structure change, update `customProgramCacheKey` and recompile. Check contrast in daylight and at night.
+
+| Area | Reference in `footballKit` and the geometry |
+|---|---|
+| Boots and socks | Boot branch at `y < 0.18`, sock-to-skin boundary at `0.45`, lower-leg branch up to `0.575` |
+| Shorts and torso | Shorts start near `0.688`, jersey transition at `0.977`, skin above `1.56` |
+| Sleeves | `sleeveEnd = 0.355` for players and `0.672` for keepers. `fitLongSleeves` smooths Y/Z positions and normals where `0.255 < abs(x) < 0.69` and `y >= 1.29`. It preserves UVs, indices and weights. Skipping it leaves a raised ring at the old short-sleeve hem. |
+| Badge | `crest` sits on the actor's left near `(0.082, 1.358)`. Check front and back views as the arm rotates. |
+
+### Head and gloves
+
+`head-frame` is a group under `DEF-head`. It gets its initial transform from `skeleton.boneInverses[i].decompose(...)`. Accessories already positioned in the body's bind space can attach directly to this frame. Align assets centered on the head's local origin before attaching them. Use a rigid attachment for a part that follows one bone and skinning for hair or clothing influenced by several bones.
+
+The keeper hides `player-hair`, removes it from the active mesh list, attaches `keeper-hair` to `head-frame` and reuses the hair map. `attachKeeperGloves` adds palm and back pads to `DEF-handL/R` and cuffs to the parent forearms. That adds three meshes per hand, giving the keeper nine active meshes. Fingers remain free to curl. Check both pads, the cuff and the shader's hand color together. Visual pad size and collision capsule radius are independent.
+
+**Classic character.** `dressBody` combines two mannequin parts, reshapes them with `shapeBody` and rebinds the skeleton. `dressHead` builds hair and facial details. The classic shader uses `vBind`, uniforms such as `kShirt` and a roughness patch. Changes confined to this code leave the Universal geometry untouched. Compare both variants with identical input and camera settings.
+
+## 04 · Rigging and mesh preparation
+<a id="rig"></a>
+
+**Coordinates.** Use meters and seconds. World Y points up, X runs along the pitch and the side camera looks from +Z. In mesh space +Z is forward and +X is anatomical left. `yaw` is in radians. The world forward vector is `(sin(yaw), 0, cos(yaw))`. At `yaw = π/2` the actor attacks toward +X. `feet[0]` is left and `feet[1]` is right. The separate `side` convention uses `+1` for left and `-1` for right. Camera preset `pitch` values are in degrees.
+
+### Mapping 65 joints to 53
+
+The full [rig-map.json](art-source/quaternius/rig-map.json) uses **raw glTF names** on both sides. `GLTFLoader` strips periods from names before runtime lookups with `getObjectByName`. The examples below show the left side. Mirror the same convention for the right.
+
+| Godot source | Game glTF | Three.js runtime |
+|---|---|---|
+| `root`, `pelvis` | `root`, `DEF-hips` | `root`, `DEF-hips` |
+| `spine_01` through `spine_03` | `DEF-spine.001` through `DEF-spine.003` | `DEF-spine001` through `DEF-spine003` |
+| `neck_01`, `Head` | `DEF-neck`, `DEF-head` | `DEF-neck`, `DEF-head` |
+| `clavicle_l`, `upperarm_l`, `lowerarm_l`, `hand_l` | `DEF-shoulder.L`, `DEF-upper_arm.L`, `DEF-forearm.L`, `DEF-hand.L` | `DEF-shoulderL`, `DEF-upper_armL`, `DEF-forearmL`, `DEF-handL` |
+| `index_01_l`, `middle_02_l`, `thumb_03_l` | `DEF-f_index.01.L`, `DEF-f_middle.02.L`, `DEF-thumb.03.L` | `DEF-f_index01L`, `DEF-f_middle02L`, `DEF-thumb03L` |
+| `thigh_l`, `calf_l`, `foot_l`, `ball_l` | `DEF-thigh.L`, `DEF-shin.L`, `DEF-foot.L`, `DEF-toe.L` | `DEF-thighL`, `DEF-shinL`, `DEF-footL`, `DEF-toeL` |
+
+`ball_l/r` denotes the ball of each foot. Each hand's five `*_04_leaf_*` joints merge into their respective `03` joints. Both `ball_leaf_*` joints merge into `DEF-toe.L/R`. Those 12 merges account for the difference. The 53 joints include `root`. Count `skins[0].joints` separately from scene nodes.
+
+### Prepare a replacement mesh
+
+For a kit or head change, follow [section 03](#kit). Use this procedure when the body shape needs to change.
+
+1. Keep the reference character in bind pose. Compare hip height, leg lengths, shoulder orientation, palms, ankles and boot tips. Fit the new mesh to the reference armature. The name map records joint correspondence only. Local rotations, segment lengths and rest poses can differ between rigs.
+2. Keep the reference skeleton, hierarchy, `skin.joints` order, inverse bind matrices and four clips from the 53-joint model. Preserve the `Rig` transform. Automatic axis conversion on export can disrupt hip motion. `createRig` reads component index 2 of the local `DEF-hips.position` track when calculating the mean hip height of a clip.
+3. For each vertex, remap `JOINTS_0` from the source skin index to the source name, then through the joint map to the destination skin index. Sum weights that land on the same parent. Retain the four largest influences, normalize to 1 and fill unused slots with valid indices of zero weight. Inspect unweighted vertices manually. Raw glTF node numbers and skin joint indices address different arrays.
+4. Keep `POSITION`, `NORMAL`, `TEXCOORD_0`, `JOINTS_0` and `WEIGHTS_0` aligned. Preserve UV seams when adding hem loops. Transfer weights to new vertices from the underlying surface. Check shoulders, armpits, elbows, crotch, knees and fingers at extreme angles. Recompute normals after reshaping.
+5. Export a separate variant with three primitives and the expected material names. Include all buffers. The current runtime expects JSON with embedded data URIs and loads color textures in the factory. A raw glTF that references a relative `.bin` needs separate handling in Vite.
+6. Compare the result with the classic reference using [character.test.js](tests/character.test.js). The tests require the same 53 joints in order, matching inverse binds, valid weights whose sum differs from 1 by less than `1e-5`, and identical bone `matrixWorld` values over 144 frames. Extend coverage to each new variant and keep the original test fixture.
+
+### Animation layers
+
+[createRig](src/game/rig.js) runs while the model is still in bind pose. It records thigh and shin lengths, rest orientations, foot height and head references. Scaling afterward requires fresh measurements and adjustments to reach and collision volumes.
+
+| Layer | Behavior to preserve |
+|---|---|
+| Clips | `Idle_Loop`, `Walk_Loop`, `Jog_Fwd_Loop`, `Sprint_Loop`. The rig copies clips and drops `root.*` tracks, scale tracks and all position tracks except `DEF-hips.position`. The controller moves the actor across the pitch. |
+| Synchronization | Idle advances independently. `gait.phase` and `STRIKE` offsets drive the three moving clips. Phase 0 is left foot strike and 0.5 is right. `gait.cad` measures steps per second. A full cycle takes two steps. `CAD_V/CAD_F` yields 2.75 steps/s at 4 m/s and 3.5 at 6.4 m/s. |
+| Blending | Walk blends to jog at 1.5–2.4 m/s, then to sprint at 4.4–6.0 m/s. `restoreClean → mixer.update → saveClean` prevents procedural rotations accumulating each frame. Include newly modified bones in the appropriate restore step. |
+| Torso | Acceleration drives forward lean and turning drives lateral lean. While carrying the ball, `upright` distributes the correction 75% and 25% across two lower spine segments. `glance` and the head target direct the gaze. Adjust this layer if the player hunches during a dribble. |
+| Feet | Foot anchors are in world space. `solveLeg` uses two-segment inverse kinematics (IK), lowers the hips as needed and releases each foot in small steps when turning. `feet[i]` exposes `pos`, `yaw`, `planted`, `t` and `side`. The foot API projects `pos.y` onto the ground. Read the actual bones for 3D contact. |
+| Kick | The `K` curves control pelvis, chest, lean, thigh, knee, ankle and swing direction. `ARM` balances the hands in chest space. Tune these curves together with the support foot and inspect the result from several angles. |
+
+After teleporting, call `player.place(x,z,yaw)` or `keeper.reset()`. These reset foot anchors and related state. For a mesh preview, update world matrices before `snapFeet()`. Calling it every frame cancels kicks and restarts stride transitions.
+
+## 05 · Movement, dribbling and kicking
+<a id="movement"></a>
+
+[Input](src/game/input.js) tracks held controls and one-shot actions. `poll()` returns direction and strength. `consume(...)` reads a trigger once. [Player](src/game/player.js) converts input to movement, plans steps and requests contact. The [rig](src/game/rig.js) creates the pose and invokes callbacks. [Ball](src/game/ball.js) owns the shared position and velocity.
+
+| Action | Implementation |
+|---|---|
+| Movement | WASD or arrow keys move relative to the camera. Full speed is 4 m/s or 6.4 m/s with Shift. The turn limit falls from 13 to 4.8 rad/s as speed increases. Braking is 15 m/s² on a turn and 9 m/s² when input stops. |
+| Touch | A fixed joystick in the lower left uses a pointer separate from the canvas. Dead zone 0.12. Sprint starts above 0.92 normalized input magnitude. A second finger can move the camera, kick or tap the ultimate meter. Test `pointercancel` and `lostpointercapture`. |
+| Space or kick button | Power `p` reaches full charge in 0.8 s and releases automatically at 1.2 s. Horizontal speed at release is `9 + 12p` m/s. Initial vertical speed is `1.6 + 3.8p²` m/s. Sprint adds 2 m/s horizontally and 0.6 m/s vertically. |
+| Q or meter button | `shot.request(...)` checks eligibility and queues a right-footed shot at the opposing goal. |
+| R | Cancels the shot, planned touch, kick queue and charge. Resets the ball and keeper. The player stays in place. Spent energy stays spent. |
+
+### Dribble touch cycle
+
+1. `_control` checks the area around the feet. The ball must be low (`y < R + 0.12`), within 0.9 m, more than 0.05 m forward, less than 0.6 m to either side and moving at a relative speed below 7 m/s. The player must be clear of cooldowns and kick swings. `hasBall` signals close control while the ball remains free to roll.
+2. Control ends when the ball rises, moves beyond 1.8 m or exceeds 7.5 m/s relative speed once the recent-touch protection expires. `touchedT` gives a 0.4 s grace period so a sprint touch can roll ahead.
+3. `_kind` chooses `push` to drive forward, `trap` to stop on input release or `drag` for a reversal beyond roughly 1.75 radians. `_mark` targets a point `R + 0.08` behind the ball for a push and its upper surface for a trap or drag. `dragT` suppresses leg pushes for 0.45 s. `turnT` allows half a second for the turn.
+4. `gait.phase` and `cad` determine the free foot and swing arrival time. The normal running window is 0.06–0.22 s. On starts and turns, check reach earlier with `ball.predict` and `_hipsRun`. `character.touch(index, touchC, at, callback)` retains a reference to the continuously updated world target. IK guides the foot in and releases it over 0.08 s.
+5. `_play` checks reach from the body again, up to 0.8 m for a push and 0.72 m for a trap or drag. `_runAhead` predicts body direction. `rollSpeedFor` solves for the rolling speed needed to reach the next stride target. Look ahead about two steps, 1.7 at sprint speed and 1.3 when preparing a kick, turn or stop. Drag speed is capped at 3 m/s. Keep the ball mesh independent of the foot hierarchy.
+
+### Kick timing and sprint failures
+
+| Stage | Conditions and consequences |
+|---|---|
+| Queue | `Player.requestKick(opts)` rejects overlapping kicks. The queue waits up to 0.55 s for the player to reach the predicted ball position at `KICK_HIT`. Check distance, lateral offset, momentum and direction before committing. |
+| Select foot | Normal kicks use ball side or stride phase. `foot: 'right'` locks Sharky Shot to the right foot. `strikeSide = -1` means right. The player turns toward the ultimate target via the shortest yaw path over 0.17 s. |
+| Plant | `startKick` cancels the pending dribble touch. `plantSpot` places the support foot beside the ball in 0.105–0.179 s depending on entry speed. The body has already advanced one tick when estimating contact distance. Preserve the `tau - dt` correction. |
+| Contact | Swing time clamps to `KICK_HIT = 0.26`. After IK, sample 65% of the way from the foot bone to the toe. Its 3D distance to ball center must be less than `ball.R + 0.115`. The callback receives a boolean once. `kickFired` means the check ran. `player.struck` records whether it connected that frame. |
+| Follow-through | `TOE_OFF = 0.34`, `KICK_LAND = 0.56` and `KICK_END = 0.64`. `character.kicking` becomes false at 0.56, while `kickTime` returns to -1 at the end of the cycle. The keeper rig shields the whole cycle from the guard overlay. |
+
+If Space sometimes misses during a sprint, watch `kickQueue.wait`, `touchPlan`, `character.kickTime`, `player.struck`, the instep-to-ball distance and `ballRadius`. Applying an impulse on keydown would launch the ball before the boot arrives.
+
+## 06 · Frame order, physics and ball ownership
+<a id="frame"></a>
+
+The order in [the main frame loop](src/main.js) determines the result. Preserve it when moving code between modules.
+
+```mermaid
+flowchart TD
+  A[Read input, reset and check possession] --> B[Queue Q, compute time steps and queue normal kick]
+  B --> C[Save the previous ball position]
+  C --> D[Player and rig resolve boot contact]
+  D --> E[Separate bodies and check leg pushes]
+  E --> F{Keeper holding or boot just connected?}
+  F -- No --> G[Run Ball.update once]
+  F -- Yes --> H[Run Goalkeeper.update and resolve bone contact]
+  G --> H
+  H --> I[Run SharkShot.update with real and simulation time]
+  I --> J[Update water, meter, grass, camera and world]
+  J --> K[Post-process, draw cut-in and restore camera]
+```
+
+| Clock | Consumers and rationale |
+|---|---|
+| `realDt = min(timer.getDelta(), 1/20)` | Elapsed time capped at 50 ms per frame. Drives cinematic timing, visual charge and water animation. The HUD uses this capped delta for fps. Use a profiler to measure longer stalls. |
+| `dt = shot.stepTime(realDt)` | Player, ball and keeper simulation. It can reach zero during the backswing hold. `player.update`, `ball.update` and `keeper.update` run only when `dt > 0` and their contact conditions allow it. |
+| `worldDt = realDt × shot.worldRate` | Grass, wind, birds, the wider world, camera and post-processing. During the backswing hold the world still runs at a minimum of 0.22×. The keeper's resistance sequence runs at 1×. |
+
+### Who can change the ball
+
+- `ball.pos` points directly to `ball.mesh.position`. `Ball.speed` measures XZ speed only. `onGround` allows heights through `R + 0.02`. [pitch.js](src/world/pitch.js) defines `BALL_R = 0.13` m. The player's body radius is 0.32 m and the keeper's is 0.34 m. Body separation in `main.js` is independent of ball collisions.
+- `player.ballRadius` normally measures 0.22 m. It drops to zero during a drag or a kick stride through `KICK_HIT + 0.055`. This prevents `pushFrom` knocking the ball aside just before contact.
+- `player.struck` skips ball integration for one frame so contact is visible. `keeper.holdingBall` prevents leg pushes and free integration, clears attacker possession, cancels queued kicks and stops charging. It applies during `resist`, `gather`, `hold`, `throw` before release and `pickup` after 0.22 s.
+- Call `prevBallPos.copy(ball.pos)` before the player or ball moves. The keeper tests the previous-to-current ball segment against the bones. Run `shot.update` after the keeper while `ball.impact` is still available. Effects read the result. Keep velocity changes out of shaders, cameras, UI and audio callbacks.
+
+### Physics and goal geometry
+
+[ball.js](src/game/ball.js) uses gravity of 9.8 m/s² and rolling deceleration `dv/dt = -0.85v - 0.25`. `rollDistance` predicts distance. `rollSpeedFor` solves the inverse by binary search. `predict(t, out)` assumes a flat rolling surface without airborne bounces or obstacles. When changing friction, update the prediction, integration and sprint tests together.
+
+`Ball.update` divides travel into steps of about 0.095 m, up to 22 substeps. [colliders.js](src/game/colliders.js) handles XZ capsules with height, posts, the sides and back of the net, and map boundaries. `_goalFrame` handles the crossbar and net depth at each height. `_impact` records the first impact of the tick. Narrow angles can still hit the post. A successful random roll must never teleport the ball across the goal line.
+
+| Map | Pitch | Goal width × height | Goal area / penalty area depth | Net depth at ground | Q radius |
+|---|---:|---:|---:|---:|---:|
+| [Taman](src/maps/park.js), [FIELD](src/config.js) | 50 × 32 m | 5.2 × 2.1 m | 3.5 / 9 m | 1.8 m | 20 m |
+| [Kampung](src/maps/kampung.js), `KFIELD` | 40 × 24 m | 3.5 × 1.85 m | 2.2 / 6 m | 1.1 m | 16 m |
+
+Use `map.field` for pitch dimensions and `map.bounds` for world movement limits. Reading Taman's `FIELD` directly on other maps gives incorrect distances. Register new maps in [maps/index.js](src/maps/index.js). Check `start`, `ground`, `trailRect`, `prepare`, `build`, `world.ballMesh`, `world.colliders`, environment data and resource cleanup.
+
+## 07 · Goalkeeper
+<a id="keeper"></a>
+
+[keeper.js](src/game/keeper.js) decides what to do, moves the body, resolves contact and controls possession. [keeperRig.js](src/game/keeperRig.js) builds on the base locomotion rig to pose the feet, torso, arms, wrists and fingers. Log three values together when diagnosing a bug. `keeper.state` is the action, `alertTier` is the level of readiness and `_rigState.mode` is the pose requested from the rig. For example, `rush` should appear as `run`. The current keeper defends +X. A second keeper at the other end also needs mirrored prediction, area checks, throw targets, goal tests and deflection directions.
+
+### Decisions and movement
+
+| State | Trigger and behavior |
+|---|---|
+| `guard`, `brace` | `homeX` starts 0.85 m in front of the goal line. In `relaxed`, the feet stay planted while the keeper watches play. Based on ball-to-goal distance, `alert` starts around 17 m and clears beyond 19.5 m. `brace` starts below 10 m and eases beyond 12.2 m. Attacker proximity, incoming speed and ultimate pressure also matter. |
+| Lateral correction | Ignore small changes as the ball moves between the attacker's boots. Begin adjusting when the gap exceeds 0.28 m in `alert` or 0.18 m in `brace`. Continue until only 0.065 m remains. `setFeet` anchors the support foot. |
+| `rush` | Covers the full penalty area, including the space between the two boxes. For a loose ball the keeper must be closer than the attacker. Ball horizontal speed must be below 7.5 m/s, height below 0.6 m and vertical velocity below 1.2 m/s. An attacker controls the ball when `hasBall` is true and the distance is under 1.8 m. Check save, clearance and throw cooldowns and the ultimate stage. A separate goal-area interception can also trigger `rush` or `kick_clear`. |
+| `knee_scoop` | Run toward the ball, brake, bend the knees and lower the hands before collecting it. `isSlowRoll` requires ground contact, speed below 2 m/s and absolute vertical velocity below 0.4 m/s. In `rush` with a grounded ball below 4 m/s, `_canScoop` predicts 0.25 s ahead relative to the braking point and body direction. |
+| `dive` | `_predictGoalCross` estimates where the ball will reach a plane 0.65 m in front of the goal line. The keeper can shuffle if the ball is still reachable on foot. When diving, check the choice of `two_high`, `mid_catch`, `low_collapse` or `full_parry`. For a low central ultimate both hands come down early. |
+| `gather → hold` | Start at the contact point. For a low catch, close the gloves for 0.14 s and lift over 0.70 s in an arc that clears the knee. The ball settles against the chest at 1.18 m high and 0.235 m forward. A field pickup allows a backstep of up to 0.55 m. |
+| `hold → throw` | Once the keeper faces the target and remains planted below 0.05 m/s for 0.52 s, choose one delivery. See [delivery selection](#deliveries) for the overarm and rolling motions. |
+| After conceding | `slump → retrieve_goal → pickup → hold → throw`. Wait for any contest or fall to end. Retrieve the ball from the net and leave the goal zone before throwing. `goalClaimed` prevents duplicate scoring. |
+| Heavy impact | `resist` may precede `knockback → recover`. After a heavy impact, allow at least 0.75 s and wait for ground contact, then blend the get-up over 1.22 s. `followRebound` lets the keeper pursue a loose rebound when possible. |
+
+### Contact and grip
+
+1. `_collideBall` uses `closestSegments` to sweep the path from `prevBallPos` to the current ball position against 13 world-space capsules from `getCapsules`. They cover two torso segments, the head, four arm segments, two gloves and four leg segments. A recorded post or net impact takes priority over an ultimate contest. A single endpoint test can miss a ball moving at 38 m/s.
+2. `getHandPos` samples along the wrist-to-middle-finger line. The usual glove radius is 0.165 m. Ordinary kneeling scoops use a tighter 0.085 m palm radius. A normal shot needs relative speed under 14.5 m/s to be catchable. Below 0.62 m, the keeper must be reaching in `knee_scoop` or `dive`, the glove must make contact and the hand must be less than 0.20 m above the contact point. A shin block deflects the ball.
+3. `cupBall` sets targets on both sides of the ball. `solveArm` controls elbow direction and shoulder reach. `orientGlove` turns the palm toward the ball. Check both hands in world space after posing. On runs, restore the base finger pose after the mixer and damp both grips toward `desiredCurl = 1.04` radians. Open the hands as they reach. Accumulating extra rotations across frames causes finger flicker.
+4. During distribution, derive the ball from the posed throwing glove. A second interpolation makes it lag behind. Inspect the wrist, thigh, chest and turf from the side and behind the goal.
+
+### Choosing and animating a delivery
+<a id="deliveries"></a>
+
+The keeper makes one decision per possession. `_prepareThrowTarget` sets a small random spread around midfield and resets `throwStyle` to `overarm`. The keeper faces that direction while carrying the ball out or taking a backstep. Once planted for 0.52 s, `_chooseThrow(player)` considers a shorter target on the same bearing. Both deliveries use `state = 'throw'`. The separate `throwStyle` selects the pose and flight path. Hold that choice and target through follow-through even if the attacker moves.
+
+| Detail | `overarm` | `roll` |
+|---|---|---|
+| Selection | Default under pressure, when an attacker blocks the passing lane or when too close to midfield for a short target. Also available in open play. | Up to 45% on a clear lane. The chance falls as the attacker approaches the keeper or the proposed pass segment. It reaches zero within 3 m of the keeper or 1.6 m of the segment. |
+| Timing | 1.12 s total. Release at about 0.76 s. | 1.04 s total. Release at about 0.71 s. |
+| Preparation | Load the right leg, turn the chest, swing the right hand wide and back, and extend the left arm toward the target. Drive the right elbow up as the hips turn. | Take a longer left step, lower the hips, hinge forward and dip the right shoulder. Keep the left hand beside the lead knee and sweep the ball outside the right leg. |
+| Arm controls | `THROW_R`, `THROW_L` and `THROW_POLE_R`. The palm turns from underneath to behind the ball. Follow through across the body. | `ROLL_R` and `ROLL_L`. Point the fingers down as the palm drives forward. Blend the wrist toward a world-space height near release to remove idle hip bob. |
+| Flight | Release above the shoulder. Aim the first landing roughly 74% of the way to midfield and let bounce and friction finish the play. | Target roughly 3 m past the penalty area, with a travel target of 6.5–11.5 m from the keeper. Release just above the turf with zero vertical velocity. `rollSpeedFor` sets the pace and accounts for the initial fall before grass drag takes over. |
+
+`keeperRig.js` evaluates arm curves as cubic Hermite splines in chest-relative coordinates, with keys in `[phase, left, up, forward]` order. Smooth tangents keep the wrist moving through intermediate keys. `setFeet` plants the left boot before the swing and raises the rear heel as weight transfers. The head counters torso twist to keep looking downfield.
+
+Both motions sample phase `THROW_RELEASE = 0.68` even if a long frame crosses that point. The rig poses the hand first. `getThrowBallPos` then derives the ball center from the actual right palm. `_releaseThrow` assigns velocity once, increments `stats.throws` and fires `onThrow`. After release the ball integrates freely while the arm finishes. The throw cooldown is 0.85 s. If the ball appears to detach, inspect the wrist pose and contact frame before adding any interpolation.
+
+For a repeatable test, inject `rng` through the `Goalkeeper` constructor. A constant 0.1 selects the roll on a clear lane and 0.8 selects the long throw. The first draw sets the aiming spread. The second decides the delivery. Keep this stub confined to tests.
+
+
+## 08 · Sharky Shot
+<a id="ultimate"></a>
+
+[SharkShot](src/game/sharkShot.js) controls `idle → windup → flight → outro → idle`. The keeper manages resistance inside `flight`. [main.js](src/main.js) connects input, timing, audio, camera, UI and effects. Keep the gameplay outcome independent of portrait or audio loading failures.
+
+### Energy, aim and probability
+
+- The meter stays visible throughout `idle`, including outside activation range. A full charge takes 12 m of shared travel with a grounded ball while `hasBall` is true, player speed exceeds 0.45 m/s and no kick is underway. Project ball velocity onto the player's movement and clamp it between zero and player speed. Standing still, chasing a loose ball or pressing it against a wall earns no energy.
+- `ready` requires full energy, a player within the radius and still on the field side of the opposing goal line, and no queued or active kick. The player may be running in any direction. The ball must be grounded, in play, within 2.15 m and either controlled or in front. Input in `main.js` also checks `!keeper.holdingBall`. Q and the touch button use the same request.
+- `request` captures the **player's** distance to the goal center when the request is accepted. It requests the right foot, turns the player toward the target and cushions the last touch from the wing through `settleDribble`. At `onContact`, aim again from the **ball's** actual position to the goal center. Consume energy only on valid contact. A miss or a ball leaving play before launch preserves the charge.
+- `radius = 0.8 × halfLength` keeps the same proportion on both pitches. `breakthroughChance = 1 − 0.5 × clamp(activationDistance / radius, 0, 1)`. The keeper calls `rng()` once on actual contact. The roll only decides whether the shot breaks through the defense. A goal still requires crossing the line inside the goal mouth. A tight angle can still hit a post.
+
+| Activation distance in Taman | In Kampung | Chance of breaking through on contact |
+|---:|---:|---:|
+| 20 m | 16 m | 50% |
+| 15 m | 12 m | 62.5% |
+| 10 m | 8 m | 75% |
+| 5 m | 4 m | 87.5% |
+
+### Synchronize the pose, launch and impact
+
+| Event | Behavior to preserve |
+|---|---|
+| `windup` | `stepTime` stops precisely at `kickTime = 0.18` animation seconds. Hold the pose and ball for `CUT_IN_TIME = 1.65` real seconds. `worldRate` stays at or above 0.22 so the environment keeps moving. The portrait and water use real time. Two fins orbit and converge on the ball. `charge` rises from 0 to 1 and follows the final swing to 1.1. |
+| Contact | Resume the swing at rate 0.48 until `KICK_HIT`. The water at the boot begins forming the fin before release. `ball.kick` launches a ground drive at 38 m/s. The origin, camera direction and water share the same contact point. Cinematic simulation speed ramps from 0.17 back to 1. |
+| `clash` | A planted keeper resists a low shot for 0.40 real seconds. The ball stays near the gloves, pressure builds and water keeps moving. `shot.rate` returns to 1. Zero ball velocity during `resist` must leave the effect running. If the keeper is diving, contact is above 0.5 m or the ball is already in goal, resolve immediately through `_resolveShark`. |
+| Breakthrough | Horizontal speed returns to 38 m/s with a small sideways deflection and 0.65 m/s vertical velocity. The keeper takes a knockback impulse of 4.8–7.6 depending on range. `drivenBack` prevents a second collision. |
+| Save | A firm block sends a live rebound in front of the keeper at 3.1–3.8 m/s. The keeper takes a 3.25 knockback impulse, falls, recovers and can chase the rebound. A diving fingertip deflection has its own `ultimate_graze` path. |
+| End | Outside resistance, `ball.impact`, 24 m of travel or a velocity projection below 1 m/s along the shot direction ends `flight`. Splash once where the water stops. The ball continues under physics. After 1.02 s of `outro`, `cancel` clears timers, the related queue entry, locked activation distance and clash. |
+
+[ShotCamera](src/camera/shotCamera.js) applies a temporary camera and restores it after rendering. Check wide and narrow layouts around aspect ratio 1.23. [cutIn.js](src/ui/cutIn.js) composites the `hiu-air.jpg` portrait and `sharky-shot.webp` title over the final image using premultiplied alpha. Keep the silhouette, boot and ball visible through the tear layout. Free camera, disabled follow, reduced motion and unavailable portrait assets skip the cinematic.
+
+[Ambience](src/audio/ambience.js) receives `onTear → cutIn()`, `onLaunch → surge()`, `onSplash → surge(true)`, `keeper.onImpact → glove(kind)` and `keeper.onGoal → goalNet()`. Time `sound-kick.mp3` to boot contact. Check the synthesized fallback and audio activation after the first user interaction. Listen for one sound per event, including on repeated renders.
+
+### Add a new player with a different shot
+<a id="new-shot"></a>
+
+**Current implementation.** The game has one controlled `Player`, one shared `Ball` and a single `new SharkShot(player, ball, saved.energy)` in [main.js](src/main.js). Creating a character gives it a visual rig. The controller and match initialization supply its kick and skill. There is no player roster, automatic skill registry or effect loader. The steps below describe how to extend the current implementation.
+
+#### Trace an existing kick first
+
+| Step | Space or touch kick | Q or touch ultimate |
+|---|---|---|
+| Input | [input.js](src/game/input.js) charges and emits `kick`. `main.js` reads `input.state.kickPower`. | `input.consume('ultimate')` checks keeper possession and calls `shot.request(cinematic)`. The meter reads the same shot object. |
+| Aim and plant | `player.requestKick` queues power and a contact callback. The controller uses stick direction or facing and chooses the natural foot. | `SharkShot.request` asks for `foot: 'right'` and `target`, locks the activation distance and can settle the last sprint touch. |
+| Start | [Player.update](src/game/player.js) predicts the ball, chooses the step, clears the touch plan and starts `character.kick`. | The same sequence calls `onStart(aimX, aimZ)` and enters `windup`. The cinematic may hold the backswing. |
+| Contact | [rig.js](src/game/rig.js) checks the boot at `KICK_HIT`. On a hit `onContact` calls `ball.kick` with speed and lift from the input. | On valid contact recalculate aim from the ball, consume charge, capture the origin, enter `flight`, call `ball.kick` once and fire `onLaunch`. On a miss use `onMiss` to exit without launch or energy cost. |
+| Travel and end | The normal ball and keeper collision rules apply. | The keeper can start a contest. After keeper resolution, `shot.update` records the effect position and handles the end condition. `drawShot` reads that state, then the camera and overlay render. |
+
+#### Pick the smallest change that fits the request
+
+| Request | Reuse | Change |
+|---|---|---|
+| Different uniform and the same skill | [Character duplication](#duplication), original controller and skill | Per-actor kit, head, portrait or number. Keep the same rig and clip data. |
+| New effect with the same speed, timing and save rules | Existing `SharkShot` simulation and contact callbacks | Select a different effect factory, portrait, title, audio and HUD copy for that player. Preserve the existing clock, outcome and charge flow. |
+| Different normal shot | Queue, stride planning, foot contact and standard keeper handling | Select the player's speed and lift calculation in the `input.consume('kick')` branch. Apply it inside the existing `onContact`. Test both tap and full charge, standing and sprinting. |
+| Different ultimate trajectory, energy or save behavior | Input, contact boundary, frame order and shared ball | Define the new skill's state, launch and end rules, update prediction and explicitly select the keeper response. Add an effect that follows those rules. |
+| Different kick animation | 53-joint skeleton, mixer cleanup, leg IK and physical contact check | Add a per-kick pose option through `requestKick → Player.update → character.kick → startKick`. Keep the current `K` and `ARM` curves as defaults for other actors. |
+
+#### Implementation checklist
+
+1. **Describe the new shot.** Record the player, control, foot, aim, charge cost, allowed range, pose, contact timing, horizontal speed, lift, curve, keeper response and effect end condition. Identify which values inherit existing behavior. A request for a new visual effect alone should leave the ball and save rules unchanged.
+2. **Bind the skill to the actor.** Use [section 02](#duplication) to create a separate character and controller. For a selectable player, choose the player profile during map initialization before constructing the skill, renderer and UI. Pass the active `Player` and shared `Ball` to the skill. If multiple actors coexist, keep charge and queued touches on their owners. Give only the player with a valid touch permission to launch the match ball. Keep the launching actor attached to an active shot through its ending.
+3. **Preserve the kick boundary.** Trigger the windup in `onStart` and the actual launch in `onContact`. A successful queue only reserves an attempt. A miss or canceled approach can end without a launch. Clear temporary effects, held poses and camera overrides on every exit. For a new swing, pass the pose choice from the queue into the existing `ch.kick` options. Adjust support foot, hip rotation, shoulder counterbalance, arm curves and follow-through as a set. If timing changes, update the prediction horizon, rig contact clamp, backswing pause and effect timing together.
+4. **Keep physics authoritative.** For a straight shot invoke [Ball.kick](src/game/ball.js) with the contact direction, horizontal speed and lift. For a curving or rising trajectory, apply the new acceleration in simulation time, update the keeper's `_predictGoalCross` to match and keep swept contact from `prevBallPos`. Preserve post, net and goal checks. A visual trail must follow the ball's actual arc. It cannot decide a goal.
+5. **Choose the keeper interaction explicitly.** [keeper.js](src/game/keeper.js) currently interprets `stage === 'windup'` and `stage === 'flight'` as Sharky Shot and uses `SHARK_SPEED` for advance positioning and breakthrough. A new class using those stage names will inherit the shark contest unless you separate that check. For different rules, route by a skill identifier or capability at each of those checks. Pass the skill's real speed and decide whether it supports `clash`, `resist`, deflection, catch or breakthrough. Preserve normal saves, cooldowns and single-contact resolution.
+6. **Connect visuals and sound.** Follow [sharkEffect.js](src/game/sharkEffect.js), [sharkGeometry.js](src/game/sharkGeometry.js) and [shark.js](src/shaders/shark.js) for the division between stage visibility, geometry and shader work. Build buffers and materials once per map. Update uniforms in the frame loop. Anchor windup effects at the player and ball, begin flight at contact, and keep a burst at the final impact point. Trigger sound once per event through [ambience.js](src/audio/ambience.js). Check any water-specific grass stamps and optional puddle hooks before reusing them for a dry effect.
+7. **Update all player-facing assets.** Review [index.html](index.html), [energy.js](src/ui/energy.js), [cutIn.js](src/ui/cutIn.js), the [tear shader](src/shaders/cutIn.js) and [shotCamera.js](src/camera/shotCamera.js). The current label, accessibility text, title image, portrait and kick sound are specific to the water shot. Supply local assets, record their provenance and retain the camera and reduced-motion fallbacks. Keep the boot visible at contact. Preserve the shared keyboard, touchscreen and assistive activation path.
+8. **Check lifetime and cost.** Reset charge and timers according to the skill rules. Inspect `cancel`, R, keeper possession, map changes and `destroy()`. The current map switch carries `saved.energy`. Decide whose charge persists before adding player switching. Release skill resources when the map is destroyed. Follow [section 09](#shader) for low-tier geometry and spray budgets, alpha tags, shadow behavior and the first visible frame.
+9. **Verify both the new skill and the original.** Cover misses, sprint approaches, both wings, range edges, energy consumption exactly once, keeper contact, post hits, rebounds, reset during charge, map switching and a second activation. Assert that the original player's pose, speed and keeper odds remain unchanged. Compare browser captures at windup, boot contact, first flight frame, impact and return to play.
+
+#### Example · Replace only the water effect for one player
+
+This is an integration sketch. `selectedProfile` and `createNewEffect` are proposed additions. Replace the current effect construction in `init` once the new factory exists. Keep the existing call in `frame`.
+
+```js
+const makeEffect = selectedProfile.effect === 'new-effect'
+  ? createNewEffect
+  : createSharkEffect
+const drawShot = makeEffect(scene, shared, env.skyUniforms, quality)
+
+// In frame, after keeper.update and shot.update
+drawShot(shot, renderer.domElement.height)
+```
+
+The factory returns one updater. Hide its group in `idle`. Follow `shot.charge` in `windup`, `shot.position` and `shot.dir` in `flight`, and the recorded impact during `outro`. Keep the shader clock moving while `shot.resisting` pins the ball. Respect `shot.pressure` and `shot.releaseAge` if retaining the existing struggle. For an effects-only change, run identical scripted inputs and keeper random draws with both renderers. Positions, velocities, energy, contacts and goal statistics should match at every tick.
+
+## 09 · Shader quality and rendering costs
+<a id="shader"></a>
+
+[detectQuality](src/core/quality.js) selects `low` on detected mobile devices, including iPads with a Macintosh user agent and multitouch. Other devices default to `high`. Use `?q=medium` to force the middle tier. Quality and the `normal` or `anime` art style are independent settings. Preserve poses, kit silhouettes, contact timing, shot direction and match outcomes across all settings.
+
+### Defaults by tier
+
+| Component | low | medium | high |
+|---|---:|---:|---:|
+| Grass blades per 8 × 8 m tile | 5,400 | 7,000 | 12,000 |
+| Blade width in meters | 0.054 | 0.052 | 0.044 |
+| Near / far LOD in meters | 22 / 65 | 28 / 80 | 32 / 95 |
+| Shadow map side length in pixels | 1,024 | 2,048 | 2,048 |
+| `shadowExtent` / `shadowRadius` | 45 / 2.5 | 48 / 3.5 | 50 / 4 |
+| Minimum / maximum adaptive pixel ratio | 0.75 / 1.5 | 0.85 / 1.5 | 1 / 2 |
+| Foliage / flower density | 0.65 / 0.60 | 0.85 / 0.80 | 1 / 1 |
+| Ambient particles | 110 | 180 | 260 |
+| Meters per grass trail texel | 0.20 | 0.125 | 0.125 |
+| Blades per rice hill | 5 | 7 | 8 |
+| Kampung water reflection | Sky gradient | 0.4 scale | 0.5 scale |
+| Anime sun rays | Off | On | On |
+| Normal / anime bloom | Off / off | Off / off | Off / half resolution |
+| Fin cross-section sides / spray particle cap | 12 / 340 | 22 / 920 | 22 / 920 |
+
+**Measure one change at a time.** Start with `?debug&q=low&pr=1&msaa=2`. The `shadow` parameter accepts `vsm` (default) or `pcf`. Use 512, 1024, 2048 or 4096 for `smap` and 0, 2, 4 or 8 for `msaa`. Antialiasing runs on the render target. The default request of four samples drops to two at initial pixel ratios of at least 1.75 unless the URL specifies a sample count. `tm=agx` and `tm=neutral` override ACES Filmic. `bloom=1` enables normal-style bloom. `blades` and `bw` control grass count and width.
+
+A positive `pr` locks the pixel ratio. Remove it to test adaptation. [main.js](src/main.js) starts at the lower of device pixel ratio and the tier ceiling. Below 50 fps on average, it tries a reduction of 0.25. If performance improves by less than 8%, it restores the previous resolution and prevents further reductions. Above 57 fps it can raise the ratio by 0.25. The algorithm waits between adjustments. The debug panel shows fps, pixel ratio, draw calls, triangles and shadow type. The 0.05 s cap on `realDt` can hide long stalls. Compare actual frame durations with a browser profiler on the same device.
+
+### From the mesh to the screen
+
+1. [universalKit.js](src/game/universalKit.js) records bind-pose coordinates before skinning and blends graphics and color into the material that Three.js lights. Treat albedo as sRGB and normals and masks as linear data. Test daylight, golden hour and night. Inspect shoulder seams, collar trim, numbers, skin boundaries, socks and grip during movement.
+2. Add every actor before `addLampLightToScene` in [night.js](src/world/night.js) and `tagScene` in [tags.js](src/post/tags.js). Each wraps the previous hook. Chain `onBeforeCompile` and `customProgramCacheKey`. Change the key when GLSL source changes. Use uniforms for per-actor colors. Materials added later need the same hooks applied once.
+3. Render target alpha carries object identity for outlines. Soft vegetation writes 0, terrain shares `0.5 + 1/128`, solids use `0.5 + id/128` with IDs 2–63 and sky writes 1. Water, nets and other transparent surfaces must preserve destination alpha when blending. Keep foliage alpha available for coverage. Inspect the lines between gloves and ball and between boots and grass.
+4. [postfx.js](src/post/postfx.js) runs `RenderPass` with a depth texture, [AnimePass](src/post/anime.js) for lines, light and haze when active, optional bloom and then `GradeOutputPass`. Use `HalfFloatType` when supported and `UnsignedByteType` as the fallback. Convert the final color once. Draw the cut-in after the composer. `setStyle` blends the environment and post-processing together over 0.6 s. The first two frames warm up additional passes.
+5. [shared.js](src/world/shared.js) shares uniform objects by reference. Update `.value` to keep consumers synchronized. [grass.js](src/world/grass.js) and the ground read trampling direction and strength from [trail.js](src/game/trail.js). Two half-float render targets alternate with up to eight stamps per frame. Without float target support, trampling is disabled. Allow for the separate costs of [rice](src/world/kampung/rice.js) and [Kampung water](src/world/kampung/water.js).
+6. `renderer.compileAsync` uses the composer's HDR target so the compiled variants match the first render. `cutIn.compile()` prepares the overlay. Test the first activation because hidden meshes can miss precompilation. On map changes, check `destroy()`, listeners, animation loops, textures, targets and unused materials.
+
+### Sharky Shot water
+
+[sharkEffect.js](src/game/sharkEffect.js) creates the effect group once per map. [sharkGeometry.js](src/game/sharkGeometry.js) builds the volumetric fin and bow waves. [shaders/shark.js](src/shaders/shark.js) generates the surface, flow, highlights and foam locally without a full-screen copy. The group follows the ball or impact point, faces local +X and rotates around Y by `-atan2(dir.z, dir.x)`. Layer 2 stays out of the Kampung reflection. The whole group is hidden in `idle`.
+
+| Render order | Part and visual check |
+|---|---|
+| 3 | `surface` connects the boot, ball and base of the fin. Check the water-to-ground boundary at low camera angles. |
+| 4 | `orbit` draws both fins with instancing. `fin` uses a closed volume with depth writes. Inspect the silhouette from both sides as the fins merge. |
+| 5 | Paired `wake` meshes follow the orbit through the first 1.38 m of launch. `bow` takes over the wave after that. |
+| 6–8 | `crown` rises as the water breaks, `spray` uses a single Points object and `impact` faces the camera at the collision. Limit transparent screen coverage to reduce overdraw. |
+
+- `uTime` carries real time from windup through flight and the ending. Layered noise, changing normals, Fresnel, sky reflection, sunlight glints, caustics and broken foam should remain visible while the ball is pinned. Check that bloom preserves the water's internal detail instead of washing it out.
+- `uLength = max(0, min(6.4, travel, gap − 0.65))` uses the player's separation projected along the shot direction. `uRise` unfolds the fin as that length grows from the ball radius to 1.84 m. `uSheetLength` maintains the low foam. Inspect the last frame before launch and the first frames afterward for gaps or intersections with the player.
+- `uPressure` builds during the contest. `uRelease` drives a release wave over 0.21 s and `uBurst` reaches one in 0.89 s. Keep the burst at the impact location as the ball rebounds.
+- On `low`, halve the grid segments on each axis. Flight spray uses about 56% of capacity. Resistance and the final burst can use the entire pool. Preserve shape and timing when reducing cost. Reuse buffers, materials and vectors. Profile before adding another full-screen pass.
+- **Local variation.** If the `puddles` module is present, its separate effect runs through `onSplash` and the frame loop. It falls outside the `976d651` reference. The fin, collisions and keeper decisions work independently of puddles.
+
+## 10 · Verification
+<a id="verification"></a>
+
+After installing dependencies, run the web checks from the repository root in this order. `npm run preview` serves the built application until stopped.
+
+```sh
+npm test
+npm run build
+npm run preview
+```
+
+| Check | Coverage in this version |
+|---|---|
+| [character.test.js](tests/character.test.js) · 2 | Bind pose, weights and equivalent bone transforms for classic and Universal models. |
+| [football.test.js](tests/football.test.js) · 21 | Control, sprinting, dribbling, boot contact, physics and skills. |
+| [keeper.test.js](tests/keeper.test.js) · 30 | Positioning, readiness, reach, collisions, hands, collection, delivery selection, release and ultimate contests on both maps. |
+| Vite and browser | The build checks module and asset resolution. Use a browser to check GLSL compilation, visuals, sound, multitouch and GPU cost. |
+
+The archive for a future Godot port can stay in `art-source/`. Web development and testing require no Godot installation.
+
+### Reproduce either outcome of an ultimate save
+
+Start a fresh test session with `?map=park&cam=low&debug`. Release all controls and wait for `window.__park?.ready`. Run this snippet once in the browser console. It resets positions, fills the meter and calls `request(true)` directly to exercise the cinematic path. The request still checks `shot.ready`. Test Q and touch input separately because the application also checks camera mode, accessibility settings, asset availability and keeper possession.
+
+```js
+{
+  const { player: p, keeper: k, ball: b, shot: s } = window.__park
+  s.cancel()
+  p.place(b.goal.halfLength - 11, 0, Math.PI / 2)
+  k.reset()
+  b.reset()
+  b.pos.set(p.pos.x + 0.6, b.R, 0)
+  s.energy = 1
+  const original = k.rng
+  k.rng = () => {
+    k.rng = original
+    return 0.10
+  }
+  if (!s.request(true)) {
+    k.rng = original
+    throw new Error('Check range, kick queue, ball position and energy')
+  }
+}
+```
+
+Inspect `window.__park.keeper.stats`, `window.__park.shot.clash` and `window.__park.shot.pressure`. Repeat in a fresh session with `return 0.99` to exercise the block. The original random function is restored after the first call. If you cancel before contact, reload the page. The test value only selects the outcome of a valid contact. Read `window.__park` again after changing maps to avoid stale references.
+
+### Visual and performance checks before handoff
+
+- **Characters.** Compare `?player=classic` and Universal from the same camera. Test idle, walking, sharp turns, sprinting, touches with both feet, braking, a tap and a full charge on Space, then Q during a sprint. Watch the support foot, arm swing, ball contact, follow-through and shirt number. With an extra NPC, verify independent poses and palettes.
+- **Goalkeeper.** Move the ball far away, then make small movements around the alert thresholds. Place a stationary ball and a slow roller between the goal area and penalty area. Repeat with the attacker closer. Look for an upright run, stable fingers, braking, gloves reaching the turf before the lift, a chest hold, a pause and release from the right hand. Try both deliveries. Check the guide arm, left plant and high release on the long throw. On the roll, look for a forward hinge, a low release and immediate ground travel without a hop.
+- **Ultimate.** Test just outside and inside the radial boundary, both wings, post and net impacts, a block, a breakthrough and a rebound. Watch both fins converge, water flow during resistance, splash placement and camera recovery. Repeat after a reset, a map change and a second activation.
+- **Devices.** Test desktop and mobile in portrait and landscape, free camera with a second finger, reduced motion, audio after the first interaction and 20, 60 and 120 fps where available. Check resizing and returning to a backgrounded tab. Confirm the meter stays visible outside the radius while activation stays disabled.
+- **Graphics.** Compare both maps on `low` and `high`, normal and anime, day and night. Check `medium` for reflections and transitions. Record device, browser, resolution, pixel ratio, map, style and time of day. Compare typical and worst frames on the same route before and after changes, including first activation, three repeats and a map switch. Check for WebGL errors, draw-call spikes and sustained growth in `renderer.info.memory`.
+
+## 11 · Troubleshooting and handoff
+<a id="diagnosis"></a>
+
+| Symptom | Check first |
+|---|---|
+| Model missing on another machine | Serve with Vite. Check filename case, relative paths, `src/assets` and build output. For a future Godot import, keep companion files together and use the archive verifier. |
+| T-pose, twisted arms or another actor moving in sync | Raw glTF names versus loader names, `skins[0].joints`, bind matrices, weight mapping, per-actor mixer and skeleton references. |
+| Both jerseys change together | Shared materials, the `jersey` uniform, `Color` references and the order of the kit, lamp and tag hooks. |
+| Ridges on keeper sleeves or sliding textures | `fitLongSleeves` before animation, hem normals, `vKit` coordinates before skinning and model scale. |
+| Feet flicker or slide | `snapFeet` only on setup or reset, `worldDt` versus `dt`, `update` frequency per actor, `adjusting` thresholds, `setFeet` and `_rigState.mode` transitions. |
+| Space misses after a sprint or Q uses the wrong foot | Log `kickQueue`, `touchPlan`, `hasBall`, `kickTime` and both feet relative to the ball before and at `KICK_HIT`. Identify any velocity writer after the callback. |
+| Keeper catches a low ball instantly while standing | Order of `prevBallPos`, `_canScoop`, capsule zone, palm height, `holdingBall` and `_enterCatch`. Test side and frontal approaches. |
+| Water separates from the boot or freezes during a save | `shot.charge`, `uLaunch`, `uRise`, `gap`, `shot.resisting` and `uTime`. Inspect one frame before and after contact. |
+| Dark lines on water, grass or hair | Alpha tags, coverage, blending, `depthWrite` and render order. Compare `style=normal` with `style=anime`. |
+| Slowdown only in Kampung or after switching maps | Reflection, rice, shadow and transparency costs and the number of active render targets. Check `destroy` cleanup and references to the old scene. |
+
+For behavior changes, include reproduction steps, expected results, code locations and a regression test. Record asset variants, licenses, rig or shader changes and the device checks actually performed. Update the relevant sections here. Keep art sources, runtime assets, build output and unrelated work separate when preparing a commit.

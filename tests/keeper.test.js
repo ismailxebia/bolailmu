@@ -120,7 +120,7 @@ test('goalkeeper overarm throw stays clear of head with natural elbow bend and o
   let minElbow = Infinity;
   let maxElbow = 0;
   let releaseHandY = 0;
-  for (let i = 0; i <= 48; i++) {
+  for (let i = 0; i < 90 && keeper.state === 'throw'; i++) {
     keeper.update(1 / 60, ball, null, null, ball.pos);
     keeperChar.root.updateMatrixWorld(true);
     const local = (name) => {
@@ -142,6 +142,94 @@ test('goalkeeper overarm throw stays clear of head with natural elbow bend and o
   assert.ok(maxLeftHandR < -0.1, `right hand crossed skull midline: left=${maxLeftHandR.toFixed(3)}m`);
   assert.ok(minElbow >= 75 && maxElbow <= 165, `unnatural elbow range: ${minElbow.toFixed(0)}°..${maxElbow.toFixed(0)}°`);
   assert.ok(releaseHandY >= 1.6, `expected overhead release, got y=${releaseHandY.toFixed(2)}m`);
+  assert.equal(keeper.state, 'guard');
+});
+
+test('keeper chooses a delivery once at the end of the hold and avoids rolling into pressure', async () => {
+  for (const [roll, ahead, offset, expected] of [
+    [0.44, 16, 0, 'roll'],
+    [0.46, 16, 0, 'overarm'],
+    [0.01, 1, 2, 'overarm'],
+    [0.01, 7, 0, 'overarm'],
+    [0.10, 7, 5, 'roll'],
+  ]) {
+    let draws = 0;
+    const { keeper, player, ball, tick } = await createMatch(parkMap, 0, () => ++draws === 1 ? 0.5 : roll);
+    player.place(keeper.pos.x - ahead, offset, Math.PI / 2);
+    ball.pos.set(keeper.pos.x - 0.25, 1.18, 0);
+    keeper._enterCatch(ball);
+    for (let i = 0; i < 180 && keeper.state !== 'throw'; i++) tick();
+    assert.equal(keeper.state, 'throw');
+    assert.equal(keeper.throwStyle, expected);
+    const target = keeper.throwTarget.clone();
+    player.place(keeper.pos.x - 3, 0, Math.PI / 2);
+    for (let i = 0; i < 90 && keeper.state === 'throw'; i++) {
+      tick();
+      assert.equal(keeper.throwStyle, expected);
+      assert.deepEqual(keeper.throwTarget, target);
+    }
+    assert.equal(draws, 2, 'one spread and one decision per possession');
+    assert.equal(keeper.stats.throws, 1);
+    keeper.reset();
+    assert.equal(keeper.throwStyle, 'overarm');
+    assert.equal(keeper.throwReleased, false);
+  }
+});
+
+test('both deliveries step, follow the right glove through release and travel on distinct paths', async () => {
+  for (const map of [parkMap, kampungMap]) {
+    for (const fps of [20, 60, 120]) {
+      for (const low of [false, true]) {
+        const label = `${map.id} ${fps}fps ${low ? 'roll' : 'overarm'}`;
+        const { keeper, keeperChar, ball, player, tick } = await createMatch(map, 0, () => low ? 0.1 : 0.8);
+        player.place(0, 5, Math.PI / 2);
+        keeper.pos.z = low ? -1.8 : 1.8;
+        ball.pos.set(keeper.pos.x - 0.25, 1.18, keeper.pos.z);
+        keeper._enterCatch(ball);
+        const local = name => keeperChar.root.worldToLocal(
+          keeperChar.root.getObjectByName('DEF-' + name).getWorldPosition(new Vector3()));
+        let releases = 0, backswing = 0, guide = 0, peak = 0;
+        keeper.onThrow = () => { releases++; };
+        for (let i = 0; i < fps * 4 && !keeper.throwReleased; i++) {
+          tick(fps);
+          if (keeper._rigState.mode !== 'throw') continue;
+          assert.equal(keeper.throwStyle, low ? 'roll' : 'overarm', label);
+          const inGlove = keeperChar.rig.getThrowBallPos(new Vector3());
+          assert.ok(inGlove.distanceTo(ball.pos) < 1e-5, label + ' lost palm contact');
+          assert.ok(ball.pos.y >= ball.R, label + ' buried the ball');
+          backswing = Math.min(backswing, keeperChar.root.worldToLocal(ball.pos.clone()).z);
+          guide = Math.max(guide, local('handL').y);
+          if (!keeper.throwReleased) {
+            assert.ok(keeper.holdingBall && ball.vel.lengthSq() === 0, label);
+          }
+        }
+        assert.equal(releases, 1, label);
+        assert.ok(!keeper.holdingBall && ball.vel.x < -5, label);
+        assert.ok(backswing < -0.08, label + ' missing backswing');
+        assert.ok(local('footL').z > local('footR').z + 0.29, label + ' missing left step');
+        if (low) {
+          assert.ok(local('hips').y < 0.6, label + ' must bend to roll');
+          assert.ok(ball.pos.y < ball.R + 0.05 && ball.vel.y === 0, label);
+        } else {
+          assert.ok(guide > 1.32, label + ' missing guide arm');
+          assert.ok(ball.pos.y > 1.65 && ball.vel.y > 4, label);
+        }
+        for (let i = 0; i < fps * 4; i++) {
+          tick(fps);
+          peak = Math.max(peak, ball.pos.y);
+          if (low) assert.ok(ball.vel.y <= 0, label + ' bounced');
+        }
+        assert.equal(releases, 1, label);
+        if (low) {
+          assert.ok(peak < ball.R + 0.05, label);
+          assert.ok(ball.pos.x < map.field.halfLength - map.field.penaltyDepth, label);
+          assert.ok(ball.pos.x > 1 && ball.pos.distanceTo(keeper.throwTarget) < 0.55, label);
+        } else {
+          assert.ok(peak > 2.5 && ball.pos.x < map.field.halfLength * 0.5, label);
+        }
+      }
+    }
+  }
 });
 
 test('goalkeeper shifts posture across relaxed idle, alert, and brace tiers based on threat distance', async () => {

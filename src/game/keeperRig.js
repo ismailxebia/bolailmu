@@ -7,7 +7,7 @@ import { createRig } from './rig.js';
 // stay bit-identical, while adding:
 //  - athletic ready / brace crouch (keeps feet planted via 2-bone leg IK);
 //  - clavicle protraction + 2-bone arm IK for diving saves, catches, pickup,
-//    cradling, and overarm throws;
+//    cradling, overarm throws and underarm rolls;
 //  - palm-relative finger curl/splay across all finger chains;
 //  - pivot-around-hips airborne dive tilt, landing compression & ground slide;
 //  - directional hit recoil / Sharky Shot knockback & tumble;
@@ -29,45 +29,76 @@ const UP = new THREE.Vector3(0, 1, 0);
 
 const FINGER_NAMES = ['f_index', 'f_middle', 'f_ring', 'f_pinky', 'thumb'];
 
-// Piecewise smoothstep evaluation across [phase, x, y, z] keyframes.
+// Cubic Hermite with time-scaled tangents. The wrist must accelerate through
+// release instead of coming to a stop at each waypoint.
 function evalVecKeys(keys, p, out) {
-  if (p <= keys[0][0]) return out.set(keys[0][1], keys[0][2], keys[0][3]);
-  const last = keys[keys.length - 1];
-  if (p >= last[0]) return out.set(last[1], last[2], last[3]);
-  for (let i = 1; i < keys.length; i++) {
-    if (p <= keys[i][0]) {
-      const a = keys[i - 1];
-      const b = keys[i];
-      const s = smooth(a[0], b[0], p);
-      return out.set(lerp(a[1], b[1], s), lerp(a[2], b[2], s), lerp(a[3], b[3], s));
-    }
+  let i = 1;
+  while (i < keys.length - 1 && keys[i][0] < p) i++;
+  const a = keys[i - 1], b = keys[i];
+  const prev = keys[i - 2] ?? a, next = keys[i + 1] ?? b;
+  const span = b[0] - a[0];
+  const t = clamp((p - a[0]) / span, 0, 1);
+  const u = t * t * (3 - 2 * t);
+  const m0 = t * (1 - t) ** 2 * span / (b[0] - prev[0]);
+  const m1 = t * t * (t - 1) * span / (next[0] - a[0]);
+  for (let j = 1; j <= 3; j++) {
+    out.setComponent(j - 1, lerp(a[j], b[j], u) + m0 * (b[j] - prev[j]) + m1 * (next[j] - a[j]));
   }
-  return out.set(last[1], last[2], last[3]);
+  return out;
 }
 
-// Biomechanical overarm goalkeeper throw curves in untwisted body space
-// [phase, left, up, fwd] relative to chest (DEF-spine003).
+// Wrist offsets from the chest in the untwisted keeper frame [phase, left,
+// up, forward]. Open the chest and point with the free arm before driving
+// the right elbow over the shoulder and across the body.
 const THROW_R = [
-  [0.0, -0.13, -0.16, 0.34],
-  [0.18, -0.38, -0.04, 0.14],
-  [0.36, -0.46, 0.24, -0.06],
-  [0.52, -0.42, 0.42, -0.12],
-  [0.68, -0.26, 0.48, 0.24],
-  [0.82, -0.16, 0.18, 0.40],
-  [1.0, -0.14, -0.10, 0.34],
+  [0, -0.15, -0.15, 0.19],
+  [0.18, -0.39, -0.18, 0.11],
+  [0.38, -0.46, -0.10, -0.23],
+  [0.50, -0.44, 0.07, -0.42],
+  [0.60, -0.39, 0.41, -0.20],
+  [0.68, -0.29, 0.545, 0.26],
+  [0.77, -0.10, 0.15, 0.47],
+  [0.88, 0.03, -0.22, 0.32],
+  [1, -0.20, -0.38, 0.16],
 ];
 const THROW_L = [
-  [0.0, 0.13, -0.16, 0.34],
-  [0.22, 0.24, 0.02, 0.42],
-  [0.48, 0.28, 0.08, 0.48],
-  [0.68, 0.28, -0.08, 0.16],
-  [1.0, 0.26, -0.14, 0.26],
+  [0, 0.15, -0.15, 0.19],
+  [0.23, 0.30, 0.01, 0.44],
+  [0.43, 0.23, 0.23, 0.63],
+  [0.55, 0.26, 0.17, 0.57],
+  [0.70, 0.32, -0.12, 0.19],
+  [0.84, 0.38, -0.23, 0.06],
+  [1, 0.24, -0.36, 0.16],
 ];
 const THROW_POLE_R = [
-  [0.0, -0.90, -0.40, -0.15],
-  [0.48, -0.95, -0.18, -0.18],
-  [0.68, -0.82, 0.22, -0.05],
-  [1.0, -0.85, -0.45, -0.10],
+  [0, -0.44, -1, -0.6],
+  [0.38, -0.25, -0.75, -0.85],
+  [0.55, -1, 0.06, -0.24],
+  [0.68, -0.85, 0.22, 0.35],
+  [0.82, -0.94, -0.35, -0.08],
+  [1, -0.45, -0.65, -0.8],
+];
+
+// Low pendulum outside the right knee. The left glove balances above the
+// lead thigh while the right wrist sweeps forward close to the turf.
+const ROLL_R = [
+  [0, -0.15, -0.15, 0.19],
+  [0.21, -0.38, -0.23, 0.05],
+  [0.40, -0.48, -0.27, -0.39],
+  [0.52, -0.42, -0.41, -0.37],
+  [0.61, -0.37, -0.48, -0.15],
+  [0.68, -0.32, -0.49, 0.14],
+  [0.78, -0.28, -0.34, 0.51],
+  [0.90, -0.24, -0.22, 0.44],
+  [1, -0.22, -0.37, 0.18],
+];
+const ROLL_L = [
+  [0, 0.15, -0.15, 0.19],
+  [0.28, 0.32, -0.10, 0.39],
+  [0.52, 0.33, -0.19, 0.28],
+  [0.69, 0.32, -0.24, 0.13],
+  [0.84, 0.38, -0.24, 0.07],
+  [1, 0.24, -0.36, 0.16],
 ];
 
 export function createKeeperRig({ root, model, clips }) {
@@ -441,13 +472,19 @@ export function createKeeperRig({ root, model, clips }) {
     _gf.set(Math.sin(yaw), 0, Math.cos(yaw));
     _gl.set(_gf.z, 0, -_gf.x);
     const speed = st.speed ?? 0;
-    const half = 0.115 + 0.052 * alertW + 0.117 * braceW + 0.10 * kneeW + 0.052 * holdW;
+    // Keep the cradle stance through the wind-up so the back foot stays put.
+    const base = st.mode === 'throw' ? 1 - smooth(0.78, 1, st.throwPhase) : holdW;
+    const half = 0.115 + 0.052 * alertW + 0.117 * braceW + 0.10 * kneeW + 0.052 * base;
     const stride = smooth(0.06, 1.65, speed);
+    const phase = st.throwPhase ?? -1;
+    const roll = st.throwStyle === 'roll';
+    const step = smooth(0.14, 0.46, phase) * (1 - smooth(0.78, 1, phase));
+    const push = smooth(0.42, 0.68, phase) * (1 - smooth(0.75, 0.96, phase));
     approachW = damp(approachW, st.backstep ? stride : 0, 11, dt);
     for (const L of legs) {
       const support = L.side === st.kneeSide ? 0 : kneeW;
       L.home.copy(root.position).addScaledVector(_gl, L.side * (half + support * 0.075))
-        .addScaledVector(_gf, L.side * (0.018 + 0.065 * holdW) + support * 0.105);
+        .addScaledVector(_gf, L.side * (0.018 + 0.065 * base) + support * 0.105);
       L.home.y = L.ankleRest;
       if (!L.anchored || L.plant.distanceToSquared(L.home) > 1) {
         L.plant.copy(L.home);
@@ -501,6 +538,17 @@ export function createKeeperRig({ root, model, clips }) {
       if (speed < 0.04 && movingFoot !== i) L.plant.lerp(L.home, 1 - Math.exp(-dt * 10));
       _footPos[i].lerp(L.plant, stanceW);
       _qa.setFromAxisAngle(UP, yaw + L.side * 0.17).multiply(L.qF0);
+      // Plant the left boot before the swing. Keep the rear toes grounded
+      // as the heel rises, then let the lead foot step back into guard.
+      if (step > 0 && i === 0) {
+        _footPos[i].addScaledVector(_gf, step * (roll ? 0.34 : 0.26));
+        _footPos[i].y += 0.075 * Math.sin(Math.PI * step);
+      } else if (push > 0 && i === 1) {
+        const pitch = push * (roll ? 0.53 : 0.38);
+        _footPos[i].y += 0.14 * Math.sin(pitch);
+        _footPos[i].addScaledVector(_gf, 0.14 * (1 - Math.cos(pitch)));
+        _qa.premultiply(_qb.setFromAxisAngle(_gl, pitch));
+      }
       _footQ[i].slerp(_qa, stanceW);
       // Give the IK solver a stable bend plane, independent of any residual
       // foot locking in the shared locomotion rig.
@@ -574,7 +622,14 @@ export function createKeeperRig({ root, model, clips }) {
     const fall = st.fall ?? 0;
     const getUp = st.getUp ?? 0;
     const onBack = fall > 0 || getUp > 0;
-    const setMode = st.backstep || onBack || isGuardMode || mode === 'relaxed' || kneeling || mode === 'gather';
+    const throwing = mode === 'throw';
+    const rolling = throwing && st.throwStyle === 'roll';
+    const throwPhase = throwing ? st.throwPhase : 0;
+    const wind = smooth(0, 0.40, throwPhase) * (1 - smooth(0.45, 0.70, throwPhase));
+    const drive = smooth(0.37, 0.69, throwPhase) * (1 - smooth(0.76, 1, throwPhase));
+    const bend = rolling ? smooth(0.08, 0.62, throwPhase) * (1 - smooth(0.70, 1, throwPhase)) : 0;
+    const setMode = throwing || st.backstep || (mode === 'hold' && rawSpeed < 0.08)
+      || onBack || isGuardMode || mode === 'relaxed' || kneeling || mode === 'gather';
     // The keeper handles all set-position footwork, including small forward
     // and diagonal corrections. Only a genuine run uses the locomotion clips.
     // Keep the last walking step alive under the kneel. Switching to
@@ -669,6 +724,17 @@ export function createKeeperRig({ root, model, clips }) {
     torsoRoll = damp(torsoRoll, st.torsoRoll ?? 0, 14, dt);
     standUpBend = damp(standUpBend, st.standUp ?? 0, 10, dt);
 
+    // The rear leg loads first. Transfer the pelvis over the left boot,
+    // with a deeper hip hinge for the ground pass. Phase drives this layer
+    // directly so the release height is independent of frame rate.
+    const twist = (rolling ? -0.43 : -0.86) * wind + (rolling ? 0.16 : 0.35) * drive;
+    const hinge = 0.51 * bend + 0.12 * drive;
+    const forward = 0.17 * drive - 0.053 * wind;
+    const drop = dropCur + 0.062 * wind + 0.045 * drive + 0.26 * bend;
+    const yaw = torsoYaw + twist;
+    const pitch = torsoPitch + 0.36 * bend + 0.14 * drive - (rolling ? 0 : 0.11 * wind);
+    const roll = torsoRoll + 0.24 * bend + (rolling ? 0 : 0.10 * wind - 0.12 * drive);
+
     // Snapshot foot world transforms before lowering hips so planted cleats stay on turf.
     const grounded = !kicking && diveW < 0.15 && Math.abs(pitchCur) < 0.45 && Math.abs(rollCur) < 0.45 && liftCur < 0.08;
     if (grounded) {
@@ -682,16 +748,16 @@ export function createKeeperRig({ root, model, clips }) {
     applyBodyPivot(pitchCur, rollCur + bankCur, liftCur, getUp);
 
     // Spine lean, slump, recoil whip, and throw twist.
-    if (Math.abs(leanCur + torsoPitch + standUpBend) > 1e-4 || Math.abs(torsoYaw) > 1e-4 || Math.abs(torsoRoll) > 1e-4) {
-      rotBody(hips, Y, torsoYaw * 0.42);
+    if (throwing || Math.abs(leanCur + torsoPitch + standUpBend) > 1e-4 || Math.abs(torsoYaw) > 1e-4 || Math.abs(torsoRoll) > 1e-4) {
+      rotBody(hips, Y, yaw * 0.42);
       // Hinge at the hips so both gloves can meet the turf in front of
       // the support knee without stretching the elbows or hunching the neck.
-      rotBody(hips, X, kneeW * 0.48);
-      const totalPitch = leanCur - kneeW * 0.38 + torsoPitch + standUpBend * 0.5;
+      rotBody(hips, X, kneeW * 0.48 + hinge);
+      const totalPitch = leanCur - kneeW * 0.38 + pitch + standUpBend * 0.5;
       for (const s of spine) {
         rotBody(s, X, totalPitch / 3);
-        rotBody(s, Y, (torsoYaw * 0.58) / 3);
-        rotBody(s, Z, torsoRoll / 3);
+        rotBody(s, Y, (yaw * 0.58) / 3);
+        rotBody(s, Z, roll / 3);
       }
     }
 
@@ -740,13 +806,13 @@ export function createKeeperRig({ root, model, clips }) {
       head.getWorldQuaternion(_qa).multiply(headBindInverse);
       _vd.copy(Z).applyQuaternion(_qa);
       const curPitch = Math.asin(clamp(-_vd.y, -1, 1));
-      const pitchFix = clamp(lookPitch - curPitch, -0.75, 0.75);
+      const pitchFix = clamp(lookPitch - curPitch, -0.75 - 0.22 * bend, 0.75);
       _lt.set(0, 0, 1).applyQuaternion(_qm).setY(0);
       if (_lt.lengthSq() < 1e-6) _lt.set(0, 0, 1);
       _lt.normalize();
       _lt.crossVectors(UP, _lt).normalize(); // world horizontal left axis
       for (const [b, share] of [[neck, 0.35], [head, 0.65]]) {
-        _qa.setFromAxisAngle(UP, lookYaw * share);
+        _qa.setFromAxisAngle(UP, (lookYaw - twist * 0.84) * share);
         _qb.setFromAxisAngle(_lt, pitchFix * share);
         rotWorld(b, _qa.multiply(_qb));
       }
@@ -754,10 +820,10 @@ export function createKeeperRig({ root, model, clips }) {
 
     // Lower hips for crouch/brace/knee-scoop, then solve legs cleanly.
     const solveGuardFeet = grounded && stanceW > 0.005;
-    if ((grounded || onBack) && (dropCur > 1e-4 || solveGuardFeet)) {
-      if (dropCur > 1e-4) {
+    if ((grounded || onBack) && (drop > 1e-4 || solveGuardFeet)) {
+      if (drop > 1e-4) {
         hips.getWorldPosition(_va);
-        _va.y -= dropCur;
+        _va.add(_vb.set(0.044 * drive - 0.05 * wind, -drop, forward).applyQuaternion(root.quaternion));
         hips.parent.worldToLocal(_va);
         hips.position.copy(_va);
         hips.updateMatrixWorld(true);
@@ -845,7 +911,6 @@ export function createKeeperRig({ root, model, clips }) {
     spine[2].getWorldPosition(_chest);
 
     const ballTarget = st.handTarget || null;
-    const throwPhase = st.throwPhase ?? -1; // 0..1 when throwing
     const leadSide = st.diveSide ?? 1;
 
     // Arm IK weights & targets per state.
@@ -897,39 +962,50 @@ export function createKeeperRig({ root, model, clips }) {
         desiredCurl = lerp(0.08, 0.32, st.grip);
       }
 
-      // 5. Biomechanical overarm throw: smooth draw-back -> wide high L-pose -> over-shoulder whip -> follow-through.
-      if (throwW > 0.02 && throwPhase >= 0) {
-        const w = throwW;
-        // Left guide arm points toward midfield target, then tucks back at release.
-        evalVecKeys(THROW_L, throwPhase, _ve);
-        const tL = _targetL.copy(chestC)
-          .addScaledVector(_lt, _ve.x)
-          .addScaledVector(_up, _ve.y)
-          .addScaledVector(_f, _ve.z);
-        _pole.copy(_lt).multiplyScalar(0.82).addScaledVector(_up, -0.55).addScaledVector(_f, -0.15);
-        solveArm(arms[0], tL, _pole, w, false);
+      // 5. Drive both gloves from the same phase as the weight transfer.
+      if (throwing) {
+        const w = 1 - smooth(0.82, 1, throwPhase);
+        evalVecKeys(rolling ? ROLL_L : THROW_L, throwPhase, _ve);
+        _targetL.copy(chestC).addScaledVector(_lt, _ve.x)
+          .addScaledVector(_up, _ve.y).addScaledVector(_f, _ve.z);
+        _pole.copy(_lt).multiplyScalar(0.82).addScaledVector(_up, rolling ? 0.12 : -0.55)
+          .addScaledVector(_f, rolling ? -0.95 : -0.35);
+        solveArm(arms[0], _targetL, _pole, w, false);
 
-        // Right throwing arm stays clearly wide of the head & shoulder at all times.
-        evalVecKeys(THROW_R, throwPhase, _ve);
-        const tR = _targetR.copy(chestC)
-          .addScaledVector(_lt, _ve.x)
-          .addScaledVector(_up, _ve.y)
-          .addScaledVector(_f, _ve.z);
-        evalVecKeys(THROW_POLE_R, throwPhase, _vd);
-        _pole.copy(_lt).multiplyScalar(_vd.x)
-          .addScaledVector(_up, _vd.y)
-          .addScaledVector(_f, _vd.z);
-        solveArm(arms[1], tR, _pole, w, false);
-        // Rotate the throwing palm from under the ball to behind it
-        // as the elbow comes through. Open the fingers on release.
-        const turn = smooth(0.12, 0.66, throwPhase);
-        const guide = smooth(0.04, 0.37, throwPhase);
-        dorsal.copy(_up).multiplyScalar(-Math.cos(turn * 1.45))
-          .addScaledVector(_f, -Math.sin(turn * 1.45)).addScaledVector(_lt, -0.16).normalize();
-        fingersDir.copy(_f).multiplyScalar(1 - guide).addScaledVector(_lt, -guide * (1 - turn))
-          .addScaledVector(_up, turn).projectOnPlane(dorsal).normalize();
-        orientGlove(arms[1], w * (1 - smooth(0.68, 0.86, throwPhase)));
-        desiredCurl = lerp(0.32, 0, smooth(0.59, 0.7, throwPhase));
+        evalVecKeys(rolling ? ROLL_R : THROW_R, throwPhase, _ve);
+        _targetR.copy(chestC).addScaledVector(_lt, _ve.x)
+          .addScaledVector(_up, _ve.y).addScaledVector(_f, _ve.z);
+        if (rolling) {
+          // The animation clip adds a little hip bob. Aim the wrist in
+          // world height so the ball clears the turf by only a few cm.
+          const low = smooth(0.58, 0.68, throwPhase) * (1 - smooth(0.68, 0.77, throwPhase));
+          _targetR.y = lerp(_targetR.y, BALL_R + 0.137, low);
+          _pole.copy(_lt).multiplyScalar(-0.60).addScaledVector(_f, -0.92).addScaledVector(_up, -0.35);
+        } else {
+          evalVecKeys(THROW_POLE_R, throwPhase, _vd);
+          _pole.copy(_lt).multiplyScalar(_vd.x).addScaledVector(_up, _vd.y).addScaledVector(_f, _vd.z);
+        }
+        solveArm(arms[1], _targetR, _pole, w, rolling);
+
+        // Uncup the right hand from the cradle. On a roll, the fingers turn
+        // down and the palm pushes forward. Overarm, the fingers lead up.
+        const open = smooth(0, 0.30, throwPhase);
+        const turn = smooth(0.34, 0.68, throwPhase);
+        if (rolling) {
+          dorsal.copy(_lt).multiplyScalar(-1 + open).addScaledVector(_up, -0.36 + 0.62 * turn)
+            .addScaledVector(_f, 0.32 - 1.32 * open).normalize();
+          fingersDir.copy(_f).multiplyScalar(1 - open).addScaledVector(_up, 0.35 - 1.35 * open)
+            .addScaledVector(_lt, -Math.sin(open * Math.PI) * 0.65);
+        } else {
+          dorsal.copy(_lt).multiplyScalar(-1 + open * 0.86)
+            .addScaledVector(_up, -0.36 - 0.64 * open + 0.94 * turn)
+            .addScaledVector(_f, 0.32 * (1 - open) - turn).normalize();
+          fingersDir.copy(_f).multiplyScalar(1 - open).addScaledVector(_lt, -open * (1 - turn))
+            .addScaledVector(_up, 0.35 * (1 - open) + turn);
+        }
+        fingersDir.projectOnPlane(dorsal).normalize();
+        orientGlove(arms[1], w * (1 - smooth(0.68, 0.85, throwPhase)));
+        desiredCurl = lerp(0.32, 0.04, smooth(0.60, 0.72, throwPhase));
       }
 
       // 6. Four distinct airborne / ground dive styles matching the real goalkeeper reference photos:
