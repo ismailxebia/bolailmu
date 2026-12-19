@@ -127,7 +127,6 @@ export function createKeeperRig({ root, model, clips }) {
       la: pU.distanceTo(pF),
       lb: pF.distanceTo(pH),
       handLen: pH.distanceTo(pM) * 1.45,
-      restClavQ: clavicle.quaternion.clone(),
       restHandQ: hand.quaternion.clone(),
     };
   });
@@ -166,8 +165,8 @@ export function createKeeperRig({ root, model, clips }) {
   const extraSaved = [];
   for (const A of arms) {
     extraSaved.push({ b: A.clavicle, q: A.clavicle.quaternion.clone() });
-    extraSaved.push({ b: A.hand, q: A.hand.quaternion.clone() });
-    for (const fg of A.fingers) extraSaved.push({ b: fg.b, q: fg.restQ.clone() });
+    extraSaved.push({ b: A.hand, q: A.restHandQ });
+    for (const fg of A.fingers) extraSaved.push({ b: fg.b, q: fg.restQ });
   }
   const restoreExtra = () => {
     for (const s of extraSaved) s.b.quaternion.copy(s.q);
@@ -325,17 +324,22 @@ export function createKeeperRig({ root, model, clips }) {
   const dorsal = new THREE.Vector3();
   const fingersDir = new THREE.Vector3();
   function cupBall(A, center, low, grip, w) {
-    const tilt = lerp(0.42, 0.04, low);
-    const angle = lerp(0.52, -0.86, low);
+    const tilt = lerp(0.34, 0.04, low);
+    const angle = lerp(0.37, -0.86, low);
     dorsal.copy(_lt).multiplyScalar(A.side * Math.cos(tilt)).addScaledVector(_up, -Math.sin(tilt));
     fingersDir.copy(_f).multiplyScalar(Math.cos(angle))
       .addScaledVector(_up, Math.cos(tilt) * Math.sin(angle))
       .addScaledVector(_lt, A.side * Math.sin(tilt) * Math.sin(angle));
+    // Bring the palms around the front quarters as the elbows fold in.
+    // Rotate both axes together so the fingers stay tangent to the ball.
+    const wrap = -A.side * 0.39 * (1 - low) * grip;
+    dorsal.applyAxisAngle(_up, wrap);
+    fingersDir.applyAxisAngle(_up, wrap);
     const wrist = A.side > 0 ? _targetL : _targetR;
-    wrist.copy(center).addScaledVector(dorsal, BALL_R + 0.034 + 0.02 * (1 - grip))
+    wrist.copy(center).addScaledVector(dorsal, BALL_R + 0.034 + 0.008 * (1 - grip))
       .addScaledVector(fingersDir, -0.085);
-    _pole.copy(_lt).multiplyScalar(A.side * 0.82).addScaledVector(_f, -0.45)
-      .addScaledVector(_up, lerp(-0.78, 0.15, low));
+    _pole.copy(_lt).multiplyScalar(A.side * lerp(0.37, 0.82, low)).addScaledVector(_f, -0.45)
+      .addScaledVector(_up, lerp(-1, 0.15, low));
     solveArm(A, wrist, _pole, w, low > 0.1);
     orientGlove(A, w);
   }
@@ -346,8 +350,6 @@ export function createKeeperRig({ root, model, clips }) {
     _qb.setFromRotationMatrix(handBasis).multiply(A.bindHandQ);
     A.hand.getWorldQuaternion(_qa).slerp(_qb, w);
     setWorldQ(A.hand, _qa);
-    for (const fg of A.fingers) fg.b.quaternion.slerp(fg.restQ, w);
-    A.hand.updateMatrixWorld(true);
   }
 
   // Curl fingers inward toward the anatomical palm normal (works identically on L & R).
@@ -361,8 +363,15 @@ export function createKeeperRig({ root, model, clips }) {
     // cross(fwd, lat) * side gives outward dorsal/palmar normal consistently.
     _palmNorm.crossVectors(_palmFwd, _palmLat).multiplyScalar(A.side).normalize();
     _curlAxis.crossVectors(_palmFwd, _palmNorm).normalize();
+    // Tuck the thumb across the knuckles as the fist closes.
+    const tuck = smooth(0.34, 0.9, curlAmount);
     for (const fg of A.fingers) {
-      const mul = fg.isThumb ? 0.55 : fg.seg === '01' ? 0.85 : fg.seg === '02' ? 1.0 : 0.72;
+      if (fg.isThumb && fg.seg === '01') {
+        _qa.setFromAxisAngle(_palmNorm, -A.side * 0.35 * tuck);
+        rotWorld(fg.b, _qa);
+      }
+      const mul = fg.isThumb ? lerp(0.55, fg.seg === '01' ? -0.08 : 0.24, tuck)
+        : fg.seg === '01' ? 0.85 : fg.seg === '02' ? 1.0 : 0.72;
       _qa.setFromAxisAngle(_curlAxis, curlAmount * mul);
       rotWorld(fg.b, _qa);
     }
@@ -409,7 +418,7 @@ export function createKeeperRig({ root, model, clips }) {
   let pitchCur = 0;
   let rollCur = 0;
   let liftCur = 0;
-  let fingerCurl = -0.14;
+  let fingerCurl = 0.26;
   let torsoYaw = 0;
   let torsoPitch = 0;
   let torsoRoll = 0;
@@ -432,13 +441,13 @@ export function createKeeperRig({ root, model, clips }) {
     _gf.set(Math.sin(yaw), 0, Math.cos(yaw));
     _gl.set(_gf.z, 0, -_gf.x);
     const speed = st.speed ?? 0;
-    const half = 0.115 + 0.052 * alertW + 0.117 * braceW + 0.10 * kneeW;
+    const half = 0.115 + 0.052 * alertW + 0.117 * braceW + 0.10 * kneeW + 0.052 * holdW;
     const stride = smooth(0.06, 1.65, speed);
-    approachW = damp(approachW, (st.backstep || st.mode === 'approach') ? stride : 0, 11, dt);
+    approachW = damp(approachW, st.backstep ? stride : 0, 11, dt);
     for (const L of legs) {
       const support = L.side === st.kneeSide ? 0 : kneeW;
       L.home.copy(root.position).addScaledVector(_gl, L.side * (half + support * 0.075))
-        .addScaledVector(_gf, L.side * 0.018 + support * 0.105);
+        .addScaledVector(_gf, L.side * (0.018 + 0.065 * holdW) + support * 0.105);
       L.home.y = L.ankleRest;
       if (!L.anchored || L.plant.distanceToSquared(L.home) > 1) {
         L.plant.copy(L.home);
@@ -519,7 +528,7 @@ export function createKeeperRig({ root, model, clips }) {
     kneelTime = 0;
     movingFoot = lastFoot = -1;
     for (const L of legs) L.anchored = false;
-    fingerCurl = -0.14;
+    fingerCurl = 0.26;
     model.position.set(0, 0, 0);
     model.rotation.set(0, 0, 0);
     restoreExtra();
@@ -565,7 +574,7 @@ export function createKeeperRig({ root, model, clips }) {
     const fall = st.fall ?? 0;
     const getUp = st.getUp ?? 0;
     const onBack = fall > 0 || getUp > 0;
-    const setMode = st.backstep || onBack || isGuardMode || mode === 'relaxed' || kneeling || mode === 'approach' || mode === 'gather';
+    const setMode = st.backstep || onBack || isGuardMode || mode === 'relaxed' || kneeling || mode === 'gather';
     // The keeper handles all set-position footwork, including small forward
     // and diagonal corrections. Only a genuine run uses the locomotion clips.
     // Keep the last walking step alive under the kneel. Switching to
@@ -583,6 +592,14 @@ export function createKeeperRig({ root, model, clips }) {
       touching: false,
     });
 
+    // The source gait clips key different finger chains on each side.
+    // Start both gloves from the same neutral pose *after* the mixer,
+    // preserving the swinging forearms and a straight, relaxed wrist.
+    for (const A of arms) {
+      A.hand.quaternion.copy(A.restHandQ);
+      for (const fg of A.fingers) fg.b.quaternion.copy(fg.restQ);
+    }
+
     // Protect the ENTIRE 0..0.64s kick cycle (including follow-through after KICK_LAND)
     // so ready/guard overlays never blend awkwardly on top of the player kick animation.
     const kicking = baseRig.kickTime >= 0;
@@ -596,8 +613,8 @@ export function createKeeperRig({ root, model, clips }) {
 
     // Three natural goalkeeper alertness tiers + one-knee K-barrier scoop (Photo 4) + dives.
     relaxedW = damp(relaxedW, !kicking && mode === 'relaxed' ? 1 : 0, 6.5, dt);
-    alertW = damp(alertW, !kicking && (mode === 'alert' || mode === 'guard' || mode === 'rush') ? 1 : 0, 8.5, dt);
-    braceW = damp(braceW, !kicking && (mode === 'brace' || mode === 'approach') ? 1 : 0, 11, dt);
+    alertW = damp(alertW, !kicking && (mode === 'alert' || mode === 'guard') ? 1 : 0, 8.5, dt);
+    braceW = damp(braceW, !kicking && mode === 'brace' ? 1 : 0, 11, dt);
     // Ease into the drop from zero velocity. An exponential alone produces
     // its biggest angular change on the very first frame of the kneel.
     if (!kicking && kneeling) {
@@ -618,7 +635,7 @@ export function createKeeperRig({ root, model, clips }) {
     // Subtle athletic spring-bounce on the balls of the feet only when tense (brace & planted).
     const time = st.time ?? 0;
     const braceBounce = braceW * (1 - isMoving * 0.85) * (Math.sin(time * 7.2) * 0.5 + 0.5) * 0.01;
-    const shufW = isGuardMode || mode === 'approach' ? smooth(0.15, 2.6, rawSpeed) : 0;
+    const shufW = isGuardMode ? smooth(0.15, 2.6, rawSpeed) : 0;
     const targetDrop = kicking
       ? 0
       : kneeW * 0.415
@@ -746,7 +763,7 @@ export function createKeeperRig({ root, model, clips }) {
         hips.updateMatrixWorld(true);
       }
       if (solveGuardFeet) {
-        setFeet(dt, st, st.backstep || isGuardMode || mode === 'approach');
+        setFeet(dt, st, st.backstep || isGuardMode);
         if (kneeW > 0.001) {
           const kneelingLeg = legs[st.kneeSide === 1 ? 0 : 1];
           poseLegFK(kneelingLeg, 0.14, 1.66, 0.76, 0.20, kneeW);
@@ -833,7 +850,7 @@ export function createKeeperRig({ root, model, clips }) {
 
     // Arm IK weights & targets per state.
     if (!kicking) {
-      let desiredCurl = -0.14;
+      let desiredCurl = 0.26;
       const chestC = _chest;
 
       // 1. Alert / Brace guard arms: relaxed Idle_Loop handles far idle naturally with zero arm popping.
@@ -854,7 +871,7 @@ export function createKeeperRig({ root, model, clips }) {
           _pole.copy(_lt).multiplyScalar(A.side * 0.9).addScaledVector(_f, -0.25).addScaledVector(_up, -0.58);
           solveArm(A, t, _pole, w * lerp(0.68, 1.0, tense), false);
         }
-        desiredCurl = lerp(0.04, -0.24, tense);
+        desiredCurl = lerp(desiredCurl, lerp(0.24, 0.08, tense), w);
       } else if (relaxedW > 0.5 && alertW < 0.1 && braceW < 0.1) {
         desiredCurl = 0.08;
       }
@@ -1059,7 +1076,8 @@ export function createKeeperRig({ root, model, clips }) {
         desiredCurl = -0.22;
       }
 
-      fingerCurl = damp(fingerCurl, desiredCurl, 16, dt);
+      if (mode === 'run') desiredCurl = 1.04;
+      fingerCurl = damp(fingerCurl, desiredCurl, 18, dt);
       for (const A of arms) applyFingerCurl(A, fingerCurl);
     }
 

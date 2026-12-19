@@ -4,7 +4,9 @@ import { rollDistance } from './ball.js';
 import { SHARK_SPEED } from './sharkShot.js';
 
 const G = 9.8;
-const isSettled = (ball) => ball.onGround && ball.speed < 0.4 && Math.abs(ball.vel.y) < 0.4;
+const CRADLE_HEIGHT = 1.18;
+const CRADLE_REACH = 0.235;
+const isSlowRoll = (ball) => ball.onGround && ball.speed < 2 && Math.abs(ball.vel.y) < 0.4;
 const clamp = THREE.MathUtils.clamp;
 const lerp = THREE.MathUtils.lerp;
 const smooth = (a, b, x) => {
@@ -473,19 +475,24 @@ export class Goalkeeper {
     const dx = this.pos.x - ball.pos.x;
     const dz = this.pos.z - ball.pos.z;
     const dist = Math.hypot(dx, dz);
-    if ((dx < 0 && speed >= 0.4) || dist > 5 || ball.vel.y > 1.2) return false;
+    if (dist > 5 || ball.vel.y > 1.2) return false;
+    // Intercept a rolling pickup from the side as well as head-on.
+    // Compare its position when the gloves arrive to our braking point.
+    if (this.state === 'rush' && ball.onGround && speed < 4) {
+      const next = ball.predict(0.25, this._tmp2);
+      const x = next.x - this.pos.x - this.vel.x / 11;
+      const z = next.z - this.pos.z - this.vel.z / 11;
+      const reach = Math.hypot(x, z);
+      const ahead = x * Math.sin(this.yaw) + z * Math.cos(this.yaw);
+      return reach < 0.36 + 0.06 * Math.min(speed, 1) && ahead >= reach * 0.35;
+    }
+    if (dx < 0 || speed < 0.4) return false;
     const approach = (dx * ball.vel.x + dz * ball.vel.z) / Math.max(dist, 0.01);
-    if (approach < -0.15 || (speed < 0.4 && this.state !== 'rush')) return false;
-    if (speed > 0.4 && Math.abs(dx * ball.vel.z - dz * ball.vel.x) > speed * 0.42) return false;
+    if (approach < -0.15) return false;
+    if (Math.abs(dx * ball.vel.z - dz * ball.vel.x) > speed * 0.42) return false;
     const brake = Math.max(0, -(dx * this.vel.x + dz * this.vel.z) / Math.max(dist, 0.01)) / 11;
     const lead = 0.35;
     const travel = ball.onGround ? rollDistance(approach, lead) : approach * lead;
-    // For a stationary rebound, plant the last stride nearer than for a
-    // moving shot. The ball will not roll the last few centimetres to us.
-    if (speed < 0.4) {
-      const ahead = -dx * Math.sin(this.yaw) - dz * Math.cos(this.yaw);
-      return dist < 0.36 + brake && ball.pos.y < 0.32 && ahead >= dist * 0.93;
-    }
     if (dist > 0.43 + travel + brake * 1.25) return false;
     const t = clamp((dist - brake - 0.4) / Math.max(approach, 0.01), 0, lead);
     return ball.pos.y + ball.vel.y * t - 0.5 * G * t * t < 0.5;
@@ -597,7 +604,7 @@ export class Goalkeeper {
     // During a deliberate pickup a trailing boot may sweep through the
     // collision margin as the keeper plants. Only gloves can claim a
     // resting ball. Incoming rollers still collide with shins normally.
-    const pickingUp = !isShark && isSettled(ball)
+    const pickingUp = !isShark && isSlowRoll(ball)
       && (this.state === 'rush' || this.state === 'knee_scoop');
     if (pickingUp && this.state === 'rush') return false;
     const capsules = this.character.getCapsules(this._capsules);
@@ -791,14 +798,14 @@ export class Goalkeeper {
     const isSharkFlight = !!(shot && shot.stage === 'flight');
     const isSharkWindup = !!(shot && shot.stage === 'windup');
 
-    // Decide who can reach a resting ball before evaluating foot contact.
-    // A boot planted beside it should not knock it into our own goal.
+    // Judge the race before contact, including low balls slowing down
+    // between the six-yard line and the edge of the penalty area.
     const inBox = ball.pos.x >= this.field.halfLength - this.field.penaltyDepth
       && ball.pos.x <= this.field.halfLength && Math.abs(ball.pos.z) <= this.field.penaltyHalfWidth;
     const strikerDist = player ? Math.hypot(player.pos.x - ball.pos.x, player.pos.z - ball.pos.z) : Infinity;
     const controlled = player?.hasBall && strikerDist < 1.8;
-    const settled = isSettled(ball);
-    const loose = settled && inBox && !controlled
+    const slowRoll = isSlowRoll(ball);
+    const loose = inBox && !controlled && ball.speed < 7.5 && ball.pos.y < 0.6 && ball.vel.y < 1.2
       && Math.hypot(ball.pos.x - this.pos.x, ball.pos.z - this.pos.z) < strikerDist;
     if (loose && (this.state === 'guard' || this.state === 'brace') && !isSharkWindup && !isSharkFlight
       && this.saveCD <= 0 && this.kickCD <= 0 && this.throwCD <= 0) {
@@ -899,19 +906,19 @@ export class Goalkeeper {
       scoop = 1;
       this.vel.multiplyScalar(Math.exp(-dt * 11));
       // Stay facing the play if the ball has already passed the feet.
-      if (settled || ball.pos.x < this.pos.x - 0.22) {
+      if (slowRoll || ball.pos.x < this.pos.x - 0.22) {
         const yaw = Math.atan2(ball.pos.x - this.pos.x, ball.pos.z - this.pos.z);
         this.yaw = wrap(this.yaw + clamp(wrap(yaw - this.yaw), -2 * dt, 2 * dt));
       }
       this.handTarget.set(
-        settled ? ball.pos.x : clamp(ball.pos.x, this.pos.x - 0.39, this.pos.x + 0.1),
+        slowRoll ? ball.pos.x : clamp(ball.pos.x, this.pos.x - 0.39, this.pos.x + 0.1),
         clamp(ball.pos.y, ball.R, 0.47),
         clamp(ball.pos.z, this.pos.z - 0.42, this.pos.z + 0.42),
       );
       handTarget = this.handTarget;
       this.hasHandTarget = true;
       this.grip = 0.12;
-      if (this.stateTime >= 0.8 || (!settled && ball.pos.x > this.pos.x + 0.22) || (!isSharkFlight && !isSharkWindup && ballDist > 5)) {
+      if (this.stateTime >= 0.8 || (!slowRoll && ball.pos.x > this.pos.x + 0.22) || (!isSharkFlight && !isSharkWindup && ballDist > 5)) {
         this._setState('guard');
       }
     } else if (this.state === 'knockback') {
@@ -1001,7 +1008,7 @@ export class Goalkeeper {
       }
       // Close both gloves first, tuck the ball in, then rise with it.
       const secure = pickup ? 0.36 : low ? 0.14 : 0.035;
-      const end = secure + (low ? 0.60 : 0.32);
+      const end = secure + (low ? 0.70 : 0.32);
       const lift = smooth(secure, end, t);
       const tuck = smooth(pickup ? 0.28 : 0, secure + (low ? 0.14 : 0.24), t);
       scoop = low ? 1 - smooth(secure + 0.06, end - 0.12, t) : 0;
@@ -1009,10 +1016,11 @@ export class Goalkeeper {
       // Lift in an arc in front of the raised support knee. Pull the
       // gloves in toward the body only once the ball has cleared it.
       const clearance = low ? (0.15 + 0.135 * smooth(0, 0.16, lift)) * (1 - smooth(0.36, 0.94, lift)) : 0;
-      const reach = 0.30 + 0.06 * lift + clearance;
+      const close = low ? smooth(0.42, 1, lift) : lift;
+      const reach = lerp(0.30 + 0.06 * lift, CRADLE_REACH, close) + clearance;
       ball.pos.set(
         lerp(this._catchStart.x, this.pos.x + Math.sin(this.yaw) * reach, tuck),
-        lerp(this._catchStart.y, 1.04, lift),
+        lerp(this._catchStart.y, CRADLE_HEIGHT, lift),
         lerp(this._catchStart.z, this.pos.z + Math.cos(this.yaw) * reach, tuck),
       );
       ball.vel.set(0, 0, 0);
@@ -1112,11 +1120,11 @@ export class Goalkeeper {
         this._setState('guard');
       }
     } else if (this.state === 'rush') {
-      // Use the player's running gait for an uncontested pickup. Keep
-      // the low approach for a moving shot coming toward the keeper.
+      // Once committed, run with a normal arm swing all the way through
+      // the braking stride. Ball speed changes the pace, never the stance.
+      rigMode = 'run';
       const collect = !controlled && ball.pos.y < 0.68 && ball.speed < 14.5;
-      const running = collect && (settled || (this.followRebound && ball.speed < 1.5));
-      rigMode = running ? 'run' : collect ? 'approach' : 'rush';
+      const chase = collect && (loose || this.followRebound || slowRoll);
       if (isSharkWindup || isSharkFlight) {
         this._setState('brace');
       } else {
@@ -1130,15 +1138,16 @@ export class Goalkeeper {
           this._setState('guard');
         } else {
           const limit = this.followRebound || loose ? this.field.penaltyDepth : this.field.goalAreaDepth + 1.5;
-          const tx = clamp(predBall.x, this.field.halfLength - limit, this.field.halfLength - (running ? 0 : 0.35));
+          const tx = clamp(predBall.x, this.field.halfLength - limit, this.field.halfLength - (chase ? 0 : 0.35));
           const steer = this._steerTarget(tx, predBall.z, this._tmp);
           // Brake over the last stride, leaving the ball in front of the gloves.
           const runSpeed = Math.min(4.8, Math.sqrt(16 * Math.max(0, ballDist - 0.33)),
             Math.max(0, ballDist - 0.29) * 6);
-          this._moveToward(steer.x, steer.z, running ? runSpeed : collect ? 2.75 : 6.0, 17, dt, ball.pos.x, ball.pos.z);
+          const pace = chase ? runSpeed : collect ? 2.75 : 6.0;
+          this._moveToward(steer.x, steer.z, pace, 17, dt, ball.pos.x, ball.pos.z);
           // A catch requires real contact. Leave incoming balls to the
           // gloves and only kick a ball that is actually within foot reach.
-          if (ballDist < 0.86 && ball.pos.y <= 0.68 && this.kickCD <= 0 && !running && (!collect || ball.vel.x < -0.15)) {
+          if (ballDist < 0.86 && ball.pos.y <= 0.68 && this.kickCD <= 0 && !chase && (!collect || ball.vel.x < -0.15)) {
             if (player && player.hasBall) {
               player.hasBall = false;
               player.touchPlan = null;
@@ -1245,7 +1254,7 @@ export class Goalkeeper {
           && this.saveCD <= 0
           && this.kickCD <= 0
           && ball.pos.y < 1.3
-          && (!settled || controlled)
+          && (!slowRoll || controlled)
           && this.isInSmallBox(ball.pos.x, ball.pos.z)
         ) {
           this._setState('rush');
@@ -1271,7 +1280,8 @@ export class Goalkeeper {
     // The walk to the throw spot moves the root after computing its target.
     // Keep the ball and the glove target in the same frame as the chest.
     if (rigMode === 'hold') {
-      ball.pos.set(this.pos.x + Math.sin(this.yaw) * 0.36, 1.04, this.pos.z + Math.cos(this.yaw) * 0.36);
+      ball.pos.set(this.pos.x + Math.sin(this.yaw) * CRADLE_REACH, CRADLE_HEIGHT,
+        this.pos.z + Math.cos(this.yaw) * CRADLE_REACH);
       this.handTarget.copy(ball.pos);
     }
 
@@ -1304,7 +1314,7 @@ export class Goalkeeper {
     rs.bodyLift = this.diveLift;
     rs.bodyRate = this.state === 'dive' || this.state === 'knockback' ? 18 : 11;
     rs.torsoYaw = this.torsoYaw;
-    rs.torsoPitch = this.torsoPitch;
+    rs.torsoPitch = this.torsoPitch + (rigMode === 'hold' ? 0.065 : 0);
     rs.torsoRoll = this.torsoRoll;
     rs.recoilSide = this.recoilSide;
     rs.recoilLegs = this.recoilLegs;

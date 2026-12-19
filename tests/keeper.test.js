@@ -729,3 +729,68 @@ test('a nearby striker or a ball outside the penalty area rules out an uncontest
     }
   }
 });
+
+test('keeper runs onto loose rollers between the two boxes before the ball stops', async () => {
+  for (const map of [parkMap, kampungMap]) {
+    const { halfLength, penaltyDepth, goalAreaDepth } = map.field;
+    for (const fps of [20, 60, 120]) {
+      for (const side of [-1, 1]) {
+        const { keeper, keeperChar, player, ball, tick } = await createMatch(map);
+        player.place(0, 0, Math.PI / 2);
+        const depth = side < 0 ? (goalAreaDepth + penaltyDepth) / 2 : goalAreaDepth + 0.5;
+        ball.pos.set(halfLength - depth, ball.R, side * 2.8);
+        ball.vel.set(side < 0 ? 1.5 : 0.6, 0, -side * 0.7);
+        let ran = false;
+        for (let i = 0; i < 5 * fps && !keeper.holdingBall; i++) {
+          tick(fps);
+          if (i === 0) assert.equal(keeper.state, 'rush', 'waited for the roller to stop');
+          if (keeper.state !== 'rush') continue;
+          assert.equal(keeper._rigState.mode, 'run');
+          if (keeper.speed > 4) {
+            assert.ok(keeperChar.rig.gait.cad > 2.5);
+            ran = true;
+          }
+        }
+        assert.ok(ran);
+        assert.equal(keeper.stats.catches, 1);
+        assert.equal(keeper.stats.parries, 0);
+        assert.equal(keeper.stats.clearances, 0);
+      }
+    }
+  }
+});
+
+test('both gloves stay loosely closed through the run, then cradle the ball against the chest', async () => {
+  const { keeper, keeperChar, player, ball, tick } = await createMatch();
+  player.place(2, 0, Math.PI / 2);
+  ball.pos.set(16.5, ball.R, 0);
+  const joint = (name) => keeperChar.root.getObjectByName('DEF-' + name).getWorldPosition(new Vector3());
+  let runningFrames = 0;
+  let holdingFrames = 0;
+  for (let i = 0; i < 300 && keeper.state !== 'throw'; i++) {
+    tick();
+    if (keeper.state === 'rush' && keeper.speed > 4 && keeper.stateTime > 0.28) {
+      const curls = ['L', 'R'].map((side) => {
+        const [a, b, c] = ['01', '02', '03'].map((n) => joint('f_middle' + n + side));
+        const wrist = joint('hand' + side);
+        const arm = wrist.clone().sub(joint('forearm' + side));
+        assert.ok(arm.angleTo(a.clone().sub(wrist)) < 0.1, 'wrist bent during arm swing');
+        return b.clone().sub(a).angleTo(c.sub(b));
+      });
+      assert.ok(curls.every((angle) => angle > 0.9 && angle < 1.15));
+      assert.ok(Math.abs(curls[0] - curls[1]) < 0.04, 'one hand opened mid-stride');
+      runningFrames++;
+    }
+    if (keeper.state === 'hold' && keeper.stateTime > 0.5) {
+      const chest = joint('spine003');
+      assert.ok(Math.abs(ball.pos.y - chest.y) < 0.09);
+      assert.ok(ball.pos.distanceTo(chest) < 0.33, 'arms held the ball away from the chest');
+      for (const side of ['L', 'R']) {
+        const wristDistance = joint('hand' + side).distanceTo(ball.pos);
+        assert.ok(wristDistance > ball.R && wristDistance < ball.R + 0.085);
+      }
+      holdingFrames++;
+    }
+  }
+  assert.ok(runningFrames > 30 && holdingFrames > 10);
+});
