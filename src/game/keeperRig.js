@@ -425,6 +425,7 @@ export function createKeeperRig({ root, model, clips }) {
   let stepDuration = 0;
   let stepHeight = 0;
   let approachW = 0;
+  let finishingStride = false;
 
   function setFeet(dt, st, guarding) {
     const yaw = root.rotation.y;
@@ -433,7 +434,7 @@ export function createKeeperRig({ root, model, clips }) {
     const speed = st.speed ?? 0;
     const half = 0.115 + 0.052 * alertW + 0.117 * braceW + 0.10 * kneeW;
     const stride = smooth(0.06, 1.65, speed);
-    approachW = damp(approachW, st.mode === 'approach' ? stride : 0, 11, dt);
+    approachW = damp(approachW, (st.backstep || st.mode === 'approach') ? stride : 0, 11, dt);
     for (const L of legs) {
       const support = L.side === st.kneeSide ? 0 : kneeW;
       L.home.copy(root.position).addScaledVector(_gl, L.side * (half + support * 0.075))
@@ -514,6 +515,7 @@ export function createKeeperRig({ root, model, clips }) {
     torsoYaw = torsoPitch = torsoRoll = standUpBend = 0;
     lookYaw = lookPitch = 0;
     stanceW = approachW = 0;
+    finishingStride = false;
     kneelTime = 0;
     movingFoot = lastFoot = -1;
     for (const L of legs) L.anchored = false;
@@ -563,10 +565,13 @@ export function createKeeperRig({ root, model, clips }) {
     const fall = st.fall ?? 0;
     const getUp = st.getUp ?? 0;
     const onBack = fall > 0 || getUp > 0;
-    const setMode = onBack || isGuardMode || mode === 'relaxed' || kneeling || mode === 'approach' || mode === 'gather';
+    const setMode = st.backstep || onBack || isGuardMode || mode === 'relaxed' || kneeling || mode === 'approach' || mode === 'gather';
     // The keeper handles all set-position footwork, including small forward
     // and diagonal corrections. Only a genuine run uses the locomotion clips.
-    const baseSpeed = setMode && !baseRig.kicking ? 0 : rawSpeed;
+    // Keep the last walking step alive under the kneel. Switching to
+    // idle on the first frame would snap a raised boot to the ground.
+    if (!kneeling) finishingStride = mode === 'run';
+    const baseSpeed = setMode && !finishingStride && !baseRig.kicking ? 0 : rawSpeed;
     baseRig.update(dt, {
       speed: baseSpeed,
       vel: st.vel ?? null,
@@ -702,7 +707,7 @@ export function createKeeperRig({ root, model, clips }) {
         const gW = coneW * distW * (st.lookWeight ?? 1);
         wantYaw = clamp(yawAng, -0.85, 0.85) * gW;
         const pitchTo = Math.atan2(-_vb.y, Math.max(dist, 0.35));
-        const maxDown = kneeling ? 0.54 : mode === 'dive' ? 0.28 : 0.16;
+        const maxDown = kneeling ? 0.54 : mode === 'run' ? 0.34 : mode === 'dive' ? 0.28 : 0.16;
         wantPitch = lerp(biasPitch, clamp(pitchTo * 0.58, -0.26, maxDown), gW);
       }
       lookYaw = damp(lookYaw, wantYaw, 6.8, dt);
@@ -741,7 +746,7 @@ export function createKeeperRig({ root, model, clips }) {
         hips.updateMatrixWorld(true);
       }
       if (solveGuardFeet) {
-        setFeet(dt, st, isGuardMode || mode === 'approach');
+        setFeet(dt, st, st.backstep || isGuardMode || mode === 'approach');
         if (kneeW > 0.001) {
           const kneelingLeg = legs[st.kneeSide === 1 ? 0 : 1];
           poseLegFK(kneelingLeg, 0.14, 1.66, 0.76, 0.20, kneeW);

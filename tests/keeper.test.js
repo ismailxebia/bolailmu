@@ -669,3 +669,63 @@ test('a breakthrough from either wing keeps playing to the net and the keeper re
     }
   }
 });
+
+test('keeper runs to a free ball, brakes, gathers, takes a short step back and settles before throwing', async () => {
+  for (const map of [parkMap, kampungMap]) {
+    for (const fps of [20, 60, 120]) {
+      for (const side of [-1, 1]) {
+        const { keeper, keeperChar, player, ball, tick } = await createMatch(map);
+        player.place(0, 0, Math.PI / 2);
+        const { halfLength, penaltyDepth } = map.field;
+        ball.pos.set(halfLength - penaltyDepth + 0.45, ball.R, side * 2.5);
+        const start = ball.pos.clone();
+        const steps = [];
+        let peak = 0;
+        let pickupX;
+        let pause = 0;
+        for (let i = 0; i < 7 * fps && !keeper.stats.throws; i++) {
+          tick(fps);
+          if (steps.at(-1) !== keeper.state) steps.push(keeper.state);
+          if (keeper.state === 'rush') {
+            assert.equal(keeper._rigState.mode, 'run');
+            if (keeper.speed > 4) assert.ok(keeperChar.rig.gait.cad > 2.5);
+            peak = Math.max(peak, keeper.speed);
+          }
+          if (keeper.state === 'knee_scoop') {
+            assert.ok(keeper.speed < 1.65, 'must slow down before dropping a knee');
+            assert.ok(ball.pos.distanceTo(start) < 0.001, 'boot moved the ball before pickup');
+          }
+          if (keeper.state === 'hold') {
+            pickupX ??= keeper.pos.x;
+            if (keeper.speed < 0.05) pause += 1 / fps;
+            else pause = 0;
+          }
+          if (keeper.state === 'throw') {
+            assert.ok(pause >= 0.45, 'throw started before both feet settled');
+            assert.ok(keeper.pos.x - pickupX > 0.25 && keeper.pos.x - pickupX < 0.65);
+          }
+        }
+        assert.ok(peak > 4);
+        assert.deepEqual(steps, ['rush', 'knee_scoop', 'gather', 'hold', 'throw']);
+        assert.equal(keeper.stats.parries, 0);
+        assert.equal(keeper.stats.throws, 1);
+      }
+    }
+  }
+});
+
+test('a nearby striker or a ball outside the penalty area rules out an uncontested pickup', async () => {
+  for (const map of [parkMap, kampungMap]) {
+    const { keeper, player, ball, tick } = await createMatch(map);
+    const edge = map.field.halfLength - map.field.penaltyDepth;
+    for (const inside of [false, true]) {
+      ball.pos.set(edge + (inside ? 0.3 : -0.3), ball.R, 0);
+      player.place(inside ? edge - 1.2 : 0, 0, Math.PI / 2);
+      for (let i = 0; i < 90; i++) {
+        tick();
+        assert.notEqual(keeper.state, 'rush');
+        assert.equal(keeper.holdingBall, false);
+      }
+    }
+  }
+});
