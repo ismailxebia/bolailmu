@@ -2,7 +2,7 @@
 
 **To add a player, start with the [fitted Universal character](src/assets/universal/player.gltf.json).** Call `createCharacter` once per actor. Customize that instance and keep the 53-joint rig, four locomotion clips and boot contact checks intact. For a player with a different kick or visual effect, follow the [new shot workflow](#new-shot). Use the [65-joint source assets](art-source/quaternius/godot/README.md) for body edits or a future Godot port.
 
-This guide covers the new keeper deliveries and the game systems inherited from [976d651](https://github.com/ismailxebia/bolailmu/commit/976d651e82be539676cdc54383f771d9ee32bbb0). It identifies optional examples and source assets separately. When changing a value or the order of operations, update the relevant tests and section here. Use the linked functions to locate code as line numbers change.
+This guide covers the Universal characters, goalkeeper, outfield opponent, ball, shot effects and four rendering styles. It identifies optional examples and source assets separately. When changing a value or the order of operations, update the relevant tests and section here. Use the linked functions to locate code as line numbers change.
 
 ## Find your task
 
@@ -28,7 +28,7 @@ npm ci
 npm run dev
 ```
 
-Open the URL printed by Vite. Start with `?map=park&cam=low&time=day&style=normal&debug` and compare it with `?map=kampung&cam=low&time=night&style=anime&q=low&debug`. The `?player=classic` option changes only the controlled player. The goalkeeper still uses Universal.
+Open the URL printed by Vite. A fresh match starts in **Anime** on either map. Press **G** or tap the brush to cycle through Anime, 3D Pixel Art, Cat Air and Normal. Switching maps retains the current style. Start with `?map=park&cam=low&time=day&style=normal&debug` and compare it with `?map=kampung&cam=low&time=night&style=anime&q=low&debug`. The `?player=classic` option changes only the controlled player. The goalkeeper still uses Universal.
 
 ## 01 · Asset sources and project layout
 <a id="assets"></a>
@@ -332,7 +332,7 @@ The current scene has one controlled player, one outfield [Opponent](src/game/op
 
 - `createOpponentCharacter` loads a fresh Universal body and `opponent-head.gltf.json`. It hides the default parted hair and attaches locally fitted long hair, regular eyebrows and a beard to `head-frame`. The hair cap was adjusted against the fitted scalp with a small outward margin; it uses `opponent-hair.png` and `opponent-hair-normal.png` with a dark tint. The opponent has independent materials, a darker skin tint, different eyes, a maroon kit and number 4. Do not share its skeleton, mixer or mutable materials with another actor.
 - `Opponent` composes its own `Player` for camera-relative locomotion, dribbling and normal kicks. Its AI writes movement input, not ball position. It defends +X and attacks −X after gaining control. Only the controlled player owns a `SharkShot` meter.
-- `DuelSystem.beginFrame` reads play state, then preserves the current owner or selects one eligible loose-ball candidate from distance, facing and relative speed. `endFrame` accepts one resulting owner and clears accidental duplicate possession. `releaseBall` makes the ball loose and applies control locks. Keeper possession has priority.
+- `DuelSystem.beginFrame` reads play state, then preserves the current owner or selects one eligible loose-ball candidate from distance, facing and relative speed. `endFrame` accepts one resulting owner and clears accidental duplicate possession. `releaseBall` makes the ball loose and applies control locks. Keeper possession has priority. An outfielder in a tackle or recovery cannot reserve a loose ball. The keeper treats a nearby dribbling teammate as friendly and cancels a rush or scoop when that teammate gains control. Always pass the human player as the striker to `keeper.update`. At boot contact, check `canStrike` again in case the keeper collected the ball during the swing.
 - `playState` is `live`, `keeper_ball`, `goal_left`, `goal_right` or `out_of_play`. A left goal holds for 1.2 s and returns `kickoff`; `main.js` then resets the player, opponent, ball and keeper. A right goal keeps the existing goalkeeper retrieve–throw flow. The opponent covers instead of chasing either goal or keeper possession.
 - The controlled player's normal kick and ultimate requests are rejected while the opponent owns the ball. A reaction or possession loss before Sharky Shot contact cancels its queue/windup without spending energy. A launched shot continues normally.
 
@@ -343,18 +343,19 @@ The AI reevaluates every 0.12 s while locomotion and physics continue every fram
 | Action | Starting conditions and timing |
 |---|---|
 | `return` | Move to `0.35 × halfLength` at throttle 0.6 while outside engagement. |
-| `chase` / `contain` | Pursue a predicted ball position and stand 0.55 m goal-side. Contain begins around 2.1 m at throttle 0.42; chase uses 0.85 and only sprints beyond 4.5 m. |
-| `cover_box` | A ball in the right penalty area leaves the opponent at the edge at throttle 0.4, including keeper possession and loose balls. |
+| `chase` / `contain` | Pursue a predicted ball position and stand 0.55 m goal-side. Contain begins around 2.1 m at throttle 0.38. Chase uses 0.85 and only sprints beyond 4.5 m. |
+| `cover_box` | Yield the small box and active keeper claims at throttle 0.55. Contest the rest of the penalty area. While the keeper holds the ball, move wide for a pass. |
 | `secure` | The first 0.4 s after winning possession: protect the ball at throttle 0.45 before attacking. |
-| `standing_tackle` | The controlled player has possession, the ball is exposed, and boot distance is 0.48–1.05 m. Duration 0.48 s; contact window 0.10–0.30 s; cooldown 0.90 s. |
-| `slide` | Target speed exceeds 3.8 m/s, ball distance is 1.35–2.65 m, facing alignment is at least 0.5, the approach is front/side and the predicted path is clear. Cooldown 2 s. |
+| `standing_tackle` | The ball is exposed at 0.48–1.05 m. Both the current and predicted 0.10 s directions must have a forward dot product above 0.55. Contact runs from 0.10 to 0.30 s of a 0.48 s animation with a 0.90 s cooldown. |
+| `slide` | Target speed exceeds 3.8 m/s, ball distance is 1.35–2.65 m, facing alignment is at least 0.5, the approach is front/side and the predicted 0.28 s path is clear with alignment above 0.55. Cooldown 2 s. |
 | `attack` | After `secure`, run toward −X at throttle 0.9 and use a normal kick under close pressure or within 12 m of the left goal. |
 
 AI radii select an action; they never decide its result. Static-map collisions and bounds still constrain every action.
 
 ### Boot, ball and body contact
 
-- Each action frame is divided into at most six substeps, targeting 120 Hz. The rig updates before contact queries so `actionT === rigT`. The displayed pose and collision capsules belong to the same substep.
+- During a tackle the root turns over 0.12 s. The gait blends from the preceding stride over 0.14 s. The hip pivot removes the existing lean before applying the blended angle. Scale the floor correction by pose weight to avoid popping.
+- Each tackle frame is divided into at most six substeps, targeting 120 Hz. Recovery updates once per frame. Only live play permits tackles to affect the ball and other bodies. The rig updates before contact queries so `actionT === rigT`. The displayed pose and collision capsules belong to the same substep.
 - The action rig samples the lead boot at 65% from foot to toe. [contacts.js](src/game/contacts.js) sweeps the previous/current boot segment against the previous/current ball segment. The contact radius is `ball.R + 0.12` m.
 - Thirteen posed body capsules cover the torso, head, arms, legs and feet. `sweepCapsules` interpolates both actors' previous/current capsules and finds the first overlap fraction. Ball and body results are ordered by comparable substep fractions.
 - Ball contact redirects velocity using the contact normal, slide direction and measured boot speed. A standing poke is limited to 1.8–4.2 m/s and a slide to 3.2–6.5 m/s. Each action resolves each contact once.
@@ -460,7 +461,7 @@ The factory returns one updater. Hide its group in `idle`. Follow `shot.charge` 
 ## 09 · Shader quality and rendering costs
 <a id="shader"></a>
 
-[detectQuality](src/core/quality.js) selects `low` on detected mobile devices, including iPads with a Macintosh user agent and multitouch. Other devices default to `high`. Use `?q=medium` to force the middle tier. Quality and the `normal` or `anime` art style are independent settings. Preserve poses, kit silhouettes, contact timing, shot direction and match outcomes across all settings.
+[detectQuality](src/core/quality.js) selects `low` on detected mobile devices, including iPads with a Macintosh user agent and multitouch. Other devices default to `high`. Use `?q=medium` to force the middle tier. Quality and art style are independent settings. Preserve poses, kit silhouettes, contact timing, shot direction and match outcomes across all settings.
 
 ### Defaults by tier
 
@@ -483,16 +484,38 @@ The factory returns one updater. Hide its group in `idle`. Follow `shot.charge` 
 
 **Measure one change at a time.** Start with `?debug&q=low&pr=1&msaa=2`. The `shadow` parameter accepts `vsm` (default) or `pcf`. Use 512, 1024, 2048 or 4096 for `smap` and 0, 2, 4 or 8 for `msaa`. Antialiasing runs on the render target. The default request of four samples drops to two at initial pixel ratios of at least 1.75 unless the URL specifies a sample count. `tm=agx` and `tm=neutral` override ACES Filmic. `bloom=1` enables normal-style bloom. `blades` and `bw` control grass count and width.
 
-A positive `pr` locks the pixel ratio. Remove it to test adaptation. [main.js](src/main.js) starts at the lower of device pixel ratio and the tier ceiling. Below 50 fps on average, it tries a reduction of 0.25. If performance improves by less than 8%, it restores the previous resolution and prevents further reductions. Above 57 fps it can raise the ratio by 0.25. The algorithm waits between adjustments. The debug panel shows fps, pixel ratio, draw calls, triangles and shadow type. The 0.05 s cap on `realDt` can hide long stalls. Compare actual frame durations with a browser profiler on the same device.
+A positive `pr` locks the pixel ratio. Automatic desktop mode keeps the high-tier foreground and uses 16 / 66 m grass LOD distances. It targets 3.24 million output pixels within the tier limits and requests at most two MSAA samples above 2 million pixels unless overridden. Explicit tiers use the table. Compare `?q=high&pr=2` with automatic mode on a Retina display.
+
+[main.js](src/main.js) measures real frame intervals separately from the 50 ms physics cap. Below 50 fps it tries a 0.25 pixel-ratio reduction. A gain below 8% restores the previous ratio and suspends further reductions until the load changes. Above 57 fps the ratio can increase by 0.25. A resize or style change restarts the measurement window. Pixel Art has its own stable grid. The debug panel reports fps, scene target dimensions, output pixel ratio, draw calls, triangles and shadow type.
+
+### Style selection and ownership
+
+[styles.js](src/core/styles.js) defines the labels, order and default. [postfx.js](src/post/postfx.js) dynamically imports only the selected effect and required bloom module. The old pipeline keeps rendering until the new import is ready. A generation counter rejects late imports after a newer request or map teardown. The switch releases old render targets, materials and paper textures. Only one pipeline renders each frame. Browser caching can retain already fetched modules. Time-of-day interpolation remains independent.
+
+| URL | Active rendering work |
+|---|---|
+| `?style=anime` or no style | Anime environment, tagged scene and depth, ink and haze, half-resolution bloom on high, graded output. |
+| `?style=pixel` | Anime lighting and clouds, pixel-grid scene and depth, reconstructed normals, pixel shading, integer presentation. |
+| `?style=watercolor` | Painted grass, quarter-resolution wash, paper and pigments in the output shader. Tags 48–62 protect player details and 63 preserves ball contrast on chalk. |
+| `?style=normal` | Standard environment and graded scene. Bloom only when explicitly enabled. |
+
+### 3D Pixel Art
+
+[pixel.js](src/post/pixel.js) adapts [David Holland’s 3D Pixel Art Rendering](https://www.davidhol.land/articles/3d-pixel-art-rendering/) to the existing perspective camera. Keep the match and collision transforms independent of the rendering grid.
+
+1. Choose an integer scale near 720 texels on the long axis. Snap the render camera in view space at the focus depth, add one texel of overscan on each side, and compensate the residual in the final nearest copy. Restore the exact camera before the HUD or cut-in. Perspective parallax still affects distant objects.
+2. Reconstruct normals from the smaller depth differences on each axis. Use four cardinal neighbours to draw one-texel silhouettes and sunlit convex creases. Keep grass and sky free of interior ink. Apply toon lighting, moving cloud shade, value ramps and subtle night grain on the small target.
+3. Medium and high VSM sample eight light-aligned slices from the existing shadow map. Fade the slice edges against softened depth. Low and PCF skip this step. Pixel Art skips MSAA, bloom and the regular composer.
+4. [grass.js](src/world/grass.js) reuses the existing instance data for at most 960 low-tier or 1,600 other camera-facing tufts per tile. Light each cutout at its root. Restore full draw ranges and instance counts on exit. [Kampung water](src/world/kampung/water.js) sizes planar reflections from the active scene target and adds view-aligned ripple streaks. Low retains the sky fallback.
 
 ### From the mesh to the screen
 
 1. [universalKit.js](src/game/universalKit.js) records bind-pose coordinates before skinning and blends graphics and color into the material that Three.js lights. Treat albedo as sRGB and normals and masks as linear data. Test daylight, golden hour and night. Inspect shoulder seams, collar trim, numbers, skin boundaries, socks and grip during movement.
 2. Add every actor before `addLampLightToScene` in [night.js](src/world/night.js) and `tagScene` in [tags.js](src/post/tags.js). Each wraps the previous hook. Chain `onBeforeCompile` and `customProgramCacheKey`. Change the key when GLSL source changes. Use uniforms for per-actor colors. Materials added later need the same hooks applied once.
 3. Render target alpha carries object identity for outlines. Soft vegetation writes 0, terrain shares `0.5 + 1/128`, solids use `0.5 + id/128` with IDs 2–63 and sky writes 1. Water, nets and other transparent surfaces must preserve destination alpha when blending. Keep foliage alpha available for coverage. Inspect the lines between gloves and ball and between boots and grass.
-4. [postfx.js](src/post/postfx.js) runs `RenderPass` with a depth texture, [AnimePass](src/post/anime.js) for lines, light and haze when active, optional bloom and then `GradeOutputPass`. Use `HalfFloatType` when supported and `UnsignedByteType` as the fallback. Convert the final color once. Draw the cut-in after the composer. `setStyle` blends the environment and post-processing together over 0.6 s. The first two frames warm up additional passes.
+4. Choose the active pipeline from the table above. Use `HalfFloatType` when supported and `UnsignedByteType` as the scene fallback. Convert the final color once. Draw the cinematic overlay at display resolution after the world.
 5. [shared.js](src/world/shared.js) shares uniform objects by reference. Update `.value` to keep consumers synchronized. [grass.js](src/world/grass.js) and the ground read trampling direction and strength from [trail.js](src/game/trail.js). Two half-float render targets alternate with up to eight stamps per frame. Without float target support, trampling is disabled. Allow for the separate costs of [rice](src/world/kampung/rice.js) and [Kampung water](src/world/kampung/water.js).
-6. `renderer.compileAsync` uses the composer's HDR target so the compiled variants match the first render. `cutIn.compile()` prepares the overlay. Test the first activation because hidden meshes can miss precompilation. On map changes, check `destroy()`, listeners, animation loops, textures, targets and unused materials.
+6. `renderer.compileAsync` uses the active pipeline's HDR target so the compiled variants match the first render. `cutIn.compile()` prepares the overlay. Test the first activation because hidden meshes can miss precompilation. On map changes, check `destroy()`, listeners, animation loops, textures, targets and unused materials.
 
 ### Sharky Shot water
 
@@ -527,7 +550,8 @@ npm run preview
 | [character.test.js](tests/character.test.js) · 2 | Bind pose, weights and equivalent bone transforms for classic and Universal models. |
 | [football.test.js](tests/football.test.js) · 21 | Control, sprinting, dribbling, boot contact, physics and skills. |
 | [keeper.test.js](tests/keeper.test.js) · 30 | Positioning, readiness, reach, collisions, hands, collection, delivery selection, release and ultimate contests on both maps. |
-| [opponent.test.js](tests/opponent.test.js) · 18 | Independent appearance and rig, engagement hysteresis, single ownership, standing/sliding contact at 20 and 60 fps, clean versus body-first outcomes, reactions, recovery, attacking, ultimate cancellation, goal/keeper coverage, kickoff, swept capsules, synchronized contact substeps and get-up motion. |
+| [opponent.test.js](tests/opponent.test.js) · 28 | Independent appearance and rig, engagement hysteresis, single ownership, standing/sliding contact at 20 and 60 fps, clean versus body-first outcomes, reactions, recovery, attacking, ultimate cancellation, goal/keeper coverage, kickoff, swept capsules, synchronized contact substeps and get-up motion. |
+| [rendering.test.js](tests/rendering.test.js) · 6 | Desktop budgeting, perspective snap compensation, camera restoration, renderer disposal, stale imports and default style. |
 | Vite and browser | The build checks module and asset resolution. Use a browser to check GLSL compilation, visuals, sound, multitouch and GPU cost. |
 
 The archive for a future Godot port can stay in `art-source/`. Web development and testing require no Godot installation.
@@ -566,7 +590,7 @@ Inspect `window.__park.keeper.stats`, `window.__park.shot.clash` and `window.__p
 - **Goalkeeper.** Move the ball far away, then make small movements around the alert thresholds. Place a stationary ball and a slow roller between the goal area and penalty area. Repeat with the attacker closer. Look for an upright run, stable fingers, braking, gloves reaching the turf before the lift, a chest hold, a pause and release from the right hand. Try both deliveries. Check the guide arm, left plant and high release on the long throw. On the roll, look for a forward hinge, a low release and immediate ground travel without a hop.
 - **Ultimate.** Test just outside and inside the radial boundary, both wings, post and net impacts, a block, a breakthrough and a rebound. Watch both fins converge, water flow during resistance, splash placement and camera recovery. Repeat after a reset, a map change and a second activation.
 - **Devices.** Test desktop and mobile in portrait and landscape, free camera with a second finger, reduced motion, audio after the first interaction and 20, 60 and 120 fps where available. Check resizing and returning to a backgrounded tab. Confirm the meter stays visible outside the radius while activation stays disabled.
-- **Graphics.** Compare both maps on `low` and `high`, normal and anime, day and night. Check `medium` for reflections and transitions. Record device, browser, resolution, pixel ratio, map, style and time of day. Compare typical and worst frames on the same route before and after changes, including first activation, three repeats and a map switch. Check for WebGL errors, draw-call spikes and sustained growth in `renderer.info.memory`.
+- **Graphics.** Compare both maps on `low` and `high`, all four styles, day and night. Repeat three full style cycles. Monitor WebGL errors and compare texture counts each time the same style returns. Check `medium` for reflections and transitions. Record device, browser, resolution, pixel ratio, map, style and time of day. Compare typical and worst frames on the same route before and after changes, including first activation, three repeats and a map switch. Check for WebGL errors, draw-call spikes and sustained growth in `renderer.info.memory`.
 
 ## 11 · Troubleshooting and handoff
 <a id="diagnosis"></a>

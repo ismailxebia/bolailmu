@@ -87,15 +87,16 @@ const TIERS = {
 export function createRiceField(shared, quality, mask) {
   const T = TIERS[quality.tier] || TIERS.high;
   const attrs = hillGeometry(T.blades, 91);
-  const fractions = [1, 0.5, 0.25];
-  const lods = fractions.map((f) => {
+  // A hill has only 5–8 blades. Share geometry and issue the exact
+  // visible prefix, including the last blade still fading out.
+  const lods = Array.from({ length: T.blades }, (_, index) => {
     const g = new THREE.InstancedBufferGeometry();
     g.setIndex(attrs.index);
     g.setAttribute('position', attrs.position);
     g.setAttribute('normal', attrs.normal);
     g.setAttribute('aBlade', attrs.aBlade);
     g.instanceCount = PER * PER;
-    g.setDrawRange(0, Math.max(1, Math.ceil(T.blades * f)) * 15);
+    g.setDrawRange(0, (index + 1) * 15);
     g.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.5, 0), TILE * 0.75);
     g.boundingBox = new THREE.Box3(new THREE.Vector3(-TILE / 2 - 0.8, 0, -TILE / 2 - 0.8), new THREE.Vector3(TILE / 2 + 0.8, 1.2, TILE / 2 + 0.8));
     return g;
@@ -164,6 +165,10 @@ vec4 riceMask(vec2 p) {
       root = hill + (vec2(r1, r2) - 0.5) * ${HILL.toFixed(3)};
       m = riceMask(root);
       kind = m.b;
+    }
+    if (m.r == 0.0) {
+      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+      return;
     }
     float H = m.r;
     float stage = m.g;
@@ -237,7 +242,7 @@ vec4 riceMask(vec2 p) {
       .replace('#include <common>', '#include <common>\nvarying vec3 vRiceColor;')
       .replace('#include <color_fragment>', 'diffuseColor.rgb = vRiceColor;');
   };
-  mat.customProgramCacheKey = () => `kampung-rice-v1-${quality.tier}`;
+  mat.customProgramCacheKey = () => `kampung-rice-v2-${quality.tier}`;
 
   // tiles only where something grows
   const group = new THREE.Group();
@@ -265,7 +270,7 @@ vec4 riceMask(vec2 p) {
         }
       }
       if (!any) continue;
-      const m = new THREE.Mesh(lods[0], mat);
+      const m = new THREE.Mesh(lods[T.blades - 1], mat);
       m.position.set(x + TILE / 2, 0, z + TILE / 2);
       m.updateMatrix();
       m.matrixAutoUpdate = false;
@@ -286,21 +291,17 @@ vec4 riceMask(vec2 p) {
     for (const m of tiles) {
       const dx = Math.max(Math.abs(cx - m.position.x) - TILE / 2, 0);
       const dz = Math.max(Math.abs(cz - m.position.z) - TILE / 2, 0);
-      const d = Math.sqrt(dx * dx + dz * dz + cy * cy);
+      const dy = Math.max(0, cy - 0.4); // highest dike in the mask
+      const d = Math.sqrt(dx * dx + dz * dz + dy * dy);
       if (d > far + 18) {
         m.visible = false;
         continue;
       }
       m.visible = true;
       const density = Math.min(1, Math.max(0.12, 1 - (d - near) / (far - near)));
-      let li = 0;
-      for (let i = fractions.length - 1; i >= 0; i--) {
-        if (fractions[i] >= Math.min(1, density + 0.06)) {
-          li = i;
-          break;
-        }
-      }
-      m.geometry = lods[li];
+      // Rank of blade b is (b + 0.5) / T.blades.
+      const count = Math.ceil((density + 0.06) * T.blades - 0.5);
+      m.geometry = lods[Math.min(count, T.blades) - 1];
     }
   }
 

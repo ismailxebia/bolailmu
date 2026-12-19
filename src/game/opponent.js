@@ -128,10 +128,6 @@ export class Opponent {
     const side = dx * previousFacing.z - dz * previousFacing.x >= 0 ? 1 : -1;
     const yaw = Math.atan2(dirX, dirZ);
     const startYaw = this.player.yaw;
-    if (Math.abs(wrap(yaw - startYaw)) < 0.08) {
-      this.player.yaw = yaw;
-      this.character.root.rotation.y = yaw;
-    }
     this.player.kickQueue = null;
     this.player.touchPlan = null;
     this._settled = false;
@@ -139,7 +135,7 @@ export class Opponent {
     const speed = slide ? clamp(this.speed + 1.8, 6.2, 7.2) : Math.max(1.2, this.speed * 0.45);
     this.action = {
       type, t: 0, dirX, dirZ, side, speed,
-      startYaw, targetYaw: yaw,
+      startYaw, targetYaw: yaw, startSpeed: this.speedF,
       hitBall: false, hitBody: false,
     };
     this.character.getFootContact(side, this._prevFoot);
@@ -158,6 +154,12 @@ export class Opponent {
     this.moveZ = target.z;
   }
 
+  _facingTarget(target) {
+    const dx = target.x - this.pos.x, dz = target.z - this.pos.z;
+    const f = this.facing;
+    return dx * f.x + dz * f.z > 0.55 * Math.hypot(dx, dz);
+  }
+
   _canSlide(human, ball) {
     if (this.slideCD > 0 || human.speed < 3.8) return false;
     const dx = ball.pos.x - this.pos.x;
@@ -170,7 +172,7 @@ export class Opponent {
     const toNpcZ = this.pos.z - human.pos.z;
     if (toNpcX * human.facing.x + toNpcZ * human.facing.z < -0.25) return false;
     ball.predict(0.28, _v2);
-    return this._pathClear(_v2);
+    return this._facingTarget(_v2) && this._pathClear(_v2);
   }
 
   _decide(human, ball, duel) {
@@ -235,17 +237,21 @@ export class Opponent {
     if (!human.hasBall || humanDistance > this.engageRadius * 1.3) this.engaged = false;
     else if (humanDistance <= this.engageRadius && (human.pos.x > -2 || humanDistance < 4.5)) this.engaged = true;
     if (human.hasBall && this.engaged) {
-      ball.predict(0.24, _v2);
       const exposed = Math.hypot(ball.pos.x - human.pos.x, ball.pos.z - human.pos.z) > 0.38 || human.speed > 4.5 || human.character.kicking;
-      if (this.tackleCD <= 0 && exposed && ballDistance >= 0.48 && ballDistance <= 1.05) {
-        this._startAction('standing_tackle', _v2, ball);
-        return;
+      // A short poke should turn into the current lane, never spin to chase a ball
+      // that has already crossed behind us by the predicted contact time.
+      if (this.tackleCD <= 0 && exposed && ballDistance >= 0.48 && ballDistance <= 1.05 && this._facingTarget(ball.pos)) {
+        ball.predict(0.10, _v2);
+        if (this._facingTarget(_v2)) {
+          this._startAction('standing_tackle', _v2, ball);
+          return;
+        }
       }
       if (this._canSlide(human, ball)) {
-        ball.predict(0.28, _v2);
         this._startAction('slide', _v2, ball);
         return;
       }
+      ball.predict(0.24, _v2);
       this.state = ballDistance < 2.1 ? 'contain' : 'chase';
       this.throttle = this.state === 'contain' ? 0.38 : 0.85;
       this.moveX = clamp(_v2.x + 0.55, -this.field.halfLength + 1, this.field.halfLength - 1);
@@ -406,7 +412,7 @@ export class Opponent {
     a.t += dt;
     this.player.controlLock = Math.max(0, this.player.controlLock - dt);
     if (a.type === 'slide' || a.type === 'standing_tackle') {
-      const turnW = smooth(a.t, 0, 0.07);
+      const turnW = smooth(a.t, 0, 0.12);
       this.player.yaw = wrap(a.startYaw + wrap(a.targetYaw - a.startYaw) * turnW);
       this.character.root.rotation.y = this.player.yaw;
     }
@@ -419,7 +425,7 @@ export class Opponent {
       const speed = Math.max(0.25, a.speed * Math.sin(phase * Math.PI));
       this.vel.set(a.dirX * speed, 0, a.dirZ * speed);
       this._moveAction(dt);
-      pose = { type: 'standing_tackle', phase, side: a.side, weight: 1 };
+      pose = { type: 'standing_tackle', phase, side: a.side, weight: smooth(a.t, 0, 0.10) * (1 - smooth(phase, 0.72, 1)) };
       active = a.t >= 0.10 && a.t <= 0.30;
       finished = phase >= 1;
     } else if (a.type === 'slide') {
@@ -445,13 +451,16 @@ export class Opponent {
       };
       finished = phase >= 1;
     }
-    this._st.speed = this.speedF;
+    // The physical impulse is immediate. Let the gait blend out of the
+    // preceding stride instead of switching clips in a single substep.
+    const gait = a.type === 'slide_recover' ? 1 : smooth(a.t, 0, 0.14);
+    this._st.speed = a.startSpeed + (this.speedF - a.startSpeed) * gait;
     this._st.look = ball.pos;
     this._st.action = pose;
     this.character.update(dt, this._st);
-    this.character.getCapsules(this._selfCapsules);
-    if (active && this.action) this._tryContacts(human, ball, duel, prevBallPos, dt, targetPrev, targetCurr);
-    else {
+    if (a.type !== 'slide_recover') this.character.getCapsules(this._selfCapsules);
+    if (active && this.action && duel.playState === 'live') this._tryContacts(human, ball, duel, prevBallPos, dt, targetPrev, targetCurr);
+    else if (a.type !== 'slide_recover') {
       this.character.getFootContact(a.side, this._prevFoot);
       copyCapsules(this._selfCapsules, this._prevSelfCapsules);
     }
@@ -474,6 +483,11 @@ export class Opponent {
   }
 
   _runActionFrame(dt, human, ball, duel, prevBallPos) {
+    if (this.action.type === 'slide_recover') {
+      this._updateAction(dt, human, ball, duel, prevBallPos);
+      this._savePoses(human);
+      return;
+    }
     human.character.getCapsules(this._targetCapsules);
     if (!this._prevTargetCapsules.length) copyCapsules(this._targetCapsules, this._prevTargetCapsules);
     const steps = Math.min(6, Math.max(1, Math.ceil(dt / (1 / 120))));
@@ -487,10 +501,10 @@ export class Opponent {
   }
 
   _savePoses(human) {
-    human.character.getCapsules(this._targetCapsules);
-    copyCapsules(this._targetCapsules, this._prevTargetCapsules);
-    this.character.getCapsules(this._selfCapsules);
-    copyCapsules(this._selfCapsules, this._prevSelfCapsules);
+    // Our own pose is sampled on action start. Only the target's previous pose
+    // is needed across frames, and only within reach of a new tackle.
+    if (this.pos.distanceToSquared(human.pos) < 36) human.character.getCapsules(this._prevTargetCapsules);
+    else this._prevTargetCapsules.length = 0;
   }
 
   update(dt, human, ball, camera, duel, prevBallPos = ball.pos) {

@@ -58,7 +58,10 @@ export function createPlanarReflection(renderer, scene, { y = 0, scale = 0.5 } =
   function render(camera) {
     if (rendered === frame || camera === cam) return;
     rendered = frame;
-    renderer.getDrawingBufferSize(size);
+    // Match the active scene resolution, including the pixel grid.
+    const sceneTarget = renderer.getRenderTarget();
+    if (sceneTarget) size.set(sceneTarget.width, sceneTarget.height);
+    else renderer.getDrawingBufferSize(size);
     const w = Math.max(2, Math.round(size.x * scale));
     const h = Math.max(2, Math.round(size.y * scale));
     if (rt.width !== w || rt.height !== h) rt.setSize(w, h);
@@ -151,6 +154,7 @@ const WATER_VERT = /* glsl */ `
 
 const WATER_FRAG_PARS = /* glsl */ `
 uniform float uTime;
+uniform float uPixel;
 uniform sampler2D uNoise;
 uniform sampler2D tReflect;
 uniform float uReflOn;
@@ -243,6 +247,16 @@ const WATER_OUT = /* glsl */ `
     vec3 diff = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse;
     vec3 spec = (reflectedLight.directSpecular + reflectedLight.indirectSpecular) * (1.0 - riceCover);
     outgoingLight = mix(diff, refl, rAmt) + spec;
+    if (uPixel > 0.5) {
+      // Drift horizontally along a world-anchored, view-aligned ripple grid.
+      vec2 right = normalize(vec2(viewMatrix[0].x, viewMatrix[2].x));
+      vec2 across = vec2(-right.y, right.x);
+      vec2 wave = vec2(dot(vWPos.xz, right), dot(vWPos.xz, across));
+      float row = floor(wave.y * 7.0 + uTime * 1.4);
+      float sparkle = texture2D(uNoise, vec2(wave.x * 0.14 - uTime * 0.038, row * 0.17)).r;
+      float streak = step(0.72, sparkle) * step(0.68, fract(wave.y * 7.0 + uTime * 1.4));
+      outgoingLight += streak * vec3(0.34, 0.46, 0.47) * (1.0 - riceCover) * (1.0 - 0.8 * uNightW);
+    }
     diffuseColor.a = mix(diffuseColor.a, 1.0, rAmt * 0.85);
     // foam flecks: along the banks and drifting streaks
     float edge = 1.0 - smoothstep(0.0, 0.22, vDepth);
@@ -261,6 +275,7 @@ export function createWaterMaterial({ shared, reflection, sky, kind = 'river', r
   const river = kind === 'river';
   const uniforms = {
     uTime: shared.uTime,
+    uPixel: shared.uPixel,
     uNoise: shared.uNoise,
     tReflect: { value: reflection ? reflection.texture : null },
     uTexMatrix: { value: reflection ? reflection.textureMatrix : new THREE.Matrix4() },
@@ -305,7 +320,7 @@ export function createWaterMaterial({ shared, reflection, sky, kind = 'river', r
       .replace('#include <opaque_fragment>', WATER_OUT);
   };
   if (rice) mat.defines = { RICE: '' };
-  mat.customProgramCacheKey = () => `kampung-water-v2-${rice ? 'rice' : 'plain'}`;
+  mat.customProgramCacheKey = () => `kampung-water-v3-${rice ? 'rice' : 'plain'}`;
   mat.userData.uniforms = uniforms;
   return mat;
 }

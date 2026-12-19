@@ -1,3 +1,5 @@
+import { DEFAULT_STYLE, STYLE_LABELS, STYLE_NAMES } from '../core/styles.js';
+
 // Minimal HUD: camera mode, time of day, sound, fullscreen, a kick button on
 // touch screens + a fading hint.
 const ICONS = {
@@ -26,16 +28,9 @@ const TIMES = {
   night: { icon: 'moon', label: 'Malam' },
 };
 
-const STYLES = {
-  normal: { label: 'Normal' },
-  anime: { label: 'Anime' },
-  watercolor: { label: 'Cat Air' },
-};
-const STYLE_ORDER = ['normal', 'anime', 'watercolor'];
-
 // maps: [{ id, label }], onMap(id) switches the world (rebuilt from scratch)
-// style: 'normal' | 'anime' | 'watercolor', onStyle(name) switches the art style
-export function createHud({ rig, env, ambience, modes, presetOrder, signal, maps = [], mapId = null, onMap = null, style = 'normal', onStyle = null }) {
+// onStyle(name) switches the art style in STYLE_NAMES order.
+export function createHud({ rig, env, ambience, modes, presetOrder, signal, maps = [], mapId = null, onMap = null, style = DEFAULT_STYLE, onStyle = null }) {
   const on = { signal };
   const $ = (id) => document.getElementById(id);
   const camBtn = $('btn-cam');
@@ -57,13 +52,14 @@ export function createHud({ rig, env, ambience, modes, presetOrder, signal, maps
   let curStyle = style;
   const setStyleLabel = (name) => {
     if (!styleBtn) return;
-    styleBtn.innerHTML = `${ICONS.brush}<span>${STYLES[name].label}</span>`;
+    styleBtn.innerHTML = `${ICONS.brush}<span>${STYLE_LABELS[name]}</span>`;
+    styleBtn.setAttribute('aria-label', 'Gaya gambar ' + STYLE_LABELS[name]);
     styleBtn.setAttribute('aria-pressed', name !== 'normal' ? 'true' : 'false');
     styleBtn.hidden = !onStyle;
   };
   const toggleStyle = () => {
     if (!onStyle) return;
-    curStyle = STYLE_ORDER[(STYLE_ORDER.indexOf(curStyle) + 1) % STYLE_ORDER.length];
+    curStyle = STYLE_NAMES[(STYLE_NAMES.indexOf(curStyle) + 1) % STYLE_NAMES.length];
     onStyle(curStyle);
     setStyleLabel(curStyle);
   };
@@ -151,6 +147,11 @@ export function createHud({ rig, env, ambience, modes, presetOrder, signal, maps
   signal?.addEventListener('abort', () => clearTimeout(fadeT));
 
   return {
+    restoreStyle(requested, active) {
+      if (curStyle !== requested) return;
+      curStyle = active;
+      setStyleLabel(active);
+    },
     hide() {
       hud.classList.add('hidden');
     },

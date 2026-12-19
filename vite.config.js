@@ -14,8 +14,15 @@ export default defineConfig({
   base: './',
   build: {
     target: 'es2020',
-    // three.js alone is ~600 kB minified (+ the glTF loader and animation
-    // system for the player); one chunk is fine for this scene
+    // Cache the engine independently of gameplay and the on-demand styles.
+    // Keep Three addons (especially optional bloom) outside this group.
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [{ name: 'three', test: /node_modules[\\/]three[\\/]build[\\/]/ }],
+        },
+      },
+    },
     chunkSizeWarningLimit: 1100,
   },
 });

@@ -61,11 +61,14 @@ export function createOutfieldRig({ root, model, clips }) {
     hips.getWorldPosition(_pivot);
     root.worldToLocal(_pivot);
     const baseHipY = _pivot.y;
+    // The hip is already in the leaned running pose. Unrotate it before
+    // applying the blended angle, so weight zero is exactly the base pose.
+    _d.copy(_pivot).sub(model.position).applyQuaternion(_q.copy(model.quaternion).invert());
     const basePitch = model.rotation.x;
     const baseRoll = model.rotation.z;
     model.rotation.x = lerp(basePitch, pitch, weight);
     model.rotation.z = lerp(baseRoll, roll, weight);
-    _d.copy(_pivot).applyEuler(model.rotation);
+    _d.applyEuler(model.rotation);
     const hipY = lerp(baseHipY, targetHipY, weight);
     model.position.set(_pivot.x - _d.x, hipY - _d.y, _pivot.z - _d.z);
     root.updateMatrixWorld(true);
@@ -98,6 +101,8 @@ export function createOutfieldRig({ root, model, clips }) {
     b.quaternion.copy(_q2);
     b.updateMatrixWorld(true);
   }
+
+  const floorPoints = [hips, spine, neck, head, ...arms.map((A) => A.hand), ...legs.flatMap((L) => [L.shin, L.foot, L.toe])];
 
   function actionPose(a) {
     const type = a.type;
@@ -459,14 +464,13 @@ export function createOutfieldRig({ root, model, clips }) {
 
     root.updateMatrixWorld(true);
     let floor = Infinity;
-    const points = [hips, spine, neck, head, ...arms.map((A) => A.hand), ...legs.flatMap((L) => [L.shin, L.foot, L.toe])];
-    for (const b of points) {
-      b.getWorldPosition(_d);
+    for (const b of floorPoints) {
+      _d.setFromMatrixPosition(b.matrixWorld);
       const margin = b === head ? 0.12 : b === hips || b === spine ? 0.08 : 0.035;
       floor = Math.min(floor, _d.y - margin);
     }
     if (floor < 0.02) {
-      model.position.y += 0.02 - floor;
+      model.position.y += (0.02 - floor) * w;
       root.updateMatrixWorld(true);
     }
   }
@@ -485,12 +489,16 @@ export function createOutfieldRig({ root, model, clips }) {
   }
 
   function getCapsules(out = []) {
-    out.length = 0;
-    root.updateMatrixWorld(true);
+    root.updateWorldMatrix(true, true);
+    let i = 0;
     const push = (a, b, r, zone, side = 0) => {
-      a.getWorldPosition(_a);
-      b.getWorldPosition(_b);
-      out.push({ ax: _a.x, ay: _a.y, az: _a.z, bx: _b.x, by: _b.y, bz: _b.z, r, zone, side });
+      _a.setFromMatrixPosition(a.matrixWorld);
+      _b.setFromMatrixPosition(b.matrixWorld);
+      const c = out[i] ??= {};
+      i++;
+      c.ax = _a.x; c.ay = _a.y; c.az = _a.z;
+      c.bx = _b.x; c.by = _b.y; c.bz = _b.z;
+      c.r = r; c.zone = zone; c.side = side;
     };
     push(hips, spine, 0.22, 'torso');
     push(arms[0].upper, arms[1].upper, 0.16, 'torso');
@@ -504,6 +512,7 @@ export function createOutfieldRig({ root, model, clips }) {
       push(L.shin, L.foot, 0.10, 'leg', L.side);
       push(L.foot, L.toe, 0.105, 'foot', L.side);
     }
+    out.length = i;
     return out;
   }
 

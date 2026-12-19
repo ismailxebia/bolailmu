@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
-import { TAG_STEP } from './tags.js';
+import { BALL_ID, TAG_STEP } from './tags.js';
 
 // "Anime" art style: one cheap full-screen pass on the HDR scene image,
 // before bloom and the colour grade.
@@ -93,6 +93,10 @@ void main() {
     float same = step(abs(tl - tag), h) + step(abs(tr - tag), h) + step(abs(td - tag), h) + step(abs(tu - tag), h);
     float e = max(max(edgeTo(tag, tl, zl, zr), edgeTo(tag, tr, zr, zl)), max(edgeTo(tag, td, zd, zu), edgeTo(tag, tu, zu, zd)));
     line = e * purity(tag) * step(1.5, same) * (1.0 - smoothstep(120.0, 280.0, zc));
+    // A rolling ball and the centre mark can be nearly coplanar. Keep a
+    // fine silhouette even when the depth threshold misses the boundary.
+    if (abs(tag - ${0.5 + BALL_ID / TAG_STEP}) < 0.4 / STEPS && same < 3.5)
+      col = mix(col, vec3(0.016, 0.022, 0.047), 0.84);
   }
   col = mix(col, col * vec3(0.26, 0.22, 0.3), line * uLine);
 

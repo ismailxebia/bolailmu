@@ -554,3 +554,100 @@ test('keeper plays a short ground pass to an unblocked NPC teammate and throws l
     assert.equal(blocked.style, 'overarm', map.id);
   }
 });
+
+test('defender turns to face the ball before tackling and rejects a prediction behind him', async () => {
+  const { player, opponent, ball, duel } = await createMatch();
+  player.place(0.6, 0, Math.PI / 2);
+  player.hasBall = true;
+  opponent.player.place(2, 0, Math.PI / 2);
+  ball.pos.set(1.15, ball.R, 0);
+  opponent._decide(player, ball, duel);
+  assert.equal(opponent.state, 'contain');
+  assert.equal(opponent.action, null);
+  opponent.player.place(2, 0, -Math.PI / 2);
+  ball.vel.set(12, 0, 0);
+  opponent._decide(player, ball, duel);
+  assert.equal(opponent.action, null);
+  ball.vel.set(0, 0, 0);
+  opponent._decide(player, ball, duel);
+  assert.equal(opponent.action.type, 'standing_tackle');
+});
+
+test('running into a tackle keeps the rig continuous at 60 and 120 Hz', async () => {
+  for (const fps of [60, 120]) {
+    const { player, opponent, ball, duel, tick } = await createMatch();
+    player.place(1, 0, Math.PI / 2);
+    player.hasBall = true;
+    duel.owner = player;
+    opponent.player.place(6, 0, -Math.PI / 2);
+    ball.pos.set(1.5, ball.R, 0);
+    const head = opponent.character.root.getObjectByName('DEF-head');
+    const last = new Vector3(), next = new Vector3();
+    let started = false;
+    for (let i = 0; i < fps * 2; i++) {
+      head.getWorldPosition(last);
+      tick(1 / fps, { ...idle, x: 1, sprint: true });
+      if (opponent.action && opponent.action.t <= 0.05) {
+        const speed = head.getWorldPosition(next).distanceTo(last) * fps;
+        assert.ok(speed < 12, `head jumped at ${fps} fps (${speed} m/s)`);
+        started = true;
+      }
+    }
+    assert.ok(started);
+  }
+});
+
+test('keeper leaves a teammate in possession alone, even during a loose-ball rush', async () => {
+  const { Goalkeeper } = await import('../src/game/keeper.js');
+  const { createGoalkeeperCharacter } = await import('../src/game/character.js');
+  for (const map of [parkMap, kampungMap]) {
+    const { player, opponent, ball } = await createMatch(map);
+    const keeper = new Goalkeeper(await createGoalkeeperCharacter(loader), goalColliders([], map.field), map.bounds, map.field);
+    const duel = new DuelSystem(player, opponent, ball, keeper);
+    player.place(0, 0);
+    opponent.player.place(keeper.pos.x - 2, 0, -Math.PI / 2);
+    opponent.hasBall = true;
+    duel.owner = opponent.player;
+    ball.pos.set(opponent.pos.x - 0.5, ball.R, 0);
+    for (const state of ['guard', 'rush', 'knee_scoop']) {
+      keeper._setState(state);
+      for (let i = 0; i < 30; i++) {
+        keeper.update(1 / 60, ball, player, null, ball.pos);
+        assert.ok(['guard', 'brace'].includes(keeper.state), keeper.state);
+      }
+      assert.ok(opponent.hasBall);
+    }
+  }
+});
+
+test('recovery cannot reserve a loose ball and goals block new kick requests', async () => {
+  const { player, opponent, ball, duel } = await createMatch();
+  player.place(-0.7, 0, Math.PI / 2);
+  opponent.player.place(0.45, 0, -Math.PI / 2);
+  ball.pos.set(0, ball.R, 0);
+  opponent.action = { type: 'slide_recover' };
+  duel.beginFrame(1 / 60);
+  assert.equal(duel.candidate, player);
+  ball.pos.x = ball.goal.halfLength + 0.4;
+  assert.equal(duel.beginFrame(1 / 60), 'goal_right');
+  assert.equal(duel.canPlayBall(player), false);
+  assert.equal(duel.candidate, null);
+});
+
+test('a kick already in progress cannot hit a ball claimed by the keeper', async () => {
+  const { player, ball, duel, tick } = await createMatch();
+  player.place(0, 0, Math.PI / 2);
+  ball.pos.set(0.52, ball.R, 0);
+  player.hasBall = true;
+  duel.owner = player;
+  let contacts = 0, misses = 0;
+  player.requestKick({ onContact: () => contacts++, onMiss: () => misses++ });
+  tick();
+  assert.ok(player.character.kicking);
+  duel.keeper = { holdingBall: true, pos: new Vector3(18, 0, 0), radius: 0.32, vel: new Vector3() };
+  duel.endFrame();
+  for (let i = 0; i < 30; i++) tick();
+  assert.equal(contacts, 0);
+  assert.equal(misses, 1);
+  assert.equal(duel.owner, 'keeper');
+});

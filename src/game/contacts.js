@@ -37,7 +37,7 @@ export function closestSegments(p0x, p0y, p0z, p1x, p1y, p1z, q0x, q0y, q0z, q1x
 
 export function copyCapsules(src, out = []) {
   out.length = src.length;
-  for (let i = 0; i < src.length; i++) out[i] = { ...src[i] };
+  for (let i = 0; i < src.length; i++) Object.assign(out[i] ??= {}, src[i]);
   return out;
 }
 
@@ -46,11 +46,10 @@ export function interpolateCapsules(a, b, t, out = []) {
   const u = 1 - t;
   for (let i = 0; i < b.length; i++) {
     const A = a[i] || b[i], B = b[i];
-    out[i] = {
-      ax: A.ax * u + B.ax * t, ay: A.ay * u + B.ay * t, az: A.az * u + B.az * t,
-      bx: A.bx * u + B.bx * t, by: A.by * u + B.by * t, bz: A.bz * u + B.bz * t,
-      r: B.r, zone: B.zone, side: B.side,
-    };
+    const c = out[i] ??= {};
+    c.ax = A.ax * u + B.ax * t; c.ay = A.ay * u + B.ay * t; c.az = A.az * u + B.az * t;
+    c.bx = A.bx * u + B.bx * t; c.by = A.by * u + B.by * t; c.bz = A.bz * u + B.bz * t;
+    c.r = B.r; c.zone = B.zone; c.side = B.side;
   }
   return out;
 }
@@ -65,7 +64,8 @@ export function sweepCapsules(a0, a1, b0, b1) {
     const radius = A.r + B.r;
     return hit.distSq <= radius * radius ? hit : null;
   };
-  if (at(0)) return { ...at(0), s: 0 };
+  const initial = at(0);
+  if (initial) return { ...initial, s: 0 };
   let previous = 0;
   for (let i = 1; i <= 6; i++) {
     const t = i / 6;

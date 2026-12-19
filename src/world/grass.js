@@ -5,7 +5,9 @@ import { RNG } from '../core/random.js';
 import { noGrassRects } from '../config.js';
 
 const TILE = 8;
-const LOD_FRACTIONS = [1, 0.5, 0.25, 0.12];
+// More prefix sizes share the same buffers. A tile needing 51% of its
+// blades no longer submits 100% and then collapses half in the shader.
+const LOD_FRACTIONS = [1, 0.875, 0.75, 0.625, 0.5, 0.375, 0.25, 0.15];
 
 // Instanced grass blades in 8x8 m tiles. All tiles share one instance buffer
 // (positions are local to the tile; colour/height come from world position).
@@ -62,8 +64,8 @@ export function createGrass(shared, quality, opts = {}) {
     ...pickUniforms(shared, [...GROUND_UNIFORM_NAMES, 'uNoGrass', 'uNoGrassCount', 'uTime', 'uWind', 'uPaint']),
     // width, field height, park height, widen-at-distance
     uBlade: { value: new THREE.Vector4(quality.bladeWidth, bladeH[0], bladeH[1], 1.7) },
-    // near, far, min density
-    uLod: { value: new THREE.Vector4(quality.lodNear, quality.lodFar, 0.1, 0) },
+    // near, far, min density, rank multiplier
+    uLod: { value: new THREE.Vector4(quality.lodNear, quality.lodFar, 0.1, 1) },
   };
 
   const mat = new THREE.MeshLambertMaterial({ color: 0xffffff });
@@ -81,6 +83,9 @@ uniform vec4 uBlade;
 uniform vec4 uLod;
 uniform float uPaint;
 varying vec3 vGrassColor;
+#ifdef PIXEL_TUFTS
+  varying vec2 vTuft;
+#endif
 #define GSAMPLE(t, uv) textureLod(t, uv, 0.0)
 ${GROUND_PARS}
 ${GRASS_MASK_PARS}`
@@ -89,16 +94,28 @@ ${GRASS_MASK_PARS}`
         '#include <beginnormal_vertex>',
         /* glsl */ `
   vec3 bladeLocal;
+  #ifdef PIXEL_TUFTS
+    vec3 tuftBase;
+  #endif
   vec3 objectNormal;
   {
     vec3 tileOrigin = modelMatrix[3].xyz;
     vec2 root = tileOrigin.xz + aOffset.xy;
+    float dist = distance(cameraPosition, vec3(root.x, 0.0, root.y));
+    float density = clamp(1.0 - (dist - uLod.x) / (uLod.y - uLod.x), uLod.z, 1.0);
+    // All vertices of this blade share the same rank. Skip the noise,
+    // line tests and lighting only when it has completely faded away.
+    float rank = aOffset.w * uLod.w;
+    if (rank >= density + 0.05) {
+      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+      return;
+    }
     float wear;
     vec4 pm;
     vec3 albedo = grassAlbedo(root, wear, pm);
     // watercolour (uPaint): blades gather into clumps (~0.4 m) that lean one
     // way and share one tint, so the lawn reads as brush strokes, not blades
-    vec4 clump = GSAMPLE(uNoise, root * 0.6 + 0.37);
+    vec4 clump = vec4(0.0);
     float mask = grassMask(root) * smoothstep(0.25, 0.65, pm.a) * step(0.2, riverDist(root));
     float inField = step(abs(root.x), uField.x + 1.2) * step(abs(root.y), uField.y + 1.2);
     // pitch: an even carpet of standing blades; verges: longer wild grass
@@ -107,9 +124,7 @@ ${GRASS_MASK_PARS}`
     float onLine = 1.0 - smoothstep(-0.01, 0.06, lineD);
     float hgt = hBase * (0.55 + 0.9 * aParams.x) * mask * (1.0 - wear * 0.6) * (1.0 - onLine * 0.55 * lineFade(root));
 
-    float dist = distance(cameraPosition, vec3(root.x, 0.0, root.y));
-    float density = clamp(1.0 - (dist - uLod.x) / (uLod.y - uLod.x), uLod.z, 1.0);
-    hgt *= 1.0 - smoothstep(density, density + 0.05, aOffset.w);
+    hgt *= 1.0 - smoothstep(density, density + 0.05, rank);
     float widen = 1.0 + (1.0 - density) * uBlade.w;
 
     vec2 toCam = cameraPosition.xz - root;
@@ -122,9 +137,12 @@ ${GRASS_MASK_PARS}`
     float bAng = hash12(root * 3.17) * 6.2831;
     vec2 bendDir = vec2(cos(bAng), sin(bAng));
     float bend = 0.12 + 0.4 * aParams.z;
-    float cAng = clump.g * 12.566 + clump.a * 3.0;
-    bendDir = normalize(mix(bendDir, vec2(cos(cAng), sin(cAng)), uPaint * 0.85));
-    bend = mix(bend, 0.26 + 0.3 * clump.b + 0.08 * aParams.z, uPaint);
+    if (uPaint > 0.0) {
+      clump = GSAMPLE(uNoise, root * 0.6 + 0.37);
+      float cAng = clump.g * 12.566 + clump.a * 3.0;
+      bendDir = normalize(mix(bendDir, vec2(cos(cAng), sin(cAng)), uPaint * 0.85));
+      bend = mix(bend, 0.26 + 0.3 * clump.b + 0.08 * aParams.z, uPaint);
+    }
 
     vec2 wdir = uWind.xy;
     float gust = GSAMPLE(uNoise, (root - wdir * uTime * 2.6) * 0.031).r;
@@ -141,12 +159,24 @@ ${GRASS_MASK_PARS}`
     hgt *= 1.0 - press * 0.4;
 
     float t = position.y;
+    float across = position.x;
+    #ifdef PIXEL_TUFTS
+      // The first two triangles form a billboard. Each tuft receives light
+      // at its root, and shares the normal of the ground beneath it.
+      t *= 2.0;
+      across = sign(across);
+      vTuft = vec2(0.5 + 0.5 * across * sign(aParams.z - 0.5), t);
+      tuftBase = vec3(root.x, 0.012, root.y);
+      wv = normalize(vec2(viewMatrix[0].x, viewMatrix[2].x));
+      width = 0.115 * (0.74 + 0.52 * aParams.y) * sqrt(widen) * smoothstep(0.0, 0.04, hgt);
+      lean = mix(lean * 0.52, lean, press);
+    #endif
     float t2 = t * t;
     // keep the blade length roughly constant while it leans over
     float L = min(length(lean), 0.985);
     lean *= L / max(length(lean), 1e-4);
     vec3 pos;
-    pos.xz = root + wv * (position.x * width) + lean * (hgt * t2);
+    pos.xz = root + wv * (across * width) + lean * (hgt * t2);
     pos.y = hgt * t * mix(1.0, sqrt(1.0 - L * L), t);
     bladeLocal = pos - tileOrigin;
 
@@ -154,11 +184,16 @@ ${GRASS_MASK_PARS}`
 
     float lm = (1.0 - smoothstep(-0.01, 0.025, lineD)) * (1.0 - wear * 0.5) * lineFade(root);
     vec3 col = mix(albedo, uLineColor, lm * mix(0.92, 0.72, density));
+    #ifdef PIXEL_TUFTS
+      objectNormal = vec3(0.0, 1.0, 0.0);
+      col *= mix(0.83, 1.08, t) * (0.94 + 0.12 * aParams.w);
+    #else
     col *= 0.8 + 0.4 * mix(aParams.w, smoothstep(0.2, 0.8, clump.r), uPaint * 0.85);
     // flattened blades are lit along their whole length: a lighter, silvery path
     // (painted: a lighter root, the blades merge into one wash)
     col *= mix(mix(mix(0.42, 0.74, uPaint), 1.0, smoothstep(0.0, 0.95, t)), 1.0, press);
     col *= mix(vec3(1.0), vec3(1.16, 1.12, 0.86), t2 * (1.0 - lm));
+    #endif
     col *= 1.0 + gust * 0.14 * t * uWind.z;
     col *= mix(vec3(1.0), vec3(1.5, 1.45, 1.14), press);
     col *= actorShade(root);
@@ -166,13 +201,45 @@ ${GRASS_MASK_PARS}`
   }
 `
       )
-      .replace('#include <begin_vertex>', 'vec3 transformed = bladeLocal;');
+      .replace('#include <begin_vertex>', 'vec3 transformed = bladeLocal;')
+      .replace('#include <shadowmap_vertex>', `
+        #if defined(PIXEL_TUFTS) && defined(USE_SHADOWMAP)
+          worldPosition.xyz = tuftBase;
+        #endif
+        #include <shadowmap_vertex>`);
 
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vGrassColor;')
-      .replace('#include <color_fragment>', 'diffuseColor.rgb = vGrassColor;');
+      .replace('#include <common>', `#include <common>
+        varying vec3 vGrassColor;
+        #ifdef PIXEL_TUFTS
+          varying vec2 vTuft;
+        #endif`)
+      .replace('#include <color_fragment>', `
+        #ifdef PIXEL_TUFTS
+          // Eight by six cutout, mirrored per instance. No alpha blending.
+          const int mask[6] = int[6](126, 126, 119, 181, 36, 4);
+          ivec2 cell = clamp(ivec2(vTuft * vec2(8, 6)), ivec2(0), ivec2(7, 5));
+          if ((mask[cell.y] & (1 << cell.x)) == 0) discard;
+        #endif
+        diffuseColor.rgb = vGrassColor;`);
   };
-  mat.customProgramCacheKey = () => 'park-grass-v9';
+  mat.customProgramCacheKey = () => 'park-grass-v11';
+
+  // Keep one set of buffers and only change the submitted prefix and
+  // triangle range. Other styles compile without the cutout/discard.
+  let tufts = false;
+  function setTufts(enabled) {
+    if (tufts === enabled) return;
+    tufts = enabled;
+    const count = enabled ? Math.min(N, quality.tier === 'low' ? 960 : 1600) : N;
+    uniforms.uLod.value.w = N / count;
+    for (let i = 0; i < lods.length; i++) {
+      lods[i].setDrawRange(0, enabled ? 6 : 9);
+      lods[i].instanceCount = Math.ceil(count * LOD_FRACTIONS[i]);
+    }
+    mat.defines = enabled ? { PIXEL_TUFTS: 1 } : {};
+    mat.needsUpdate = true;
+  }
 
   // ---- tiles -------------------------------------------------------------
   const group = new THREE.Group();
@@ -203,6 +270,7 @@ ${GRASS_MASK_PARS}`
   const near = quality.lodNear;
   const far = quality.lodFar;
   function update(camera) {
+    setTufts(shared.uPixel.value === 1);
     const cx = camera.position.x;
     const cy = camera.position.y;
     const cz = camera.position.z;

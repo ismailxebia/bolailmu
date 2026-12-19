@@ -1,0 +1,137 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as THREE from 'three';
+import { displayLimits } from '../src/core/quality.js';
+import { pixelGrid, snapView } from '../src/post/pixel.js';
+import { createPost } from '../src/post/postfx.js';
+import { STYLE_NAMES } from '../src/core/styles.js';
+
+const desktop = { automatic: true, isMobile: false, maxPixelRatio: 2, minPixelRatio: 1, msaa: 4 };
+
+test('automatic desktop sizing budgets Retina pixels while mobile and explicit settings stay independent', () => {
+  const limits = (q, w, h, dpr, query = '') => displayLimits(q, w, h, dpr, new URLSearchParams(query));
+  const { ratio, msaa } = limits(desktop, 1440, 900, 2);
+  assert.ok(Math.abs(1440 * 900 * ratio ** 2 - 3_240_000) < 1);
+  assert.equal(msaa, 2);
+  assert.equal(limits(desktop, 1920, 1080, 2).ratio, 1.25);
+  assert.equal(limits(desktop, 1280, 720, 1).msaa, 4);
+  const mobile = { ...desktop, isMobile: true, maxPixelRatio: 1.5, minPixelRatio: 0.75 };
+  assert.deepEqual(limits(mobile, 390, 844, 3), { ratio: 1.5, maxPR: 1.5, msaa: 4 });
+  assert.equal(limits({ ...desktop, automatic: false }, 1440, 900, 2).ratio, 2);
+  const forced = limits(desktop, 1440, 900, 2, 'pr=2&msaa=4');
+  assert.equal(forced.ratio, 2);
+  assert.equal(forced.msaa, 4);
+});
+
+test('world point on the focus plane keeps its screen location across snapping, portrait, zoom and pan', () => {
+  for (const [w, h] of [[2276, 1423], [585, 1266], [800, 600], [3840, 2160]]) {
+    const output = new THREE.Vector2(w, h);
+    const grid = pixelGrid(w, h);
+    assert.ok(Number.isInteger(grid.scale) && grid.scale >= 1);
+    for (const x of [-12.131, -4.327, 0.013, 2.445]) {
+      const camera = new THREE.PerspectiveCamera(34, w / h, 0.5, 1400);
+      const focus = new THREE.Vector3(x, 0.8, -2.5);
+      camera.position.set(x + 6, 12, 23);
+      camera.lookAt(focus);
+      camera.zoom = 1.32;
+      camera.updateProjectionMatrix();
+      camera.updateMatrixWorld();
+      const point = new THREE.Vector3(1, 0.5, 0).applyQuaternion(camera.quaternion).add(focus);
+      const desired = point.clone().project(camera);
+      const offset = new THREE.Vector2();
+      snapView(camera, focus, grid, output, offset);
+      const projected = point.project(camera);
+      for (const [axis, size] of [['x', grid.width], ['y', grid.height]]) {
+        const shift = offset[axis];
+        assert.ok(Math.abs(shift) <= 0.5);
+        assert.ok(size - output[axis] / grid.scale >= 2 - 1e-8);
+        const px = (projected[axis] * size / 2 - shift) * grid.scale;
+        assert.ok(Math.abs(px - desired[axis] * output[axis] / 2) < 1e-6);
+      }
+    }
+  }
+});
+
+async function fixture(initial) {
+  const size = new THREE.Vector2(2276, 1423);
+  const camera = new THREE.PerspectiveCamera(34, size.x / size.y, 0.5, 1400);
+  camera.position.set(4.2, 12.3, 29.1);
+  camera.lookAt(0, 0, 0);
+  const scene = new THREE.Scene();
+  const env = {
+    sun: new THREE.DirectionalLight(), state: { sunDir: new THREE.Vector3(1, 1, 0).normalize() },
+    setStyle(name) { this.style = name; },
+  };
+  const renderer = {
+    extensions: { has: () => true },
+    getDrawingBufferSize: (out) => out.copy(size), getPixelRatio: () => 1.58,
+    setRenderTarget(t) { this.target = t; },
+    render() {},
+  };
+  const post = await createPost(renderer, scene, camera, { tier: 'high', msaa: 2, shadowType: 'vsm' }, env, {}, initial);
+  return { post, camera, env, size, renderer };
+}
+
+test('switching styles disposes the previous target and owns only the required passes', async () => {
+  const { post, env } = await fixture('normal');
+  const passes = {
+    normal: ['RenderPass', 'GradeOutputPass'],
+    anime: ['RenderPass', 'AnimePass', 'UnrealBloomPass', 'GradeOutputPass'],
+    watercolor: ['RenderPass', 'WatercolorPrep', 'GradeOutputPass'],
+    pixel: [],
+  };
+  for (const style of [...STYLE_NAMES, 'normal']) {
+    const old = post.target;
+    const changed = style !== post.style;
+    let disposals = 0;
+    old.addEventListener('dispose', () => disposals++);
+    await post.setStyle(style);
+    assert.equal(disposals, changed ? 1 : 0);
+    assert.equal(post.style, env.style);
+    assert.equal(post.style, style);
+    assert.deepEqual(post.composer?.passes.map(p => p.constructor.name) ?? [], passes[style]);
+    assert.equal(post.target.samples, style === 'pixel' ? 0 : 2);
+    const grade = post.composer?.passes.at(-1);
+    assert.equal(!!grade?.uniforms.tPaper, style === 'watercolor');
+    assert.equal(!!grade?.material.fragmentShader.includes('vec3 watercolor('), style === 'watercolor');
+  }
+  post.dispose();
+});
+
+test('pixel render restores the gameplay camera and handles resize without a second scene draw', async () => {
+  const { camera, post, size, renderer } = await fixture('pixel');
+  const original = camera.clone();
+  size.set(585, 1266);
+  post.setSize();
+  assert.equal(post.target.width, pixelGrid(size.x, size.y).width);
+  let sceneDraws = 0;
+  renderer.render = (object) => { if (object.isScene) sceneDraws++; };
+  post.render(1 / 60, new THREE.Vector3());
+  assert.equal(sceneDraws, 1);
+  assert.ok(camera.position.equals(original.position));
+  assert.ok(camera.projectionMatrix.equals(original.projectionMatrix));
+  assert.ok(camera.projectionMatrixInverse.equals(original.projectionMatrixInverse));
+  assert.equal(renderer.target, null);
+  post.dispose();
+});
+
+test('stale style imports cannot override a later selection or revive a disposed map', async () => {
+  const { post, env } = await fixture('normal');
+  const pending = post.setStyle('anime');
+  await post.setStyle('pixel');
+  assert.equal(await pending, false);
+  assert.equal(post.style, 'pixel');
+  const cancelled = post.setStyle('watercolor');
+  post.dispose();
+  assert.equal(await cancelled, false);
+  assert.equal(env.style, 'pixel');
+});
+
+test('a fresh match starts in Anime and explicit style choices still work', async () => {
+  const { post, env } = await fixture();
+  assert.equal(post.style, 'anime');
+  assert.equal(env.style, 'anime');
+  await post.setStyle('normal');
+  assert.equal(post.style, 'normal');
+  post.dispose();
+});

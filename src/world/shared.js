@@ -54,6 +54,7 @@ export function createSharedUniforms({
     uNight: { value: 0 },
     // watercolour style (0..1): the grass is painted in clumped strokes
     uPaint: { value: 0 },
+    uPixel: { value: 0 },
     uLamps: { value: 0 },
     uLampMap: { value: lampMap.texture },
     uLampRect: { value: lampMap.rect },

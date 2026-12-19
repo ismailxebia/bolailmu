@@ -731,9 +731,13 @@ export class Goalkeeper {
     const pickingUp = !isShark && isSlowRoll(ball)
       && (this.state === 'rush' || this.state === 'knee_scoop');
     if (pickingUp && this.state === 'rush') return false;
-    const capsules = this.character.getCapsules(this._capsules);
     const p0 = prevBallPos || ball.pos;
     const p1 = ball.pos;
+    // Broad phase includes both endpoints so a fast shot cannot tunnel
+    // through a diving keeper even if neither endpoint is within reach.
+    if (Math.max(p0.x, p1.x) < this.pos.x - 3 || Math.min(p0.x, p1.x) > this.pos.x + 3
+      || Math.max(p0.z, p1.z) < this.pos.z - 3 || Math.min(p0.z, p1.z) > this.pos.z + 3) return false;
+    const capsules = this.character.getCapsules(this._capsules);
     let best = null;
     let bestCap = null;
     for (let i = 0; i < capsules.length; i++) {
@@ -887,7 +891,11 @@ export class Goalkeeper {
     const inBox = ball.pos.x >= this.field.halfLength - this.field.penaltyDepth
       && ball.pos.x <= this.field.halfLength && Math.abs(ball.pos.z) <= this.field.penaltyHalfWidth;
     const strikerDist = player ? Math.hypot(player.pos.x - ball.pos.x, player.pos.z - ball.pos.z) : Infinity;
-    const controlled = player?.hasBall && strikerDist < 1.8;
+    // A defender carrying the ball out of our box is neither a striker nor a loose ball.
+    const friendly = this.teammate?.hasBall
+      && Math.hypot(this.teammate.pos.x - ball.pos.x, this.teammate.pos.z - ball.pos.z) < 1.8;
+    const controlled = friendly || (player?.hasBall && strikerDist < 1.8);
+    if (friendly && (this.state === 'rush' || this.state === 'knee_scoop')) this._setState('guard');
     const slowRoll = isSlowRoll(ball);
     const loose = inBox && !controlled && ball.speed < 7.5 && ball.pos.y < 0.6 && ball.vel.y < 1.2
       && Math.hypot(ball.pos.x - this.pos.x, ball.pos.z - this.pos.z) < strikerDist;
@@ -1360,7 +1368,7 @@ export class Goalkeeper {
           && this.saveCD <= 0
           && this.kickCD <= 0
           && ball.pos.y < 1.3
-          && (!slowRoll || controlled)
+          && !friendly && (!slowRoll || controlled)
           && this.isInSmallBox(ball.pos.x, ball.pos.z)
         ) {
           this._setState('rush');

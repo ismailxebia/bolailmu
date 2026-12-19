@@ -340,6 +340,7 @@ export function createEnvironment(scene, quality, shared, overrides = null) {
   let target = null;
   let targetName = 'day';
   let style = 'normal';
+  let useAnimeLight = false;
   const _sh = new THREE.Vector3();
   const _hi = new THREE.Vector3();
   const _li = new THREE.Vector3();
@@ -360,20 +361,20 @@ export function createEnvironment(scene, quality, shared, overrides = null) {
 
   function setPreset(name, instant = false) {
     targetName = name;
-    target = (style === 'anime' ? animePresets : style === 'watercolor' ? waterPresets : presets)[name];
+    target = (useAnimeLight ? animePresets : style === 'watercolor' ? waterPresets : presets)[name];
     if (instant) applyPreset(target, 1);
   }
 
-  // 'normal' | 'anime' | 'watercolor'
-  function setStyle(name, instant = false) {
-    style = name === 'anime' || name === 'watercolor' ? name : 'normal';
-    sun.shadow.radius =
-      style === 'anime' ? Math.max(1, quality.shadowRadius * 0.5) : style === 'watercolor' ? quality.shadowRadius * 1.3 : quality.shadowRadius;
-    setPreset(targetName, instant);
-    if (instant) {
-      skyUniforms.uAnime.value = style === 'anime' ? 1 : 0;
-      if (shared.uPaint) shared.uPaint.value = style === 'watercolor' ? 1 : 0;
-    }
+  // Pixel Art shares Anime lighting and painted skies, without its post passes.
+  function setStyle(name) {
+    style = name;
+    useAnimeLight = style === 'anime' || style === 'pixel';
+    shared.uPixel.value = style === 'pixel' ? 1 : 0;
+    shared.uPaint.value = style === 'watercolor' ? 1 : 0;
+    skyUniforms.uAnime.value = useAnimeLight ? 1 : 0;
+    sun.shadow.radius = useAnimeLight ? Math.max(1, quality.shadowRadius * 0.5)
+      : style === 'watercolor' ? quality.shadowRadius * 1.3 : quality.shadowRadius;
+    setPreset(targetName, true);
   }
   setPreset('day', true);
 
@@ -388,15 +389,6 @@ export function createEnvironment(scene, quality, shared, overrides = null) {
 
   function update(dt, focus, camera) {
     if (target) applyPreset(target, 1 - Math.exp(-dt * 2.2));
-    const ag = style === 'anime' ? 1 : 0;
-    const au = skyUniforms.uAnime;
-    au.value += Math.sign(ag - au.value) * Math.min(Math.abs(ag - au.value), dt / 0.6);
-    if (shared.uPaint) {
-      const pg = style === 'watercolor' ? 1 : 0;
-      const pu = shared.uPaint;
-      pu.value += Math.sign(pg - pu.value) * Math.min(Math.abs(pg - pu.value), dt / 0.6);
-    }
-
     const d = state.sunDir;
     xAxis.crossVectors(worldUp, d).normalize();
     yAxis.crossVectors(d, xAxis).normalize();

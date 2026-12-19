@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { tileableFbm } from '../core/noise.js';
 import { mulberry32 } from '../core/random.js';
-import { TAG_STEP, TERRAIN_ID } from './tags.js';
+import { ACTOR_ID, BALL_ID, TAG_STEP, TERRAIN_ID } from './tags.js';
 
 // "Cat air" (watercolour) art style, after the effects of real-time watercolour
 // rendering (Montesdeoca et al.). It costs one small pass and no full-screen
@@ -141,14 +141,12 @@ void main() {
 // watercolor(orig) takes the presented pixel and returns the painted one.
 export const WATER_PARS = /* glsl */ `
 uniform sampler2D tBlur;   // quarter res: blurred HDR colour, depth code in alpha
-uniform sampler2D tTags;   // the scene image: object tags in alpha (post/tags.js)
 uniform sampler2D tPaper;
 ${DEPTH_PARS}
 uniform vec2 uRes;
 uniform vec2 uTan;
 uniform mat4 uCamWorld;
 uniform float uPx;
-uniform float uTags;
 uniform float uGaps;
 uniform float uNight;
 uniform float uWMix;
@@ -171,6 +169,8 @@ uniform float uStroke;
 
 #define STEPS ${TAG_STEP}.0
 #define TERRAIN ${0.5 + TERRAIN_ID / TAG_STEP}
+#define ACTOR ${0.5 + ACTOR_ID / TAG_STEP}
+#define BALL ${0.5 + BALL_ID / TAG_STEP}
 
 // 1 for a clean tag, 0 for a blend of two tags (antialiased edge pixels)
 float purity(float t) {
@@ -197,9 +197,11 @@ vec3 watercolor(vec3 orig) {
   // depth), yet keeps the same size on screen at any distance: two octaves of
   // the sheet, picked by the size of a pixel there and cross-faded (a
   // self-similar "fractal" texture), so nothing slides when the camera moves.
-  vec3 nrm = sky > 0.5 ? -normalize(ray) : normalize(cross(dFdx(wp), dFdy(wp)));
-  vec3 tw = pow(abs(nrm), vec3(4.0));
-  tw /= tw.x + tw.y + tw.z;
+  vec3 surface = cross(dFdx(wp), dFdy(wp));
+  vec3 nrm = sky > 0.5 ? -normalize(ray) : surface * inversesqrt(max(dot(surface, surface), 1e-18));
+  vec3 tw = nrm * nrm;
+  tw *= tw;
+  tw /= max(tw.x + tw.y + tw.z, 1e-6);
   float texel = z * 2.0 * uTan.y / uRes.y * uGrain;
   float lv = log2(texel);
   float oct = floor(lv);
@@ -220,12 +222,17 @@ vec3 watercolor(vec3 orig) {
 
   // ---- hand tremor + paper distortion -----------------------------------------
   vec2 off = ((nC.gb - 0.5) * uTremor - vec2(pdx, pdy) * uDistort) * px * uPx * (1.0 - 0.6 * far);
-  vec2 uv = vUv + off;
+  // Read unwarped coverage first. Keep the ball panels, hands and boots
+  // legible even when their width approaches a single brush stroke.
+  float tag = texture2D(tDiffuse, vUv).a;
+  float subject = step(ACTOR - 0.4 / STEPS, tag) * (1.0 - step(0.995, tag));
+  float ball = 1.0 - step(0.4 / STEPS, abs(tag - BALL));
+  vec2 uv = vUv + off * (1.0 - 0.8 * subject) * (1.0 - ball);
   vec3 C = wcPresent(texture2D(tDiffuse, uv).rgb, uv);
   vec4 Bz = texture2D(tBlur, uv);
   vec3 B = wcPresent(Bz.rgb, uv);
-  float tag = uTags > 0.5 ? texture2D(tTags, uv).a : 0.6;
-  float soft = 1.0 - step(0.25, tag);          // grass, leaves, crowns
+  float ground = 1.0 - step(0.4 / STEPS, abs(tag - TERRAIN));
+  float soft = max(ground, 1.0 - step(0.25, tag));
   float open = max(soft, max(step(0.995, tag), sky)); // soft things and sky
 
   // ---- edges: where a wash differs from its blurred surroundings -------------------
@@ -241,30 +248,38 @@ vec3 watercolor(vec3 orig) {
   float wet = smoothstep(0.58, 0.74, nB.b) * uBleed * mix(0.3, 1.0, open);
   // simplify grass, leaves, sky and the distance into washes; keep solid shapes
   float abstr = max(open * 0.6 + far * 0.25, wet * 0.85);
-  vec3 col = mix(C, B, abstr);
+  float chalk = soft * smoothstep(0.69, 0.88, wcLum(C)) * (1.0 - smoothstep(0.08, 0.2, abs(C.g - C.b)));
+  vec3 col = mix(C, B, abstr * (1.0 - 0.70 * chalk) * (1.0 - subject));
   edge *= 1.0 - 0.75 * wet;
 
   // ---- pigment density ------------------------------------------------------------
   float turb = (nA.g - 0.5) * 1.3 + (nB.a - 0.5) * 0.7;
   float d = uBase + turb * uTurb * mix(1.0, 1.4, open);
-  d += edge * uEdge;
+  d += edge * uEdge * (1.0 - 0.58 * subject);
+  // Wet-on-wet blooms. Reuse the world-locked paper fields for a dilute
+  // interior and narrow pigment ring, preserving the white pitch markings.
+  float pool = nB.g * 0.64 + nA.a * 0.29 + nC.a * 0.07;
+  float wash = soft * (1.0 - chalk) * (1.0 - uNight) * smoothstep(0.0, 0.22, col.g - col.b);
+  float rim = 1.0 - smoothstep(0.0, 0.029, abs(pool - 0.57));
+  d += wash * (0.088 * rim - 0.105 * smoothstep(0.57, 0.69, pool));
+  col *= mix(vec3(1.0), mix(vec3(0.89, 1.0, 1.12), vec3(1.04, 1.0, 0.95), smoothstep(0.3, 0.7, nA.a)), wash);
   // granulation: pigment settles in the valleys of the paper, most in mid tones
   float l = wcLum(col);
   d += (0.5 - ph) * uGran * (0.4 + 1.2 * l * (1.0 - l));
 
   // ---- gaps and overlaps along the outline of solid things ---------------------------
-  if (uTags * uGaps > 0.5 && far < 0.99) {
+  if (uGaps > 0.5 && far < 0.99 && subject < 0.5) {
     float r = (1.6 + 1.4 * nC.r) * uPx;
     float h = 0.25 / STEPS;
     float g = 0.0;
     for (int i = 0; i < 4; i++) {
       vec2 o = (i == 0 ? vec2(r, 0.0) : i == 1 ? vec2(-r, 0.0) : i == 2 ? vec2(0.0, r) : vec2(0.0, -r)) * px;
-      float tn = textureLod(tTags, uv + o, 0.0).a;
+      float tn = textureLod(tDiffuse, uv + o, 0.0).a;
       float zn = -perspectiveDepthToViewZ(textureLod(tDepth, uv + o, 0.0).x, uNear, uFar);
       // a solid neighbour in front of us (or touching us with a different material);
       // antialiased pixels blend two tags into a fake one: only clean tags count;
       // the ground never counts: it shows between grass blades closer than they are
-      float solid = step(0.25, tn) * (1.0 - step(0.995, tn)) * purity(tn) * step(h, abs(tn - TERRAIN));
+      float solid = step(0.25, tn) * (1.0 - step(ACTOR - h, tn)) * purity(tn) * step(h, abs(tn - TERRAIN));
       float front = smoothstep(0.02, 0.06, 1.0 - zn / z);
       float contact = step(h, tn - tag) * (1.0 - step(0.25, abs(zn / z - 1.0))) * (1.0 - soft) * 0.6;
       g = max(g, solid * step(h, abs(tn - tag)) * max(front, contact));
@@ -272,7 +287,7 @@ vec3 watercolor(vec3 orig) {
     g *= (1.0 - far) * (soft > 0.5 || tag > 0.995 ? 1.0 : purity(tag));
     float pick = nC.a;
     float gap = g * smoothstep(0.56, 0.64, pick);
-    float overlap = g * smoothstep(0.42, 0.34, pick);
+    float overlap = g * (1.0 - smoothstep(0.34, 0.42, pick));
     d += overlap * 0.55 * uGap;
     col = mix(col, vec3(1.0), gap * 0.8 * uGap * (1.0 - 0.6 * uNight));
   }
@@ -280,7 +295,7 @@ vec3 watercolor(vec3 orig) {
   col = pow(max(col, 0.0), vec3(clamp(d, 0.45, 2.6)));
 
   // ---- dry brush: on some light edges pigment only touches the paper's peaks ---------
-  float dry = edge * smoothstep(0.6, 0.72, nA.b) * smoothstep(0.35, 0.65, l) * smoothstep(0.5, 0.3, ph);
+  float dry = edge * smoothstep(0.6, 0.72, nA.b) * smoothstep(0.35, 0.65, l) * (1.0 - smoothstep(0.3, 0.5, ph));
   col = mix(col, vec3(1.0), dry * uDry * (1.0 - 0.7 * uNight));
 
   // ---- the sheet: paper colour, lit from the top left; a little of the white
@@ -288,6 +303,20 @@ vec3 watercolor(vec3 orig) {
   float shade = 1.0 + clamp((pdy - pdx) * uRelief, -0.08, 0.05);
   vec3 paper = uPaper * shade;
   col = mix(col, vec3(1.0), uDilute * smoothstep(0.1, 0.9, wcLum(col)) * (1.0 - uNight));
+  // A fine indigo edge on the ball is especially useful over the chalk.
+  // Only ball fragments read these four taps, including on the low tier.
+  col = mix(col, orig, subject * (0.43 + ball * 0.4));
+  // Lift middle tones on kits passing under the long evening shadows.
+  col += subject * (1.0 - 0.6 * uNight) * col * (1.0 - col) * 0.44;
+  if (ball > 0.5) {
+    vec2 r = px * max(1.0, uPx * 1.2);
+    vec4 tags = vec4(textureLod(tDiffuse, vUv + vec2(r.x, 0.0), 0.0).a,
+                     textureLod(tDiffuse, vUv - vec2(r.x, 0.0), 0.0).a,
+                     textureLod(tDiffuse, vUv + vec2(0.0, r.y), 0.0).a,
+                     textureLod(tDiffuse, vUv - vec2(0.0, r.y), 0.0).a);
+    if (any(greaterThan(abs(tags - BALL), vec4(0.45 / STEPS))))
+      col = mix(col, vec3(0.085, 0.105, 0.21), 0.82);
+  }
   col *= paper;
 
   // ---- unpainted margins: an uneven wash border with pigment pooled at its rim --------
@@ -312,7 +341,6 @@ vec3 watercolor(vec3 orig) {
 export function createWaterUniforms(camera) {
   return {
     tBlur: { value: null },
-    tTags: { value: null },
     tPaper: { value: paperTexture() },
     tDepth: { value: null },
     uNear: { value: camera.near },
@@ -321,7 +349,6 @@ export function createWaterUniforms(camera) {
     uTan: { value: new THREE.Vector2(1, 1) },
     uCamWorld: { value: new THREE.Matrix4() },
     uPx: { value: 1 },
-    uTags: { value: 1 },
     uGaps: { value: 1 },
     uNight: { value: 0 },
     uWMix: { value: 0 },
@@ -347,12 +374,11 @@ export function createWaterUniforms(camera) {
 // Quarter-resolution blurred copy of the HDR image (+ depth code), for the
 // watercolour painting in the output pass. Draws nothing on the chain itself.
 export class WatercolorPrep extends Pass {
-  // sceneRef.target: the render target the scene was drawn into (its depth)
-  // u: the output pass's uniforms (createWaterUniforms merged in)
-  constructor(camera, sceneRef, u) {
+  // No other pass swaps targets in this style, so the read buffer still
+  // holds both the opaque tags and scene depth.
+  constructor(camera, u) {
     super();
     this.camera = camera;
-    this.sceneRef = sceneRef;
     this.u = u;
     this.needsSwap = false;
     const opts = { type: THREE.HalfFloatType, depthBuffer: false };
@@ -404,9 +430,7 @@ export class WatercolorPrep extends Pass {
   render(renderer, writeBuffer, readBuffer) {
     const u = this.u;
     const cam = this.camera;
-    const scene = this.sceneRef.target || readBuffer;
-    u.tDepth.value = scene.depthTexture;
-    u.tTags.value = scene.texture;
+    u.tDepth.value = readBuffer.depthTexture;
     u.uNear.value = cam.near;
     u.uFar.value = cam.far;
     const ty = Math.tan(THREE.MathUtils.degToRad(cam.fov) / 2) / (cam.zoom || 1);

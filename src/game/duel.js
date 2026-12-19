@@ -10,6 +10,8 @@ export class DuelSystem {
     this.keeper = keeper;
     if (keeper) keeper.teammate = opponent;
     this.actors = [player, opponent.player];
+    // Check again at boot contact. A low scoop can finish mid-swing.
+    for (const actor of this.actors) actor.canStrike = () => this.canPlayBall(actor);
     this.owner = null;
     this.candidate = null;
     this.goalTime = 0;
@@ -59,11 +61,13 @@ export class DuelSystem {
   }
 
   canPlayBall(actor) {
-    if (this.keeper?.holdingBall) return false;
+    const play = this.playState;
+    if (play !== 'live' && play !== 'out_of_play') return false;
     return !this.owner || this.owner === actor;
   }
 
   beginFrame(dt = 0) {
+    this.candidate = null;
     const play = this.playState;
     if (play === 'goal_left') {
       this.goalTime += dt;
@@ -73,18 +77,8 @@ export class DuelSystem {
         return 'kickoff';
       }
     } else this.goalTime = 0;
-    if (play === 'goal_left' || play === 'goal_right' || play === 'out_of_play') {
-      this.owner = null;
-      for (const a of this.actors) {
-        a.controlAllowed = false;
-        a.hasBall = false;
-        a.touchPlan = null;
-        a.kickQueue = null;
-      }
-      return play;
-    }
-    if (this.keeper?.holdingBall) {
-      this.owner = 'keeper';
+    if (play !== 'live') {
+      this.owner = play === 'keeper_ball' ? 'keeper' : null;
       for (const a of this.actors) {
         a.controlAllowed = false;
         a.hasBall = false;
@@ -96,14 +90,14 @@ export class DuelSystem {
     if (this.owner === 'keeper') this.owner = null;
     if (this.owner && !this.owner.hasBall) this.owner = null;
     for (const a of this.actors) a.controlAllowed = false;
-    this.candidate = null;
     if (this.owner) {
       this.owner.controlAllowed = !this.owner.reaction;
-      return;
+      return play;
     }
     let best = Infinity;
     for (const a of this.actors) {
-      if (a.reaction || a.controlLock > 0 || a.character.kicking) continue;
+      if (a.reaction || a.controlLock > 0 || a.touchCD > dt || a.character.kicking) continue;
+      if (a === this.opponent.player && this.opponent.action) continue;
       const dx = this.ball.pos.x - a.pos.x;
       const dz = this.ball.pos.z - a.pos.z;
       const r = Math.hypot(dx, dz);
@@ -124,6 +118,9 @@ export class DuelSystem {
 
   endFrame() {
     if (this.keeper?.holdingBall) {
+      for (const actor of this.actors) {
+        if (actor.hasBall || actor.kickQueue) this.releaseBall(actor);
+      }
       this.owner = 'keeper';
       return this.owner;
     }

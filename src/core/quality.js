@@ -55,8 +55,15 @@ export function detectQuality(params) {
   const isMobile =
     /Android|iPhone|iPad|iPod|Mobile/i.test(ua) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(ua));
   let tier = params.get('q');
-  if (!TIERS[tier]) tier = isMobile ? 'low' : 'high';
-  const q = { ...TIERS[tier], tier, isMobile };
+  const automatic = !Object.hasOwn(TIERS, tier);
+  if (automatic) tier = isMobile ? 'low' : 'high';
+  const q = { ...TIERS[tier], tier, isMobile, automatic };
+  // Preserve full blade density at boot/cinematic distance, thin the
+  // background sooner in the broadcast view. Explicit tiers stay exact.
+  if (automatic && !isMobile) {
+    q.lodNear = 16;
+    q.lodFar = 66;
+  }
   const shadow = params.get('shadow');
   q.shadowType = shadow === 'pcf' || shadow === 'vsm' ? shadow : 'vsm';
   // Optional overrides: ?bloom=1|0, ?smap=1024|2048|4096, ?msaa=0|2|4
@@ -72,4 +79,17 @@ export function detectQuality(params) {
   if (bw > 0.01 && bw < 0.2) q.bladeWidth = bw;
   q.grassArea = { x0: -64, x1: 64, z0: -28, z1: 36 };
   return q;
+}
+
+// Bound the whole HDR + depth + post chain by physical pixel count. A
+// Retina window can be much larger than a phone even at the same ratio.
+export function displayLimits(q, width, height, dpr, params) {
+  const desktopAuto = q.automatic && !q.isMobile;
+  const budget = desktopAuto ? Math.sqrt(3_240_000 / Math.max(1, width * height)) : Infinity;
+  const maxPR = Math.min(dpr || 1, q.maxPixelRatio, Math.max(q.minPixelRatio, budget));
+  const forcedPR = parseFloat(params.get('pr'));
+  const ratio = forcedPR > 0 ? forcedPR : maxPR;
+  const dense = ratio >= 1.75 || (desktopAuto && width * height * ratio * ratio > 2_000_000);
+  const msaa = dense && !params.has('msaa') ? Math.min(2, q.msaa) : q.msaa;
+  return { maxPR, ratio, msaa };
 }

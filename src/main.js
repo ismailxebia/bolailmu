@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { detectQuality } from './core/quality.js';
+import { detectQuality, displayLimits } from './core/quality.js';
 import { createNoiseTexture } from './core/noise.js';
 import * as T from './core/textures.js';
 import { createSharedUniforms } from './world/shared.js';
@@ -13,7 +13,7 @@ import { createSharkEffect } from './game/sharkEffect.js';
 import { createPuddles } from './game/puddles.js';
 import { createCutIn } from './ui/cutIn.js';
 import { createEnergyMeter } from './ui/energy.js';
-import { createPost, STYLE_NAMES } from './post/postfx.js';
+import { createPost } from './post/postfx.js';
 import { tagScene } from './post/tags.js';
 import { createHud } from './ui/hud.js';
 import { Ambience } from './audio/ambience.js';
@@ -56,8 +56,8 @@ async function init(saved = {}) {
   // ---- renderer ---------------------------------------------------------------
   const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance', stencil: false });
   const forcedPR = parseFloat(params.get('pr'));
-  const maxPR = Math.min(window.devicePixelRatio || 1, quality.maxPixelRatio);
-  let pixelRatio = forcedPR > 0 ? forcedPR : maxPR;
+  const getLimits = () => displayLimits(quality, innerWidth, innerHeight, devicePixelRatio, params);
+  let { maxPR, ratio: pixelRatio, msaa } = getLimits();
   renderer.setPixelRatio(pixelRatio);
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.shadowMap.enabled = true;
@@ -210,29 +210,11 @@ async function init(saved = {}) {
     bz: +ball.pos.z.toFixed(2),
   }));
 
-  // MSAA: on a retina screen (pixel ratio ~2) the pixels are so small that 2x
-  // looks the same as 4x and costs ~1.5 ms less per frame
-  const msaa = params.has('msaa') || pixelRatio < 1.75 ? quality.msaa : Math.min(2, quality.msaa);
-  const post = createPost(renderer, scene, camera, { ...quality, msaa });
-  // art style: 'normal', 'anime' or 'watercolor' (?style=...), kept across map switches
+  // Choose samples at startup. Keep them stable across adaptive resizes.
   const startStyle = saved.style || params.get('style');
-  const setStyle = (name, instant = false) => {
-    env.setStyle(name, instant);
-    post.setStyle(name, instant);
-  };
-  setStyle(STYLE_NAMES.includes(startStyle) ? startStyle : 'normal', true);
-  const glowDir = new THREE.Vector3();
+  const post = await createPost(renderer, scene, camera, { ...quality, msaa }, env, shared, startStyle);
   env.hooks.onApply = (s) => {
     renderer.toneMappingExposure = s.exposure;
-    // the anime glow comes from the sun's side of the sky, always in front of
-    // the camera (a painted light leak; the sun itself is usually behind it)
-    glowDir.set(s.sunDir.x, Math.max(s.sunDir.y, 0.2), -Math.abs(s.sunDir.z)).normalize();
-    post.anime.setSun(glowDir, s.sunColor, s.haze);
-    post.grade.uniforms.uShadowTint.value.copy(s.shadowTint);
-    post.grade.uniforms.uHighTint.value.copy(s.highTint);
-    post.grade.uniforms.uLift.value.copy(s.lift);
-    post.grade.uniforms.uSaturation.value = s.saturation;
-    post.water.uniforms.uNight.value = s.night;
     world.onEnv?.(s);
   };
 
@@ -249,7 +231,7 @@ async function init(saved = {}) {
     boot(state);
   }
 
-  createHud({
+  const hud = createHud({
     rig,
     env,
     ambience,
@@ -260,8 +242,25 @@ async function init(saved = {}) {
     mapId: map.id,
     onMap: switchMap,
     style: post.style,
-    onStyle: (name) => setStyle(name),
+    onStyle: setStyle,
   });
+
+  async function setStyle(name) {
+    try {
+      if (!await post.setStyle(name)) return;
+    } catch (error) {
+      console.warn('[post] Could not load style', name, error);
+      if (!signal.aborted) hud.restoreStyle(name, post.style);
+      return;
+    }
+    // Discard the old style's timing window and first shader compilation.
+    fpsBeforeDrop = cappedAt = acc = frames = 0;
+    cooldown = 2;
+    if (pixelRatio !== maxPR && !(forcedPR > 0)) {
+      pixelRatio = maxPR;
+      resize();
+    }
+  }
   if (params.has('nohud')) document.getElementById('hud').classList.add('hidden');
 
   // ---- resize & adaptive resolution ------------------------------------------
@@ -270,11 +269,20 @@ async function init(saved = {}) {
     const h = window.innerHeight;
     renderer.setPixelRatio(pixelRatio);
     renderer.setSize(w, h);
-    post.setSize(w, h, pixelRatio);
+    post.setSize();
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
   }
-  window.addEventListener('resize', resize, { signal });
+  window.addEventListener('resize', () => {
+    const limits = getLimits();
+    if (!(forcedPR > 0)) {
+      pixelRatio = pixelRatio >= maxPR ? limits.maxPR : Math.min(pixelRatio, limits.maxPR);
+      maxPR = limits.maxPR;
+    }
+    fpsBeforeDrop = cappedAt = acc = frames = 0;
+    cooldown = 2;
+    resize();
+  }, { signal });
   resize();
 
   let acc = 0;
@@ -283,13 +291,14 @@ async function init(saved = {}) {
   let fps = 0;
   // fps measured right before the last resolution drop; used to check that
   // the drop helped. If it did not, the frame rate is capped (vsync, power
-  // saving), not GPU-bound, so we restore the sharper image and stop dropping.
+  // saving), so restore the sharper image until the workload changes.
   let fpsBeforeDrop = 0;
   let prBeforeDrop = pixelRatio;
-  let capped = false;
+  let cappedAt = 0;
   const statsEl = document.getElementById('stats');
   if (debug) statsEl.hidden = false;
   function adapt(dt) {
+    if (dt <= 0 || document.hidden) return;
     acc += dt;
     frames++;
     cooldown -= dt;
@@ -300,12 +309,12 @@ async function init(saved = {}) {
     frames = 0;
     if (debug) {
       const i = renderer.info.render;
-      statsEl.textContent = `${fps.toFixed(0)} fps · pr ${pixelRatio.toFixed(2)} · ${i.calls} calls · ${(i.triangles / 1e6).toFixed(2)}M tris · ${quality.tier}/${quality.shadowType}`;
+      statsEl.textContent = `${fps.toFixed(0)} fps · ${post.target.width}×${post.target.height} · pr ${pixelRatio.toFixed(2)} · ${i.calls} calls · ${(i.triangles / 1e6).toFixed(2)}M tris · ${quality.tier}/${quality.shadowType}`;
     }
-    if (forcedPR > 0 || cooldown > 0) return;
+    if (post.style === 'pixel' || forcedPR > 0 || cooldown > 0) return;
     if (fpsBeforeDrop > 0) {
       if (fps < fpsBeforeDrop * 1.08) {
-        capped = true;
+        cappedAt = fpsBeforeDrop;
         pixelRatio = prBeforeDrop;
         resize();
       }
@@ -313,7 +322,8 @@ async function init(saved = {}) {
       cooldown = 2.5;
       return;
     }
-    if (!capped && avg > 1 / 50 && pixelRatio > quality.minPixelRatio) {
+    if (cappedAt && (fps < cappedAt * 0.84 || fps > cappedAt * 1.16)) cappedAt = 0;
+    if (!cappedAt && avg > 1 / 50 && pixelRatio > quality.minPixelRatio) {
       fpsBeforeDrop = fps;
       prBeforeDrop = pixelRatio;
       pixelRatio = Math.max(quality.minPixelRatio, pixelRatio - 0.25);
@@ -330,10 +340,11 @@ async function init(saved = {}) {
   // supports it) so the first frames don't stall the main thread
   await step('Menyiapkan shader…');
   const cutIn = await cutInReady;
+  world.grass?.update(camera);
   try {
-    // bind the composer's HDR target: programs compiled for the screen would
+    // bind the active HDR target: programs compiled for the screen would
     // be tone-mapped/sRGB variants that the scene pass never uses
-    renderer.setRenderTarget(post.composer.renderTarget1);
+    renderer.setRenderTarget(post.target);
     const ready = renderer.compileAsync(scene, camera);
     renderer.setRenderTarget(null);
     await Promise.all([ready, cutIn?.compile()]);
@@ -386,7 +397,10 @@ async function init(saved = {}) {
   const worldCtx = { camera, frame: 0, preset: 'day', focus: null };
   function frame(now) {
     timer.update(now);
-    const realDt = Math.min(timer.getDelta(), 1 / 20);
+    // Physics needs a bounded step. The performance meter needs the full
+    // interval, otherwise a 100 ms frame gets reported as 50 ms.
+    const frameDt = Math.max(0, timer.getDelta());
+    const realDt = Math.min(frameDt, 1 / 20);
     renderer.info.reset();
 
     // player, ball, birds and the grass they press down
@@ -460,10 +474,10 @@ async function init(saved = {}) {
     // Show one frame of boot/ball contact even at low frame rates.
     if (dt > 0 && !player.struck && !opponent.struck && !keeper.holdingBall) ball.update(dt);
     // Swept CCD + reactive physics goalkeeper runs before shot.update so a block triggers splash at the gloves.
-    if (dt > 0) keeper.update(dt, ball, duel.owner === opponent.player ? opponent : player, shot, prevBallPos);
+    if (dt > 0) keeper.update(dt, ball, player, shot, prevBallPos);
     duel.endFrame();
     shot.update(realDt, dt);
-    drawShot(shot, renderer.domElement.height);
+    drawShot(shot, post.target.height);
     puddles.update(realDt, player, ball);
     meter(shot);
     birdCtx.focus = rig.shadowFocus;
@@ -500,11 +514,11 @@ async function init(saved = {}) {
     worldCtx.preset = env.preset;
     worldCtx.focus = focus;
     world.update?.(worldDt, worldCtx);
-    particles.update(focus, pixelRatio);
-    post.render(worldDt);
+    particles.update(focus, pixelRatio / post.scale);
+    post.render(worldDt, focus);
     cutIn?.render(shot.cutIn, shot.dir.x < 0, shotCamera.wide);
     if (tracking) shotCamera.restore(camera);
-    adapt(realDt);
+    if (api.ready) adapt(frameDt);
     if (firstFrames < 3 && ++firstFrames === 3) {
       loader.classList.add('done');
       api.ready = true;

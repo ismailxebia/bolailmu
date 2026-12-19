@@ -189,8 +189,8 @@ export class Player {
         ch.kick((contact) => {
           this.hasBall = false;
           this.touchCD = 0.5;
-          this.struck = contact;
-          if (contact) q.onContact?.(aimX, aimZ);
+          this.struck = contact && (this.canStrike?.() ?? true);
+          if (this.struck) q.onContact?.(aimX, aimZ);
           else q.onMiss?.();
         }, ball, { left, power: q.power ?? 1, speed: this.speedF });
         this.kickQueue = null;

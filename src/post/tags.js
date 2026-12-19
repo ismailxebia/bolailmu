@@ -27,11 +27,18 @@ const SOFT = new Set([
 // one shared id, so terrain pieces never outline each other
 const TERRAIN = new Set(['ground', 'river-banks', 'dikes', 'paving', 'sidewalk', 'street-ground']);
 export const TERRAIN_ID = 1;
+// Reserve the top of the solid range for gameplay silhouettes. Watercolour
+// can protect them from wet edges without another mask texture or draw.
+export const ACTOR_ID = 48;
+export const BALL_ID = 63;
+const ACTORS = new Set(['player', 'opponent', 'keeper']);
 
 const PATCHED = new WeakMap(); // material -> tag uniform
 
 function classify(obj, root) {
   for (let o = obj; o && o !== root; o = o.parent) {
+    if (o.name === 'ball') return 'ball';
+    if (ACTORS.has(o.name)) return 'actor';
     if (SOFT.has(o.name)) return 'soft';
     if (TERRAIN.has(o.name)) return 'terrain';
   }
@@ -84,7 +91,7 @@ function keepAlpha(m) {
 // Tags every opaque material in the scene; safe to call again (new objects).
 export function tagScene(scene) {
   const ids = new Map();
-  let next = 2;
+  let next = 2, actor = ACTOR_ID;
   scene.traverse((o) => {
     if (!o.isMesh && !o.isPoints && !o.isLine && !o.isSprite) return;
     const mats = Array.isArray(o.material) ? o.material : [o.material];
@@ -103,10 +110,16 @@ export function tagScene(scene) {
       let value;
       if (cls === 'soft') value = 0;
       else if (cls === 'terrain') value = 0.5 + TERRAIN_ID / TAG_STEP;
+      else if (cls === 'ball') value = 0.5 + BALL_ID / TAG_STEP;
       else {
         if (!ids.has(m)) {
-          ids.set(m, next);
-          next = next >= 63 ? 2 : next + 1;
+          if (cls === 'actor') {
+            ids.set(m, actor++);
+            if (actor === BALL_ID) actor = ACTOR_ID;
+          } else {
+            ids.set(m, next++);
+            if (next === ACTOR_ID) next = 2;
+          }
         }
         value = 0.5 + ids.get(m) / TAG_STEP;
       }
