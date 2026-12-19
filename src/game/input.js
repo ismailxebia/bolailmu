@@ -1,7 +1,6 @@
 // Player input: keyboard (WASD / arrows, Shift = sprint, Space = kick: hold
-// it for more power, R = ball back to the centre spot) and a floating joystick that appears
-// wherever a finger (or the mouse) presses on the canvas. Two fingers =
-// pinch zoom (handled by the camera rig), which releases the joystick.
+// it for more power, R = reset). Touch uses a dedicated stick so another
+// finger can orbit or zoom on the canvas, including in free-camera mode.
 export function createInput(canvas, { joyEl, knobEl, kickBtn, ultimateBtn, isFreeCamera, signal }) {
   const on = { signal };
   const keys = new Set();
@@ -49,17 +48,35 @@ export function createInput(canvas, { joyEl, knobEl, kickBtn, ultimateBtn, isFre
   }, on);
   window.addEventListener('blur', () => {
     keys.clear();
+    pointers.clear();
+    release();
     chargeAt = -1;
     state.kick = state.ultimate = false;
   }, on);
 
-  // ---- floating joystick ---------------------------------------------------------
-  const RADIUS = 56; // px of knob travel
-  const joy = { id: null, ox: 0, oy: 0, x: 0, y: 0 };
+  const RADIUS = 56;
+  const joy = { id: null, ox: 0, oy: 0, x: 0, y: 0, fixed: false, radius: RADIUS };
   const pointers = new Set();
-  const show = (on) => joyEl && joyEl.classList.toggle('on', on);
+  const show = (on) => joyEl?.classList.toggle('on', on);
 
+  // The joystick is a sibling of the canvas. Capture only its own finger.
+  joyEl?.addEventListener('pointerdown', (e) => {
+    if (joy.id !== null || e.button > 0) return;
+    e.preventDefault();
+    joyEl.setPointerCapture(e.pointerId);
+    const rect = joyEl.getBoundingClientRect();
+    joy.fixed = true;
+    joy.id = e.pointerId;
+    joy.ox = rect.left + rect.width / 2;
+    joy.oy = rect.top + rect.height / 2;
+    joy.radius = rect.width * 0.35;
+    show(true);
+    move(e);
+  }, on);
+
+  // Keep the floating mouse stick on desktop.
   canvas.addEventListener('pointerdown', (e) => {
+    if (joy.fixed || document.body.classList.contains('touch')) return;
     pointers.add(e.pointerId);
     if (isFreeCamera()) return;
     if (pointers.size > 1) {
@@ -78,38 +95,46 @@ export function createInput(canvas, { joyEl, knobEl, kickBtn, ultimateBtn, isFre
     if (knobEl) knobEl.style.transform = 'translate(-50%, -50%)';
     show(true);
   }, on);
-  canvas.addEventListener('pointermove', (e) => {
+  function move(e) {
     if (e.pointerId !== joy.id) return;
     let dx = e.clientX - joy.ox;
     let dy = e.clientY - joy.oy;
     const d = Math.hypot(dx, dy);
-    if (d > RADIUS) {
-      // drag the base along so the stick never "runs out"
-      joy.ox += (dx / d) * (d - RADIUS);
-      joy.oy += (dy / d) * (d - RADIUS);
-      dx = (dx / d) * RADIUS;
-      dy = (dy / d) * RADIUS;
-      if (joyEl) {
+    if (d > joy.radius) {
+      dx *= joy.radius / d;
+      dy *= joy.radius / d;
+      if (!joy.fixed && joyEl) {
+        joy.ox = e.clientX - dx;
+        joy.oy = e.clientY - dy;
         joyEl.style.left = `${joy.ox}px`;
         joyEl.style.top = `${joy.oy}px`;
       }
     }
-    joy.x = dx / RADIUS;
-    joy.y = -dy / RADIUS;
+    joy.x = dx / joy.radius;
+    joy.y = -dy / joy.radius;
     if (knobEl) knobEl.style.transform = `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px))`;
-  }, on);
+  }
   const end = (e) => {
     pointers.delete(e.pointerId);
     if (e.pointerId === joy.id) release();
   };
-  canvas.addEventListener('pointerup', end, on);
-  canvas.addEventListener('pointercancel', end, on);
-  canvas.addEventListener('lostpointercapture', end, on);
+  for (const target of [canvas, joyEl]) {
+    target?.addEventListener('pointermove', move, on);
+    target?.addEventListener('pointerup', end, on);
+    target?.addEventListener('pointercancel', end, on);
+    target?.addEventListener('lostpointercapture', end, on);
+  }
   function release() {
     joy.id = null;
+    joy.fixed = false;
+    joy.radius = RADIUS;
+    if (knobEl) knobEl.style.transform = '';
     joy.x = joy.y = 0;
     show(false);
   }
+
+  signal?.addEventListener('abort', release, { once: true });
+  window.addEventListener('resize', release, on);
 
   if (kickBtn) {
     kickBtn.addEventListener('pointerdown', (e) => {

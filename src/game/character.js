@@ -1,14 +1,16 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { dressBody, dressHead } from './outfit.js';
-import { dressUniversal } from './universalKit.js';
+import { dressUniversal, KEEPER_KIT } from './universalKit.js';
 import { createRig } from './rig.js';
+import { createKeeperRig } from './keeperRig.js';
 
 // glTF with its buffer embedded (one self-contained file). new URL(...,
 // import.meta.url): Vite emits the file in the build, and it also works when
 // the source is served as is.
 const classicUrl = new URL('../assets/player.gltf.json', import.meta.url).href;
 const universalUrl = new URL('../assets/universal/player.gltf.json', import.meta.url).href;
+const keeperHairUrl = new URL('../assets/universal/keeper-hair.gltf.json', import.meta.url).href;
 
 // Both meshes use the original 53 joints and motion clips. Forward is +z.
 function dressClassic(model) {
@@ -18,6 +20,68 @@ function dressClassic(model) {
 }
 
 const SCALE = 0.91;
+const KEEPER_SCALE = 0.95;
+
+// Subtle padded cuff + palm shells locked in bind space to DEF-handL / DEF-handR
+// so the goalkeeper's hands read clearly from the broadcast camera without
+// altering the shared Quaternius glTF geometry.
+function attachKeeperGloves(body) {
+  const { bones, boneInverses } = body.skeleton;
+  const gloveMat = new THREE.MeshStandardMaterial({
+    color: KEEPER_KIT.gloveMain,
+    roughness: 0.56,
+    metalness: 0.04,
+  });
+  gloveMat.name = 'keeper-glove';
+  const cuffMat = new THREE.MeshStandardMaterial({
+    color: KEEPER_KIT.trim,
+    roughness: 0.65,
+    metalness: 0,
+  });
+  cuffMat.name = 'keeper-glove-cuff';
+  const accentMat = new THREE.MeshStandardMaterial({
+    color: KEEPER_KIT.gloveAccent,
+    roughness: 0.5,
+    metalness: 0.05,
+  });
+  accentMat.name = 'keeper-glove-accent';
+  // Padding follows the metacarpals only. Leave the five finger chains
+  // exposed so the glove can wrap around the ball.
+  const padGeo = new THREE.SphereGeometry(1, 14, 8).scale(0.061, 0.029, 0.055);
+  const backGeo = new THREE.SphereGeometry(1, 14, 8).scale(0.048, 0.015, 0.047);
+  const cuffGeo = new THREE.CylinderGeometry(0.04, 0.037, 0.064, 12);
+  cuffGeo.rotateZ(Math.PI / 2);
+  const gloveMeshes = [];
+  for (const side of [1, -1]) {
+    const suffix = side > 0 ? 'L' : 'R';
+    const i = bones.findIndex((b) => b.name === `DEF-hand${suffix}`);
+    if (i < 0) continue;
+    const frame = new THREE.Group();
+    frame.name = `keeper-glove-frame-${suffix}`;
+    boneInverses[i].decompose(frame.position, frame.quaternion, frame.scale);
+    const pad = new THREE.Mesh(padGeo, gloveMat);
+    pad.position.set(side * 0.798, 1.434, -0.056);
+    pad.castShadow = true;
+    pad.receiveShadow = true;
+    const back = new THREE.Mesh(backGeo, accentMat);
+    back.position.set(side * 0.798, 1.454, -0.061);
+    back.castShadow = true;
+    back.receiveShadow = true;
+    const cuff = new THREE.Mesh(cuffGeo, cuffMat);
+    cuff.position.set(side * 0.708, 1.437, -0.065);
+    cuff.castShadow = true;
+    cuff.receiveShadow = true;
+    frame.add(pad, back);
+    const forearm = bones.indexOf(bones[i].parent);
+    const strap = new THREE.Group();
+    boneInverses[forearm].decompose(strap.position, strap.quaternion, strap.scale);
+    strap.add(cuff);
+    bones[forearm].add(strap);
+    bones[i].add(frame);
+    gloveMeshes.push(pad, back, cuff);
+  }
+  return gloveMeshes;
+}
 
 export async function createCharacter(
   loader = new GLTFLoader(),
@@ -49,6 +113,82 @@ export async function createCharacter(
     // a dribble touch with foot i (0 left, 1 right) on point c in `at` seconds
     touch: (i, c, at, onTouch) => rig.touch(i, c, at, onTouch),
     snapFeet: () => rig.snapFeet(),
+    KICK_HIT: rig.KICK_HIT,
+    set onFootDown(fn) {
+      rig.api.onFootDown = fn;
+    },
+    get kicking() {
+      return rig.kicking;
+    },
+    get kickTime() {
+      return rig.kickTime;
+    },
+    get kickFired() {
+      return rig.kickFired;
+    },
+    get gait() {
+      return rig.gait;
+    },
+  };
+}
+
+export async function createGoalkeeperCharacter(loader = new GLTFLoader()) {
+  const [gltf, hairGltf] = await Promise.all([
+    loader.loadAsync(universalUrl),
+    loader.loadAsync(keeperHairUrl),
+  ]);
+  const model = gltf.scene;
+  model.name = 'keeper-model';
+  model.scale.setScalar(KEEPER_SCALE);
+
+  const { meshes, material } = await dressUniversal(model, { role: 'keeper' });
+  const body = model.getObjectByName('player-body');
+  const defaultHair = model.getObjectByName('player-hair');
+  const headFrame = model.getObjectByName('head-frame');
+
+  // Replace default parted hair with Quaternius buzz cut, sculpted beard and brows.
+  let keeperHair = null;
+  hairGltf.scene.traverse((o) => {
+    if (o.isMesh && !keeperHair) keeperHair = o;
+  });
+  const activeMeshes = meshes.filter((m) => m !== defaultHair);
+  if (defaultHair) defaultHair.visible = false;
+  if (keeperHair && headFrame) {
+    keeperHair.name = 'keeper-hair';
+    const hairMat = new THREE.MeshStandardMaterial({
+      color: KEEPER_KIT.hair,
+      roughness: 0.8,
+      metalness: 0,
+      side: THREE.DoubleSide,
+    });
+    if (defaultHair?.material?.map) hairMat.map = defaultHair.material.map;
+    hairMat.name = 'keeper-hair-mat';
+    keeperHair.material = hairMat;
+    keeperHair.castShadow = true;
+    keeperHair.receiveShadow = true;
+    headFrame.add(keeperHair);
+    activeMeshes.push(keeperHair);
+  }
+  const gloveMeshes = attachKeeperGloves(body);
+
+  const root = new THREE.Group();
+  root.name = 'keeper';
+  root.add(model);
+  root.updateMatrixWorld(true);
+
+  const rig = createKeeperRig({ root, model, clips: gltf.animations });
+
+  return {
+    root,
+    meshes: [...activeMeshes, ...gloveMeshes],
+    material,
+    feet: rig.feet,
+    rig,
+    update: (dt, st) => rig.update(dt, st),
+    kick: rig.kick,
+    snapFeet: () => rig.snapFeet(),
+    getCapsules: (out) => rig.getCapsules(out),
+    getHandPos: (side, out) => rig.getHandPos(side, out),
     KICK_HIT: rig.KICK_HIT,
     set onFootDown(fn) {
       rig.api.onFootDown = fn;

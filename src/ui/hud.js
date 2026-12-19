@@ -142,7 +142,7 @@ export function createHud({ rig, env, ambience, modes, presetOrder, signal, maps
   const touch = window.matchMedia('(any-pointer: coarse)').matches || navigator.maxTouchPoints > 0;
   document.body.classList.toggle('touch', touch);
   hint.textContent = touch
-    ? 'Geser untuk lari · Tahan tombol bola untuk menendang · Giring ke gawang lawan dan ketuk sirip saat penuh'
+    ? 'Stik kiri untuk lari · Geser untuk kamera Bebas · Tahan bola untuk menendang · Ketuk sirip untuk Hiu Air'
     : 'WASD / panah untuk lari · Shift untuk sprint · Tahan Spasi untuk menendang · Giring ke gawang lawan untuk Hiu Air (Q) · R untuk reset bola';
   hint.classList.remove('fade');
   const fadeT = setTimeout(() => hint.classList.add('fade'), 9000);

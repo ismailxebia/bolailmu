@@ -6,7 +6,8 @@ import { KIT } from './outfit.js';
 // they stay continuous across UV seams as the shoulders and hips turn.
 const kitShader = /* glsl */ `
 varying vec3 vKit;
-uniform vec3 jersey, navy, shorts, whiteKit, cleats, sole;
+uniform vec3 jersey, navy, shorts, whiteKit, cleats, sole, gloveMain, gloveAccent;
+uniform float isKeeper;
 
 float edgeAt(float x, float at) {
   float aa = max(fwidth(x) * .65, .0001);
@@ -20,6 +21,15 @@ float octagon(vec2 p, vec2 size, float cut) {
   return max(max(d.x, d.y), (d.x + d.y + cut) * .7071);
 }
 float squadNumber(vec2 p) {
+  if (isKeeper > .5) {
+    // Bold goalkeeper #1 centered on the back.
+    p.x += .04 * (p.y - 1.27);
+    vec2 q = p - vec2(.006, 1.27);
+    float stem = octagon(q, vec2(.017, .092), .002);
+    float flag = max(abs(q.x + .026) - .015, abs(q.y - .064 - .54 * q.x) - .019);
+    float base = octagon(q - vec2(0., -.082), vec2(.042, .014), .002);
+    return min(min(stem, flag), base);
+  }
   // Block 10, seen from behind.
   p.x += .055 * (p.y - 1.27);
   vec2 q = p - vec2(-.052, 1.27);
@@ -32,7 +42,17 @@ float squadNumber(vec2 p) {
 
 vec3 footballKit(vec3 p, vec3 skin) {
   float x = abs(p.x), y = p.y, z = p.z;
-  if (y > 1.56 || x > .38) return skin;
+  float sleeveEnd = isKeeper > .5 ? .672 : .355;
+  if (y > 1.56) return skin;
+  if (isKeeper > .5 && x > sleeveEnd && y > 1.25 && y < 1.54) {
+    // Goalkeeper gloves: wrist strap + bright backhand/palm grip.
+    vec3 glove = mix(gloveMain, gloveAccent, edgeAt(p.y, 1.41) * (1. - edgeAt(z, -.02)));
+    glove = mix(navy, glove, edgeAt(x, .712));
+    glove = mix(glove, whiteKit, stripe(x, .685, .697));
+    float palm = edgeAt(z, -.045) * edgeAt(x, .735);
+    return mix(glove, whiteKit, palm * .35);
+  }
+  if (x > sleeveEnd + .025 && isKeeper < .5) return skin;
   if (y < .18) {
     float laces = stripe(z, .018, .125) * stripe(y, .068, .126) * (1. - edgeAt(abs(x - .094), .018));
     vec3 boot = mix(cleats, cleats * .48, laces);
@@ -54,16 +74,22 @@ vec3 footballKit(vec3 p, vec3 skin) {
   if (y < .9) return leg;
   vec3 top = jersey;
   if (x > .21 && y > 1.29) {
-    float cuff = stripe(x, .325, .355);
+    float cuff = stripe(x, sleeveEnd - .03, sleeveEnd);
     top = mix(top, navy, cuff);
-    top = mix(top, whiteKit, stripe(x, .331, .336));
-    return mix(top, skin, edgeAt(x, .355));
+    top = mix(top, whiteKit, stripe(x, sleeveEnd - .024, sleeveEnd - .019));
+    if (isKeeper > .5) {
+      // Keeper shoulder/forearm stripe along long sleeves.
+      float armBand = stripe(z, -.072, -.054) * (1. - edgeAt(x, .63));
+      top = mix(top, navy, armBand * .75);
+      return mix(top, gloveMain, edgeAt(x, sleeveEnd));
+    }
+    return mix(top, skin, edgeAt(x, sleeveEnd));
   }
   float front = edgeAt(z, .02);
   float hoop = y - .23 * x;
   top = mix(top, navy, front * stripe(hoop, 1.216, 1.245));
   top = mix(top, whiteKit, front * stripe(hoop, 1.253, 1.259));
-  // Shield and inset gold chevron on the left breast.
+  // Shield and inset gold/emerald chevron on the left breast.
   vec2 crest = p.xy - vec2(.082, 1.358);
   float shield = max(abs(crest.x) - .023, max(crest.y - .024, abs(crest.x)*.54 - crest.y - .029));
   top = mix(top, navy, front * (1. - edgeAt(shield, 0.)));
@@ -79,10 +105,35 @@ vec3 footballKit(vec3 p, vec3 skin) {
 }
 `;
 
-function applyKitShader(material) {
-  const palette = { jersey: KIT.shirt, navy: KIT.trim, shorts: KIT.shorts, whiteKit: KIT.sock, cleats: KIT.boot, sole: KIT.sole };
+export const KEEPER_KIT = {
+  shirt: '#20b47f',
+  trim: '#142a30',
+  shorts: '#1c2833',
+  sock: '#e9f6ef',
+  boot: '#1e242b',
+  sole: '#eef4f0',
+  gloveMain: '#f4f8f5',
+  gloveAccent: '#22c98d',
+  hair: 0x2a221d,
+  skin: 0xdfb898,
+};
+
+function applyKitShader(material, role = 'player') {
+  const isKeeper = role === 'keeper';
+  const src = isKeeper ? KEEPER_KIT : KIT;
+  const palette = {
+    jersey: src.shirt,
+    navy: src.trim,
+    shorts: src.shorts,
+    whiteKit: src.sock,
+    cleats: src.boot,
+    sole: src.sole,
+    gloveMain: src.gloveMain ?? '#ffffff',
+    gloveAccent: src.gloveAccent ?? src.shirt,
+  };
   material.onBeforeCompile = (shader) => {
     for (const [key, color] of Object.entries(palette)) shader.uniforms[key] = { value: new THREE.Color(color) };
+    shader.uniforms.isKeeper = { value: isKeeper ? 1 : 0 };
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vKit;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvKit = position;');
@@ -90,18 +141,49 @@ function applyKitShader(material) {
       .replace('#include <common>', '#include <common>\n' + kitShader)
       .replace('#include <map_fragment>', '#include <map_fragment>\ndiffuseColor.rgb = footballKit(vKit, diffuseColor.rgb);');
   };
-  material.customProgramCacheKey = () => 'universal-kit-v1';
+  material.customProgramCacheKey = () => (isKeeper ? 'universal-kit-keeper-v1' : 'universal-kit-v1');
 }
 
-export async function dressUniversal(model) {
+// The shared mesh ends its short sleeves with a flared hem at |x|=.35.
+// Refit just the keeper's sleeve rings to a continuous taper in bind space.
+// Retain all UV seams, bone indices and weights. Smooth the lighting across
+// the old hem too, where the original normals point down the arm.
+function fitLongSleeves(geometry) {
+  const { position, normal } = geometry.attributes;
+  const { smoothstep, lerp } = THREE.MathUtils;
+  const n = new THREE.Vector3();
+  const original = new THREE.Vector3();
+  for (let i = 0; i < position.count; i++) {
+    const x = position.getX(i);
+    const u = Math.abs(x);
+    if (u <= 0.255 || u >= 0.69 || position.getY(i) < 1.29) continue;
+    const weight = smoothstep(u, 0.255, 0.32) * (1 - smoothstep(u, 0.635, 0.69));
+    const cy = 1.429 + 0.009 * smoothstep(u, 0.5, 0.68);
+    const cz = -0.066 - 0.009 * smoothstep(u, 0.34, 0.46);
+    const dy = position.getY(i) - cy;
+    const dz = position.getZ(i) - cz;
+    const r = Math.hypot(dy, dz);
+    if (r < 1e-6) continue;
+    const width = 0.083 - 0.019 * smoothstep(u, 0.26, 0.46) - 0.021 * smoothstep(u, 0.53, 0.68);
+    const scale = lerp(1, width / r, weight);
+    position.setY(i, cy + dy * scale);
+    position.setZ(i, cz + dz * scale);
+    n.set(Math.sign(x) * 0.12, dy / r, dz / r).normalize();
+    n.lerp(original.fromBufferAttribute(normal, i), 1 - weight).normalize();
+    normal.setXYZ(i, n.x, n.y, n.z);
+  }
+}
+
+export async function dressUniversal(model, { role = 'player' } = {}) {
+  const isKeeper = role === 'keeper';
   const meshes = [];
   model.traverse((o) => {
     if (o.isSkinnedMesh) meshes.push(o);
   });
   const textures = typeof document === 'undefined' ? null : new THREE.TextureLoader();
   const parts = {
-    'player-kit': [new URL('../assets/universal/skin.jpg', import.meta.url), 0xffffff, .72],
-    'player-hair': [new URL('../assets/universal/hair.jpg', import.meta.url), 0x594238, .78],
+    'player-kit': [new URL('../assets/universal/skin.jpg', import.meta.url), isKeeper ? KEEPER_KIT.skin : 0xffffff, .72],
+    'player-hair': [new URL('../assets/universal/hair.jpg', import.meta.url), isKeeper ? KEEPER_KIT.hair : 0x594238, .78],
     'player-eyes': [new URL('../assets/universal/eyes.png', import.meta.url), 0xffffff, .34],
   };
   await Promise.all(meshes.map(async (mesh) => {
@@ -124,7 +206,8 @@ export async function dressUniversal(model) {
   }));
 
   const body = model.getObjectByName('player-body');
-  applyKitShader(body.material);
+  if (isKeeper) fitLongSleeves(body.geometry);
+  applyKitShader(body.material, role);
   // Preserve the same bind-space head reference as the classic player.
   const { bones, boneInverses } = body.skeleton;
   const i = bones.findIndex((bone) => bone.name === 'DEF-head');

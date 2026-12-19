@@ -382,6 +382,55 @@ export class Ambience {
     }
   }
 
+  glove(kind = 'parry') {
+    if (!this.on || !this.ctx || !this.noise) return;
+    const ctx = this.ctx;
+    const t = ctx.currentTime;
+    const heavy = kind === 'ultimate_block' || kind === 'ultimate_graze';
+    const isCatch = kind === 'catch';
+    const osc = ctx.createOscillator();
+    osc.frequency.setValueAtTime(isCatch ? 120 : heavy ? 135 : 175, t);
+    osc.frequency.exponentialRampToValueAtTime(isCatch ? 54 : heavy ? 38 : 68, t + (heavy ? 0.22 : 0.09));
+    const amp = ctx.createGain();
+    amp.gain.setValueAtTime(heavy ? 0.42 : isCatch ? 0.22 : 0.28, t);
+    amp.gain.exponentialRampToValueAtTime(0.001, t + (heavy ? 0.24 : 0.1));
+    osc.connect(amp).connect(this.master);
+    osc.start(t);
+    osc.stop(t + (heavy ? 0.26 : 0.11));
+
+    const slap = ctx.createBufferSource();
+    slap.buffer = this.noise;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(isCatch ? 900 : heavy ? 1800 : 1400, t);
+    bp.Q.value = heavy ? 0.8 : 1.2;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(isCatch ? 0.28 : heavy ? 0.72 : 0.45, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + (heavy ? 0.28 : 0.08));
+    slap.connect(bp).connect(g).connect(this.master);
+    slap.start(t, Math.random() * 2);
+    slap.stop(t + (heavy ? 0.3 : 0.09));
+  }
+
+  goalNet() {
+    if (!this.on || !this.ctx || !this.noise) return;
+    const ctx = this.ctx;
+    const t = ctx.currentTime;
+    const rustle = ctx.createBufferSource();
+    rustle.buffer = this.noise;
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(1100, t);
+    lp.frequency.exponentialRampToValueAtTime(340, t + 0.32);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.001, t);
+    g.gain.linearRampToValueAtTime(0.38, t + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.35);
+    rustle.connect(lp).connect(g).connect(this.master);
+    rustle.start(t, Math.random() * 2);
+    rustle.stop(t + 0.38);
+  }
+
   toggle() {
     this.setEnabled(!this.on);
     return this.on;
