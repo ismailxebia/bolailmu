@@ -1,0 +1,173 @@
+import * as THREE from 'three';
+
+const _n = new THREE.Vector3();
+
+export class DuelSystem {
+  constructor(player, opponent, ball, keeper = null) {
+    this.player = player;
+    this.opponent = opponent;
+    this.ball = ball;
+    this.keeper = keeper;
+    this.actors = [player, opponent.player];
+    this.owner = null;
+    this.candidate = null;
+    this.goalTime = 0;
+  }
+
+  ballInGoal(side) {
+    const f = this.ball.goal;
+    const p = this.ball.pos;
+    const x = p.x * side;
+    return x > f.halfLength + this.ball.R * 0.25
+      && x < f.halfLength + f.goalDepthBottom + 0.35
+      && Math.abs(p.z) < f.goalHalfWidth
+      && p.y < f.goalHeight + this.ball.R;
+  }
+
+  inKeeperZone(pos = this.ball.pos) {
+    const f = this.ball.goal;
+    return pos.x >= f.halfLength - f.penaltyDepth
+      && pos.x <= f.halfLength + f.goalDepthBottom
+      && Math.abs(pos.z) <= f.penaltyHalfWidth;
+  }
+
+  get playState() {
+    if (this.keeper?.holdingBall) return 'keeper_ball';
+    if (this.ballInGoal(-1)) return 'goal_left';
+    if (this.ballInGoal(1)) return 'goal_right';
+    const f = this.ball.goal;
+    const p = this.ball.pos;
+    if (Math.abs(p.z) > f.halfWidth + 0.5 || Math.abs(p.x) > f.halfLength + f.goalDepthBottom + 0.5) return 'out_of_play';
+    return 'live';
+  }
+
+  canPlayBall(actor) {
+    if (this.keeper?.holdingBall) return false;
+    return !this.owner || this.owner === actor;
+  }
+
+  beginFrame(dt = 0) {
+    const play = this.playState;
+    if (play === 'goal_left') {
+      this.goalTime += dt;
+      if (this.goalTime >= 1.2) {
+        this.goalTime = 0;
+        this.owner = null;
+        return 'kickoff';
+      }
+    } else this.goalTime = 0;
+    if (play === 'goal_left' || play === 'goal_right' || play === 'out_of_play') {
+      this.owner = null;
+      for (const a of this.actors) {
+        a.controlAllowed = false;
+        a.hasBall = false;
+        a.touchPlan = null;
+        a.kickQueue = null;
+      }
+      return play;
+    }
+    if (this.keeper?.holdingBall) {
+      this.owner = 'keeper';
+      for (const a of this.actors) {
+        a.controlAllowed = false;
+        a.hasBall = false;
+        a.touchPlan = null;
+        a.kickQueue = null;
+      }
+      return play;
+    }
+    if (this.owner === 'keeper') this.owner = null;
+    if (this.owner && !this.owner.hasBall) this.owner = null;
+    for (const a of this.actors) a.controlAllowed = false;
+    this.candidate = null;
+    if (this.owner) {
+      this.owner.controlAllowed = !this.owner.reaction;
+      return;
+    }
+    let best = Infinity;
+    for (const a of this.actors) {
+      if (a.reaction || a.controlLock > 0 || a.character.kicking) continue;
+      const dx = this.ball.pos.x - a.pos.x;
+      const dz = this.ball.pos.z - a.pos.z;
+      const r = Math.hypot(dx, dz);
+      const f = a.facing;
+      const along = dx * f.x + dz * f.z;
+      const side = dx * f.z - dz * f.x;
+      const rel = Math.hypot(this.ball.vel.x - a.vel.x, this.ball.vel.z - a.vel.z);
+      if (r >= 0.9 || along <= 0.05 || Math.abs(side) >= 0.6 || rel >= 7 || this.ball.pos.y >= this.ball.R + 0.12) continue;
+      const score = r + rel * 0.018 + (a.hasBall ? -0.2 : 0);
+      if (score < best) {
+        best = score;
+        this.candidate = a;
+      }
+    }
+    if (this.candidate) this.candidate.controlAllowed = true;
+    return play;
+  }
+
+  endFrame() {
+    if (this.keeper?.holdingBall) {
+      this.owner = 'keeper';
+      return this.owner;
+    }
+    if (this.owner && !this.owner.hasBall) this.owner = null;
+    if (!this.owner) {
+      const held = this.actors.filter((a) => a.hasBall);
+      if (held.length) {
+        this.owner = held.includes(this.candidate) ? this.candidate : held[0];
+        for (const a of held) if (a !== this.owner) a.hasBall = false;
+      }
+    }
+    return this.owner;
+  }
+
+  releaseBall(victim, tackler = null, lock = 0.35) {
+    if (victim) {
+      victim.hasBall = false;
+      victim.touchPlan = null;
+      victim.kickQueue = null;
+      victim.controlLock = Math.max(victim.controlLock, lock);
+      victim.onBallLost?.();
+    }
+    if (tackler) {
+      tackler.hasBall = false;
+      tackler.touchPlan = null;
+      tackler.controlLock = Math.max(tackler.controlLock, 0.08);
+    }
+    this.owner = null;
+  }
+
+  resolveBodies() {
+    const actors = [this.player, this.opponent];
+    if (this.keeper) actors.push(this.keeper);
+    for (let i = 0; i < actors.length; i++) {
+      for (let j = i + 1; j < actors.length; j++) {
+        const a = actors[i], b = actors[j];
+        if ((a === this.keeper && a.diveLift >= 0.35) || (b === this.keeper && b.diveLift >= 0.35)) continue;
+        _n.set(b.pos.x - a.pos.x, 0, b.pos.z - a.pos.z);
+        const minD = a.radius + b.radius;
+        const d2 = _n.lengthSq();
+        if (d2 >= minD * minD) continue;
+        let d = Math.sqrt(d2);
+        if (d < 1e-5) {
+          _n.set(1, 0, 0);
+          d = 1e-5;
+        } else _n.multiplyScalar(1 / d);
+        const invA = a.reaction?.phase === 'getup' ? 0.45 : 1;
+        const invB = b.reaction?.phase === 'getup' ? 0.45 : 1;
+        const total = invA + invB;
+        const correction = (minD - d) * 0.72;
+        a.pos.addScaledVector(_n, -correction * invA / total);
+        b.pos.addScaledVector(_n, correction * invB / total);
+        const rel = (a.vel.x - b.vel.x) * _n.x + (a.vel.z - b.vel.z) * _n.z;
+        if (rel > 0) {
+          const impulse = -(1.05 * rel) / total;
+          a.vel.addScaledVector(_n, impulse * invA);
+          b.vel.addScaledVector(_n, -impulse * invB);
+        }
+        if (a.speedF !== undefined) a.speedF = Math.max(0, a.vel.x * a.facing.x + a.vel.z * a.facing.z);
+        if (b.speedF !== undefined) b.speedF = Math.max(0, b.vel.x * b.facing.x + b.vel.z * b.facing.z);
+      }
+    }
+  }
+}

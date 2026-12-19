@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { dressBody, dressHead } from './outfit.js';
-import { dressUniversal, KEEPER_KIT } from './universalKit.js';
-import { createRig } from './rig.js';
+import { dressUniversal, KEEPER_KIT, OPPONENT_KIT } from './universalKit.js';
+import { createOutfieldRig } from './outfieldRig.js';
 import { createKeeperRig } from './keeperRig.js';
 
 // glTF with its buffer embedded (one self-contained file). new URL(...,
@@ -11,6 +11,9 @@ import { createKeeperRig } from './keeperRig.js';
 const classicUrl = new URL('../assets/player.gltf.json', import.meta.url).href;
 const universalUrl = new URL('../assets/universal/player.gltf.json', import.meta.url).href;
 const keeperHairUrl = new URL('../assets/universal/keeper-hair.gltf.json', import.meta.url).href;
+const opponentHeadUrl = new URL('../assets/universal/opponent-head.gltf.json', import.meta.url).href;
+const opponentHairUrl = new URL('../assets/universal/opponent-hair.png', import.meta.url).href;
+const opponentHairNormalUrl = new URL('../assets/universal/opponent-hair-normal.png', import.meta.url).href;
 
 // Both meshes use the original 53 joints and motion clips. Forward is +z.
 function dressClassic(model) {
@@ -88,23 +91,68 @@ export async function createCharacter(
   variant = new URLSearchParams(globalThis.location?.search).get('player'),
 ) {
   const classic = variant === 'classic';
-  const gltf = await loader.loadAsync(classic ? classicUrl : universalUrl);
+  const opponent = variant === 'opponent';
+  const [gltf, opponentHead] = await Promise.all([
+    loader.loadAsync(classic ? classicUrl : universalUrl),
+    opponent ? loader.loadAsync(opponentHeadUrl) : Promise.resolve(null),
+  ]);
   const model = gltf.scene;
-  model.name = 'player-model';
+  model.name = opponent ? 'opponent-model' : 'player-model';
   model.scale.setScalar(SCALE);
 
-  const { meshes, material } = classic ? dressClassic(model) : await dressUniversal(model);
+  const { meshes, material } = classic ? dressClassic(model) : await dressUniversal(model, { role: opponent ? 'opponent' : 'player' });
+  const activeMeshes = [...meshes];
+  if (opponent) {
+    const defaultHair = model.getObjectByName('player-hair');
+    if (defaultHair) {
+      defaultHair.visible = false;
+      activeMeshes.splice(activeMeshes.indexOf(defaultHair), 1);
+    }
+    const frame = model.getObjectByName('head-frame');
+    const parts = [];
+    opponentHead.scene.traverse((o) => {
+      if (o.isMesh) parts.push(o);
+    });
+    let hairMap = null;
+    let hairNormal = null;
+    if (typeof document !== 'undefined') {
+      const textures = new THREE.TextureLoader();
+      [hairMap, hairNormal] = await Promise.all([
+        textures.loadAsync(opponentHairUrl),
+        textures.loadAsync(opponentHairNormalUrl),
+      ]);
+      hairMap.colorSpace = THREE.SRGBColorSpace;
+      hairMap.flipY = hairNormal.flipY = false;
+      hairMap.wrapS = hairMap.wrapT = hairNormal.wrapS = hairNormal.wrapT = THREE.RepeatWrapping;
+    }
+    for (const part of parts) {
+      const role = part.material.name;
+      const hair = role === 'opponent-hair';
+      part.material = new THREE.MeshStandardMaterial({
+        color: role === 'opponent-beard' ? 0x2c211c : role === 'opponent-brows' ? 0x241a16 : hair ? 0x453832 : OPPONENT_KIT.hair,
+        roughness: hair ? 0.72 : 0.8,
+        side: THREE.DoubleSide,
+        map: hair ? hairMap : null,
+        normalMap: hair ? hairNormal : null,
+      });
+      part.material.name = role;
+      part.castShadow = true;
+      part.receiveShadow = true;
+      frame?.add(part);
+      activeMeshes.push(part);
+    }
+  }
 
   const root = new THREE.Group();
-  root.name = 'player';
+  root.name = opponent ? 'opponent' : 'player';
   root.add(model);
   root.updateMatrixWorld(true);
 
-  const rig = createRig({ root, model, clips: gltf.animations });
+  const rig = createOutfieldRig({ root, model, clips: gltf.animations });
 
   return {
     root,
-    meshes,
+    meshes: activeMeshes,
     material,
     feet: rig.feet,
     // st: { speed, vel, yawRate, accelFwd, accelSide, look }
@@ -113,6 +161,8 @@ export async function createCharacter(
     // a dribble touch with foot i (0 left, 1 right) on point c in `at` seconds
     touch: (i, c, at, onTouch) => rig.touch(i, c, at, onTouch),
     snapFeet: () => rig.snapFeet(),
+    getCapsules: (out) => rig.getCapsules(out),
+    getFootContact: (side, out) => rig.getFootContact(side, out),
     KICK_HIT: rig.KICK_HIT,
     set onFootDown(fn) {
       rig.api.onFootDown = fn;
@@ -130,6 +180,10 @@ export async function createCharacter(
       return rig.gait;
     },
   };
+}
+
+export async function createOpponentCharacter(loader = new GLTFLoader()) {
+  return createCharacter(loader, 'opponent');
 }
 
 export async function createGoalkeeperCharacter(loader = new GLTFLoader()) {

@@ -7,7 +7,7 @@ import { KIT } from './outfit.js';
 const kitShader = /* glsl */ `
 varying vec3 vKit;
 uniform vec3 jersey, navy, shorts, whiteKit, cleats, sole, gloveMain, gloveAccent;
-uniform float isKeeper;
+uniform float isKeeper, isOpponent;
 
 float edgeAt(float x, float at) {
   float aa = max(fwidth(x) * .65, .0001);
@@ -29,6 +29,14 @@ float squadNumber(vec2 p) {
     float flag = max(abs(q.x + .026) - .015, abs(q.y - .064 - .54 * q.x) - .019);
     float base = octagon(q - vec2(0., -.082), vec2(.042, .014), .002);
     return min(min(stem, flag), base);
+  }
+  if (isOpponent > .5) {
+    p.x += .04 * (p.y - 1.27);
+    vec2 q = p - vec2(.004, 1.27);
+    float stem = octagon(q - vec2(.035, 0.), vec2(.014, .089), .002);
+    float bar = octagon(q - vec2(-.005, -.005), vec2(.052, .014), .002);
+    float diagonal = max(abs(q.x + .027 + .53 * (q.y - .01)) - .014, abs(q.y - .04) - .079);
+    return min(min(stem, bar), diagonal);
   }
   // Block 10, seen from behind.
   p.x += .055 * (p.y - 1.27);
@@ -118,9 +126,22 @@ export const KEEPER_KIT = {
   skin: 0xdfb898,
 };
 
+export const OPPONENT_KIT = {
+  shirt: '#a93442',
+  trim: '#202c46',
+  shorts: '#202c46',
+  sock: '#e7e0d5',
+  boot: '#24212a',
+  sole: '#ece7dd',
+  hair: 0x211a18,
+  skin: 0xbf8967,
+  eyes: 0xa9c2ad,
+};
+
 function applyKitShader(material, role = 'player') {
   const isKeeper = role === 'keeper';
-  const src = isKeeper ? KEEPER_KIT : KIT;
+  const isOpponent = role === 'opponent';
+  const src = isKeeper ? KEEPER_KIT : isOpponent ? OPPONENT_KIT : KIT;
   const palette = {
     jersey: src.shirt,
     navy: src.trim,
@@ -134,6 +155,7 @@ function applyKitShader(material, role = 'player') {
   material.onBeforeCompile = (shader) => {
     for (const [key, color] of Object.entries(palette)) shader.uniforms[key] = { value: new THREE.Color(color) };
     shader.uniforms.isKeeper = { value: isKeeper ? 1 : 0 };
+    shader.uniforms.isOpponent = { value: isOpponent ? 1 : 0 };
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vKit;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvKit = position;');
@@ -141,7 +163,7 @@ function applyKitShader(material, role = 'player') {
       .replace('#include <common>', '#include <common>\n' + kitShader)
       .replace('#include <map_fragment>', '#include <map_fragment>\ndiffuseColor.rgb = footballKit(vKit, diffuseColor.rgb);');
   };
-  material.customProgramCacheKey = () => (isKeeper ? 'universal-kit-keeper-v1' : 'universal-kit-v1');
+  material.customProgramCacheKey = () => (isKeeper ? 'universal-kit-keeper-v2' : isOpponent ? 'universal-kit-opponent-v1' : 'universal-kit-v2');
 }
 
 // The shared mesh ends its short sleeves with a flared hem at |x|=.35.
@@ -176,15 +198,16 @@ function fitLongSleeves(geometry) {
 
 export async function dressUniversal(model, { role = 'player' } = {}) {
   const isKeeper = role === 'keeper';
+  const isOpponent = role === 'opponent';
   const meshes = [];
   model.traverse((o) => {
     if (o.isSkinnedMesh) meshes.push(o);
   });
   const textures = typeof document === 'undefined' ? null : new THREE.TextureLoader();
   const parts = {
-    'player-kit': [new URL('../assets/universal/skin.jpg', import.meta.url), isKeeper ? KEEPER_KIT.skin : 0xffffff, .72],
-    'player-hair': [new URL('../assets/universal/hair.jpg', import.meta.url), isKeeper ? KEEPER_KIT.hair : 0x594238, .78],
-    'player-eyes': [new URL('../assets/universal/eyes.png', import.meta.url), 0xffffff, .34],
+    'player-kit': [new URL('../assets/universal/skin.jpg', import.meta.url), isKeeper ? KEEPER_KIT.skin : isOpponent ? OPPONENT_KIT.skin : 0xffffff, .72],
+    'player-hair': [new URL('../assets/universal/hair.jpg', import.meta.url), isKeeper ? KEEPER_KIT.hair : isOpponent ? OPPONENT_KIT.hair : 0x594238, .78],
+    'player-eyes': [new URL('../assets/universal/eyes.png', import.meta.url), isOpponent ? OPPONENT_KIT.eyes : 0xffffff, .34],
   };
   await Promise.all(meshes.map(async (mesh) => {
     const mat = mesh.material;

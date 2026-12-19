@@ -17,8 +17,10 @@ import { tagScene } from './post/tags.js';
 import { createHud } from './ui/hud.js';
 import { Ambience } from './audio/ambience.js';
 import { createTrail } from './game/trail.js';
-import { createCharacter, createGoalkeeperCharacter } from './game/character.js';
+import { createCharacter, createGoalkeeperCharacter, createOpponentCharacter } from './game/character.js';
 import { Player } from './game/player.js';
+import { Opponent } from './game/opponent.js';
+import { DuelSystem } from './game/duel.js';
 import { Goalkeeper } from './game/keeper.js';
 import { Ball } from './game/ball.js';
 import { createInput } from './game/input.js';
@@ -116,7 +118,16 @@ async function init(saved = {}) {
   const keeperCharacter = await createGoalkeeperCharacter();
   scene.add(keeperCharacter.root);
   const keeper = new Goalkeeper(keeperCharacter, colliders, bounds, map.field);
+  const opponentCharacter = await createOpponentCharacter();
+  scene.add(opponentCharacter.root);
+  const opponent = new Opponent(opponentCharacter, colliders, bounds, map.field);
+  const duel = new DuelSystem(player, opponent, ball, keeper);
   const shot = new SharkShot(player, ball, saved.energy);
+  const cancelShotForLoss = () => {
+    if (shot.stage === 'windup' || shot.stage === 'idle') shot.cancel();
+  };
+  player.onReaction = cancelShotForLoss;
+  player.onBallLost = cancelShotForLoss;
   const shotCamera = new ShotCamera();
   const drawShot = createSharkEffect(scene, shared, env.skyUniforms, quality);
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -340,9 +351,12 @@ async function init(saved = {}) {
     camera,
     player,
     keeper,
+    opponent,
+    duel,
     ball,
     character,
     keeperCharacter,
+    opponentCharacter,
     input,
     shot,
     trail,
@@ -375,21 +389,33 @@ async function init(saved = {}) {
       player.kickQueue = null;
       player.hasBall = false;
       player.touchPlan = null;
-      if (character.kicking) character.snapFeet();
+      player.controlLock = 0;
+      if (character.kicking || player.reaction) character.snapFeet();
+      player.reaction = null;
+      opponent.reset();
+      duel.owner = null;
+      duel.goalTime = 0;
       input.cancelCharge();
       ball.reset();
       keeper.reset();
     }
+    const playState = duel.beginFrame(realDt);
+    if (playState === 'kickoff') {
+      shot.cancel();
+      player.place(map.start.x, map.start.z, map.start.yaw);
+      opponent.reset();
+      keeper.reset();
+      ball.reset();
+      duel.owner = null;
+      input.cancelCharge();
+    }
     // A low catch stays on the turf for several frames. It is already
-    // in the keeper's hands, so the striker cannot queue a kick from it.
+    // in the keeper's hands, so neither outfielder can queue a kick from it.
     if (keeper.holdingBall) {
-      player.hasBall = false;
-      player.touchPlan = null;
-      player.kickQueue = null;
       player.touchCD = Math.max(player.touchCD, 0.12);
       input.cancelCharge();
     }
-    if (input.consume('ultimate') && !keeper.holdingBall && shot.request(!!cutIn && !reduced.matches && rig.mode !== 'free' && !!rig.follow)) {
+    if (input.consume('ultimate') && duel.canPlayBall(player) && shot.request(!!cutIn && !reduced.matches && rig.mode !== 'free' && !!rig.follow)) {
       input.cancelCharge();
     }
     if (shot.stage === 'windup') input.cancelCharge();
@@ -403,35 +429,32 @@ async function init(saved = {}) {
       const power = THREE.MathUtils.lerp(9, 21, p) + (inp.sprint ? 2 : 0);
       const lift = THREE.MathUtils.lerp(1.6, 5.4, p * p) + (inp.sprint ? 0.6 : 0);
       gauge.release(p);
-      player.requestKick({
-        power: p,
-        onContact: (x, z) => ball.kick(x, z, power, lift),
-      });
+      if (duel.canPlayBall(player)) {
+        player.requestKick({
+          power: p,
+          onContact: (x, z) => ball.kick(x, z, power, lift),
+        });
+      }
     }
     // Hold only the boot and ball. Wind, birds, traffic and grass keep
     // moving in slow motion until the player releases the kick.
     prevBallPos.copy(ball.pos);
-    if (dt > 0) player.update(dt, inp, camera, ball);
-    // Keep player and goalkeeper bodies from clipping straight through each other.
-    if (dt > 0 && keeper.diveLift < 0.35) {
-      const dx = player.pos.x - keeper.pos.x;
-      const dz = player.pos.z - keeper.pos.z;
-      const minD = player.radius + keeper.radius;
-      const d2 = dx * dx + dz * dz;
-      if (d2 > 1e-6 && d2 < minD * minD) {
-        const d = Math.sqrt(d2);
-        const push = (minD - d) * 0.65;
-        player.pos.x += (dx / d) * push;
-        player.pos.z += (dz / d) * push;
-      }
+    if (dt > 0) {
+      player.update(dt, inp, camera, ball);
+      opponent.update(dt, player, ball, camera, duel, prevBallPos);
+      duel.resolveBodies();
     }
     _head.set(player.pos.x, 1.9, player.pos.z).project(camera);
     gauge.update(dt, input.charge, input.chargeHeld, (_head.x * 0.5 + 0.5) * innerWidth, (-_head.y * 0.5 + 0.5) * innerHeight);
-    if (dt > 0 && player.ballRadius > 0 && !keeper.holdingBall) ball.pushFrom(player.pos.x, player.pos.z, player.vel.x, player.vel.z, player.ballRadius);
+    if (dt > 0 && !keeper.holdingBall) {
+      if (player.ballRadius > 0) ball.pushFrom(player.pos.x, player.pos.z, player.vel.x, player.vel.z, player.ballRadius);
+      if (opponent.ballRadius > 0) ball.pushFrom(opponent.pos.x, opponent.pos.z, opponent.vel.x, opponent.vel.z, opponent.ballRadius);
+    }
     // Show one frame of boot/ball contact even at low frame rates.
-    if (dt > 0 && !player.struck && !keeper.holdingBall) ball.update(dt);
+    if (dt > 0 && !player.struck && !opponent.struck && !keeper.holdingBall) ball.update(dt);
     // Swept CCD + reactive physics goalkeeper runs before shot.update so a block triggers splash at the gloves.
-    if (dt > 0) keeper.update(dt, ball, player, shot, prevBallPos);
+    if (dt > 0) keeper.update(dt, ball, duel.owner === opponent.player ? opponent : player, shot, prevBallPos);
+    duel.endFrame();
     shot.update(realDt, dt);
     drawShot(shot, renderer.domElement.height);
     meter(shot);
@@ -439,6 +462,7 @@ async function init(saved = {}) {
     if (worldDt > 0) birds.update(worldDt, birdCtx);
     stamps.length = 0;
     player.stamps(stamps);
+    opponent.stamps(stamps);
     keeper.stamps(stamps);
     const bs = ball.speed;
     if (ball.onGround && bs > 0.4) {

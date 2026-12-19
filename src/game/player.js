@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { resolveCollisions, clampToBounds } from './colliders.js';
 import { rollSpeedFor } from './ball.js';
+import { updateReaction } from './reaction.js';
 
 const _fwd = new THREE.Vector3();
 const _right = new THREE.Vector3();
@@ -47,6 +48,10 @@ export class Player {
     this.accelFwd = 0;
     this.accelSide = 0;
     this.kickQueue = null;
+    this.reaction = null;
+    this.controlAllowed = true;
+    this.controlLock = 0;
+    this.onReaction = null;
     this.touchCD = 0;
     this.hasBall = false; // close control
     this.touchPlan = null; // a touch on its way: { foot, wait, trap }
@@ -79,7 +84,7 @@ export class Player {
   // the legs, as the ball sees them (none while stepping in to strike it)
   get ballRadius() {
     const ch = this.character;
-    return (ch.kicking && ch.kickTime < ch.KICK_HIT + 0.055) || this.dragT > 0 ? 0 : 0.22;
+    return this.reaction || (ch.kicking && ch.kickTime < ch.KICK_HIT + 0.055) || this.dragT > 0 ? 0 : 0.22;
   }
 
   // teleport (tests, restored state): stand still on the spot
@@ -91,6 +96,9 @@ export class Player {
     this.touchPlan = null;
     this.touchCD = this.touchedT = 0;
     this.kickQueue = null;
+    this.reaction = null;
+    this.controlAllowed = true;
+    this.controlLock = 0;
     this.yawRate = this.accelFwd = this.accelSide = 0;
     this.cutT = 0;
     this.dragT = 0;
@@ -103,7 +111,7 @@ export class Player {
 
   // kick on the next chance: runs onto a ball that is a step or two ahead
   requestKick(opts) {
-    if (this.character.kicking || this.kickQueue) return false;
+    if (this.reaction || this.character.kicking || this.kickQueue) return false;
     this.kickQueue = { wait: 0.55, dribbling: this.hasBall, ...opts };
     return true;
   }
@@ -111,6 +119,11 @@ export class Player {
   update(dt, input, camera, ball) {
     const ch = this.character;
     this.struck = false;
+    this.controlLock = Math.max(0, this.controlLock - dt);
+    if (this.reaction) {
+      updateReaction(this, dt, ball, input, camera);
+      return;
+    }
     // camera-relative axes on the ground
     camera.getWorldDirection(_fwd);
     _fwd.y = 0;
@@ -376,7 +389,7 @@ export class Player {
     if (this.hasBall) {
       // (a ball just played away hard is still his: it is meant to go there)
       if (!low || r > 1.8 || (rel > 7.5 && this.touchedT <= 0)) this.hasBall = false;
-    } else if (this.touchCD <= 0 && !ch.kicking && low && r < 0.9 && along > 0.05 && Math.abs(side) < 0.6 && rel < 7) {
+    } else if (this.controlAllowed !== false && this.controlLock <= 0 && this.touchCD <= 0 && !ch.kicking && low && r < 0.9 && along > 0.05 && Math.abs(side) < 0.6 && rel < 7) {
       this.hasBall = true;
     }
     if (!this.hasBall || ch.kicking || this.kickQueue) {
