@@ -5,6 +5,12 @@ import { applyReaction } from './reaction.js';
 import { resolveCollisions, clampToBounds } from './colliders.js';
 
 const clamp = THREE.MathUtils.clamp;
+const smooth = THREE.MathUtils.smoothstep;
+const wrap = (a) => {
+  a = (a + Math.PI) % (Math.PI * 2);
+  if (a < 0) a += Math.PI * 2;
+  return a - Math.PI;
+};
 const _v = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
 const _fwd = new THREE.Vector3();
@@ -33,6 +39,7 @@ export class Opponent {
     this.secureT = 0;
     this.wasPossession = false;
     this.engaged = false;
+    this._settled = false;
     this.engageRadius = field.halfLength * 0.28;
     this.looseRadius = field.halfLength * 0.32;
     this.attackTarget = new THREE.Vector3(-field.halfLength, 0, 0);
@@ -77,6 +84,7 @@ export class Opponent {
     this.action = null;
     this.decisionT = 0;
     this.engaged = false;
+    this._settled = false;
     this.secureT = 0;
     this.wasPossession = false;
     this.throttle = 0.65;
@@ -119,15 +127,19 @@ export class Opponent {
     const previousFacing = this.facing;
     const side = dx * previousFacing.z - dz * previousFacing.x >= 0 ? 1 : -1;
     const yaw = Math.atan2(dirX, dirZ);
-    this.player.yaw = yaw;
-    this.character.root.rotation.y = yaw;
+    const startYaw = this.player.yaw;
+    if (Math.abs(wrap(yaw - startYaw)) < 0.08) {
+      this.player.yaw = yaw;
+      this.character.root.rotation.y = yaw;
+    }
     this.player.kickQueue = null;
     this.player.touchPlan = null;
-    this.character.snapFeet();
+    this._settled = false;
     const slide = type === 'slide';
     const speed = slide ? clamp(this.speed + 1.8, 6.2, 7.2) : Math.max(1.2, this.speed * 0.45);
     this.action = {
       type, t: 0, dirX, dirZ, side, speed,
+      startYaw, targetYaw: yaw,
       hitBall: false, hitBody: false,
     };
     this.character.getFootContact(side, this._prevFoot);
@@ -167,17 +179,28 @@ export class Opponent {
     if (play !== 'live') {
       this.state = play.startsWith('goal') ? 'goal' : 'cover';
       this.engaged = false;
-      this.throttle = 0.5;
-      this.moveX = this.field.halfLength * 0.35;
-      this.moveZ = clamp(ball.pos.z * 0.2, -4, 4);
+      if (play === 'keeper_ball') {
+        // Open an unblocked short-pass angle slightly outside the penalty box away from the striker.
+        this.throttle = 0.65;
+        const passX = this.field.halfLength - this.field.penaltyDepth - 0.5;
+        const sideSign = human.pos.z >= 0 ? -1 : 1;
+        const wideZ = sideSign * Math.min(4.8, this.field.halfWidth * 0.36);
+        this.moveX = clamp(passX, 2, this.field.halfLength - 2);
+        this.moveZ = clamp(wideZ, -this.field.halfWidth + 2, this.field.halfWidth - 2);
+      } else {
+        this.throttle = 0.5;
+        this.moveX = this.field.halfLength * 0.35;
+        this.moveZ = clamp(ball.pos.z * 0.2, -4, 4);
+      }
       return;
     }
     if (duel.inKeeperZone(ball.pos) && !this.hasBall) {
       this.state = 'cover_box';
       this.engaged = false;
-      this.throttle = 0.4;
-      this.moveX = this.field.halfLength - this.field.penaltyDepth - 1;
-      this.moveZ = clamp(ball.pos.z * 0.6, -this.field.penaltyHalfWidth, this.field.penaltyHalfWidth);
+      this.throttle = 0.55;
+      const edgeX = this.field.halfLength - Math.min(this.field.penaltyDepth, this.field.goalAreaDepth + 3.2);
+      this.moveX = clamp(edgeX, -this.field.halfLength + 1, this.field.halfLength - 1);
+      this.moveZ = clamp(ball.pos.z * 0.65, -this.field.goalAreaHalfWidth, this.field.goalAreaHalfWidth);
       return;
     }
     if (this.hasBall) {
@@ -224,9 +247,9 @@ export class Opponent {
         return;
       }
       this.state = ballDistance < 2.1 ? 'contain' : 'chase';
-      this.throttle = this.state === 'contain' ? 0.42 : 0.85;
-      this.moveX = _v2.x + 0.55;
-      this.moveZ = _v2.z;
+      this.throttle = this.state === 'contain' ? 0.38 : 0.85;
+      this.moveX = clamp(_v2.x + 0.55, -this.field.halfLength + 1, this.field.halfLength - 1);
+      this.moveZ = clamp(_v2.z, -this.field.halfWidth + 1, this.field.halfWidth - 1);
       this.sprint = ballDistance > 4.5;
       return;
     }
@@ -296,15 +319,38 @@ export class Opponent {
     if (a.hitBody) return;
     a.hitBody = true;
     const relative = Math.hypot(this.vel.x - human.vel.x, this.vel.z - human.vel.z);
-    if (relative < 2.2) return;
+    if (relative < 1.8) return;
+    const closing = (this.vel.x - human.vel.x) * a.dirX + (this.vel.z - human.vel.z) * a.dirZ;
     const slide = a.type === 'slide';
-    const fall = slide && (relative > 3.4 || hit.zone === 'leg' || hit.zone === 'foot');
-    const strength = clamp(relative / 4.8, 0.55, 1.35);
+    // Project closest center-to-center pass along the swept relative velocity so
+    // entry-frame capsule overlap (always ~0 at first touch) doesn't disguise a full hit.
+    const rvx = this.vel.x - human.vel.x;
+    const rvz = this.vel.z - human.vel.z;
+    const rv2 = rvx * rvx + rvz * rvz;
+    const dpx = human.pos.x - this.pos.x;
+    const dpz = human.pos.z - this.pos.z;
+    const tca = rv2 > 1e-4 ? clamp((dpx * rvx + dpz * rvz) / rv2, 0, 0.35) : 0;
+    const passDist = Math.hypot(dpx - rvx * tca, dpz - rvz * tca);
+    const lat = hit.lat ?? passDist;
+    const tipFoot = hit.zone === 'foot';
+    const glancing = hit.zone !== 'torso' && (
+      passDist > 0.31
+      || (tipFoot && lat > 0.27)
+      || (hit.zone === 'leg' && passDist > 0.29 && relative < 4.6)
+    );
+    const solidHit = slide && !glancing && relative >= 3.2 && closing >= 1.8
+      && (hit.zone === 'torso' || hit.zone === 'leg' || passDist <= 0.26);
+    const fall = solidHit;
+    const ultraLight = !fall && human.hasBall && !a.hitBall && relative < 5.8 && (passDist > 0.34 || (tipFoot && lat > 0.28));
+    const loseBall = !ultraLight;
+    const strength = fall
+      ? clamp(relative / 4.8, 0.72, 1.35)
+      : clamp((relative / 5.5) * (glancing ? 0.52 : 0.82), 0.30, 0.72);
     _v.set(a.dirX, 0, a.dirZ);
-    applyReaction(human, fall ? 'fall' : 'stumble', _v, strength, true);
+    applyReaction(human, fall ? 'fall' : 'stumble', _v, strength, loseBall);
     if (fall) this.stats.falls++;
-    duel.releaseBall(human, this.player, fall ? 1.2 : 0.42);
-    this.vel.multiplyScalar(0.58);
+    if (loseBall) duel.releaseBall(human, this.player, fall ? 1.2 : 0.28);
+    this.vel.multiplyScalar(fall ? 0.56 : glancing ? 0.86 : 0.72);
   }
 
   _tryContacts(human, ball, duel, prevBallPos, dt, targetPrev, targetCurr) {
@@ -335,7 +381,11 @@ export class Opponent {
           const hit = sweepCapsules([s0], [s1], [t0], [t1]);
           if (hit && hit.s < best) {
             best = hit.s;
-            bodyHit = { ...hit, zone: t1.zone };
+            const depth = (s1.r + t1.r) - Math.sqrt(hit.distSq);
+            const rx = -a.dirZ;
+            const rz = a.dirX;
+            const lat = Math.abs((hit.bx - human.pos.x) * rx + (hit.bz - human.pos.z) * rz);
+            bodyHit = { ...hit, zone: t1.zone, selfZone: s1.zone, depth, lat };
           }
         }
       }
@@ -355,6 +405,11 @@ export class Opponent {
     const a = this.action;
     a.t += dt;
     this.player.controlLock = Math.max(0, this.player.controlLock - dt);
+    if (a.type === 'slide' || a.type === 'standing_tackle') {
+      const turnW = smooth(a.t, 0, 0.07);
+      this.player.yaw = wrap(a.startYaw + wrap(a.targetYaw - a.startYaw) * turnW);
+      this.character.root.rotation.y = this.player.yaw;
+    }
     let pose;
     let active = false;
     let finished = false;
@@ -372,14 +427,22 @@ export class Opponent {
       a.speed = Math.max(0, a.speed - 7.5 * dt);
       this.vel.set(a.dirX * a.speed, 0, a.dirZ * a.speed);
       this._moveAction(dt);
-      pose = { type: 'slide', phase, side: a.side, weight: Math.min(1, a.t / 0.10) };
+      pose = { type: 'slide', phase, side: a.side, weight: smooth(a.t, 0, 0.15) };
       active = a.t >= 0.08;
       transition = phase >= 1 || a.speed <= 0.2;
     } else {
       const phase = clamp(a.t / 0.95, 0, 1);
       this.vel.multiplyScalar(Math.exp(-dt * 8));
       this._moveAction(dt);
-      pose = { type: 'getup', phase, side: a.side, pitch: -0.82, weight: 1 - THREE.MathUtils.smoothstep(phase, 0.58, 1) };
+      pose = {
+        type: 'getup',
+        mode: 'slide',
+        phase,
+        side: a.side,
+        pitch: -0.96,
+        roll: -a.side * 0.28,
+        weight: 1 - smooth(phase, 0.62, 1),
+      };
       finished = phase >= 1;
     }
     this._st.speed = this.speedF;
@@ -400,12 +463,12 @@ export class Opponent {
     if (finished) {
       const recovering = a.type === 'slide_recover';
       this.action = null;
+      this.decisionT = 0;
       this.state = recovering ? 'return' : 'contain';
       if (recovering) {
         this.vel.set(0, 0, 0);
         this.speedF = 0;
       }
-      this.character.snapFeet();
     }
     this.player.struck = this.contact;
   }
@@ -466,7 +529,24 @@ export class Opponent {
     const dx = this.moveX - this.pos.x;
     const dz = this.moveZ - this.pos.z;
     const d = Math.hypot(dx, dz);
-    const input = d > 0.12 ? this._worldInput(dx / d, dz / d, camera) : _idleInput;
+    const stopDist = this.state === 'contain' ? 0.18 : 0.25;
+    if (this._settled) {
+      if (d > stopDist + 0.18) this._settled = false;
+    } else if (d <= stopDist) {
+      this._settled = true;
+    }
+    if (this._settled && !this.hasBall) {
+      const bx = ball.pos.x - this.pos.x;
+      const bz = ball.pos.z - this.pos.z;
+      if (Math.hypot(bx, bz) > 0.25) {
+        const wantYaw = Math.atan2(bx, bz);
+        const diff = wrap(wantYaw - this.player.yaw);
+        const maxTurn = 6 * dt;
+        this.player.yaw = wrap(this.player.yaw + clamp(diff * (1 - Math.exp(-dt * 9)), -maxTurn, maxTurn));
+        this.character.root.rotation.y = this.player.yaw;
+      }
+    }
+    const input = !this._settled && d > 0.05 ? this._worldInput(dx / d, dz / d, camera) : _idleInput;
     this.player.update(dt, input, camera, ball);
     this._savePoses(human);
   }

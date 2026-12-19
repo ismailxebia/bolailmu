@@ -127,10 +127,12 @@ export class Goalkeeper {
     this.kickClose = false;
 
     // Pickup / hold / throw state.
+    this.teammate = null;
     this.throwTarget = new THREE.Vector3(0, 0, 0);
     this.holdSpot = new THREE.Vector3();
     this.settledTime = 0;
     this.throwReleased = false;
+    this.throwPass = false;
     this.handTarget = new THREE.Vector3();
     this.hasHandTarget = false;
     this.grip = 0;
@@ -258,6 +260,7 @@ export class Goalkeeper {
     this.torsoYaw = this.torsoPitch = this.torsoRoll = 0;
     this.recoilSide = this.recoilLegs = this.recoilAmount = this.standUp = 0;
     this.throwReleased = false;
+    this.throwPass = false;
     this.throwStyle = 'overarm';
     this.hasHandTarget = false;
     this.grip = 0;
@@ -525,11 +528,42 @@ export class Goalkeeper {
     this.throwTarget.set(0, 0, clamp(spread, -this.field.halfWidth * 0.25, this.field.halfWidth * 0.25));
     this.throwStyle = 'overarm';
     this.throwReleased = false;
+    this.throwPass = false;
   }
 
-  // Decide once, after settling. A roll should clear the box without putting
-  // the ball at the striker's feet. Keep the same bearing for both deliveries.
-  _chooseThrow(player) {
+  // Decide once, after settling. Prefer a crisp short pass to an unblocked
+  // NPC teammate when the lane is open; otherwise clear toward midfield.
+  _chooseThrow(player, teammate = this.teammate) {
+    if (teammate && !teammate.reaction && !teammate.action) {
+      const tx = clamp(teammate.pos.x - 0.35, 1.5, this.field.halfLength - 2.5);
+      const tz = clamp(teammate.pos.z, -this.field.halfWidth + 1.8, this.field.halfWidth - 1.8);
+      const pdx = tx - this.pos.x;
+      const pdz = tz - this.pos.z;
+      const pdist = Math.hypot(pdx, pdz);
+      const inPlay = teammate.pos.x > 0 && teammate.pos.x < this.field.halfLength - 2.0
+        && Math.abs(teammate.pos.z) < this.field.halfWidth - 1.5;
+      const maxPass = Math.min(18, this.field.halfLength * 0.72);
+      if (inPlay && pdist >= 4.0 && pdist <= maxPass) {
+        const pfx = pdx / pdist;
+        const pfz = pdz / pdist;
+        let blocked = false;
+        if (player) {
+          const px = player.pos.x - this.pos.x;
+          const pz = player.pos.z - this.pos.z;
+          const along = clamp(px * pfx + pz * pfz, 0, pdist);
+          const lane = Math.hypot(px - along * pfx, pz - along * pfz);
+          const distToMate = Math.hypot(player.pos.x - tx, player.pos.z - tz);
+          const distToKeeper = Math.hypot(px, pz);
+          blocked = lane < 2.2 || distToMate < 3.0 || (distToKeeper < 3.5 && along > 0.2);
+        }
+        if (!blocked) {
+          this.throwPass = true;
+          this.throwStyle = pdist <= 14.5 ? 'roll' : 'overarm';
+          this.throwTarget.set(tx, 0, tz);
+          return;
+        }
+      }
+    }
     const dx = this.throwTarget.x - this.pos.x;
     const dz = this.throwTarget.z - this.pos.z;
     const toCenter = Math.hypot(dx, dz);
@@ -559,7 +593,7 @@ export class Goalkeeper {
       // Release just above the grass. Let gravity cover the last centimeters
       // and account for that free travel before grass friction takes over.
       const fallTime = Math.sqrt(2 * Math.max(0, ball.pos.y - ball.R) / G);
-      const speed = rollSpeedFor(dist, 4) / (1 + 0.85 * fallTime);
+      const speed = rollSpeedFor(dist, this.throwPass ? 2.6 : 4) / (1 + 0.85 * fallTime);
       ball.vel.set(dx / dist * speed, 0, dz / dist * speed);
     } else {
       // First landing ~74% of the way to center, with room for bounce and roll.

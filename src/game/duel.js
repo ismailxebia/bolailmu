@@ -8,6 +8,7 @@ export class DuelSystem {
     this.opponent = opponent;
     this.ball = ball;
     this.keeper = keeper;
+    if (keeper) keeper.teammate = opponent;
     this.actors = [player, opponent.player];
     this.owner = null;
     this.candidate = null;
@@ -26,9 +27,25 @@ export class DuelSystem {
 
   inKeeperZone(pos = this.ball.pos) {
     const f = this.ball.goal;
-    return pos.x >= f.halfLength - f.penaltyDepth
+    const k = this.keeper;
+    const kState = k?.state;
+    const keeperClaiming = !!k && (
+      k.holdingBall
+      || kState === 'rush'
+      || kState === 'pickup'
+      || kState === 'gather'
+      || kState === 'knee_scoop'
+      || kState === 'retrieve_goal'
+      || kState === 'dive'
+      || kState === 'kick_clear'
+    );
+    const inPenaltyBox = pos.x >= f.halfLength - f.penaltyDepth
       && pos.x <= f.halfLength + f.goalDepthBottom
       && Math.abs(pos.z) <= f.penaltyHalfWidth;
+    if (keeperClaiming && inPenaltyBox) return true;
+    return pos.x >= f.halfLength - f.goalAreaDepth - 0.5
+      && pos.x <= f.halfLength + f.goalDepthBottom
+      && Math.abs(pos.z) <= f.goalAreaHalfWidth + 0.5;
   }
 
   get playState() {

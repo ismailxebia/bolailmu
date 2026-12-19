@@ -352,3 +352,205 @@ test('late recovery accepts gentle input before returning to full control', asyn
   }
   assert.equal(movedByInput, true);
 });
+
+test('slide pose faces forward, hugs the grass, extends the lead boot, and joins get-up cleanly', async () => {
+  const { opponentChar } = await createMatch();
+  const loc = (boneName, yaw) => {
+    const f = new Vector3(Math.sin(yaw), 0, Math.cos(yaw));
+    const l = new Vector3(f.z, 0, -f.x);
+    const w = opponentChar.root.getObjectByName(boneName).getWorldPosition(new Vector3());
+    return { x: w.dot(l), y: w.y, z: w.dot(f) };
+  };
+  for (const yaw of [0, Math.PI / 2, -Math.PI / 2, Math.PI]) {
+    for (const side of [-1, 1]) {
+      opponentChar.root.position.set(0, 0, 0);
+      opponentChar.root.rotation.set(0, yaw, 0);
+      opponentChar.snapFeet();
+      opponentChar.update(1 / 60, {
+        speed: 0,
+        vel: new Vector3(),
+        yawRate: 0,
+        accelFwd: 0,
+        accelSide: 0,
+        look: null,
+        action: { type: 'slide', phase: 0.5, side, weight: 1 },
+      });
+      opponentChar.root.updateMatrixWorld(true);
+      const shL = loc('DEF-upper_armL', yaw);
+      const shR = loc('DEF-upper_armR', yaw);
+      const leftLen = Math.hypot(shL.x - shR.x, shL.z - shR.z);
+      const chestFwdZ = (shL.x - shR.x) / leftLen;
+      const hip = loc('DEF-hips', yaw);
+      const leadFoot = loc(side > 0 ? 'DEF-footL' : 'DEF-footR', yaw);
+      const handL = loc('DEF-handL', yaw);
+      const handR = loc('DEF-handR', yaw);
+      assert.ok(chestFwdZ > 0.85, `chestFwdZ=${chestFwdZ} yaw=${yaw} side=${side}`);
+      assert.ok(hip.y >= 0.16 && hip.y <= 0.34, `hip.y=${hip.y} yaw=${yaw} side=${side}`);
+      assert.ok(leadFoot.z > 0.65 && leadFoot.y < 0.30, `leadFoot=${JSON.stringify(leadFoot)}`);
+      assert.ok(Math.min(hip.y, leadFoot.y, handL.y, handR.y) > 0);
+    }
+  }
+  const yaw = Math.PI / 2;
+  const sample = (action) => {
+    opponentChar.root.position.set(0, 0, 0);
+    opponentChar.root.rotation.set(0, yaw, 0);
+    opponentChar.snapFeet();
+    opponentChar.update(1 / 60, { speed: 0, vel: new Vector3(), yawRate: 0, accelFwd: 0, accelSide: 0, look: null, action });
+    opponentChar.root.updateMatrixWorld(true);
+    return {
+      hip: loc('DEF-hips', yaw),
+      hL: loc('DEF-handL', yaw),
+      hR: loc('DEF-handR', yaw),
+    };
+  };
+  const endSlide = sample({ type: 'slide', phase: 1, side: -1, weight: 1 });
+  const startGetup = sample({ type: 'getup', mode: 'slide', phase: 0, side: -1, pitch: -0.96, roll: 0.28, weight: 1 });
+  assert.ok(Math.abs(startGetup.hip.y - endSlide.hip.y) < 0.05);
+  assert.ok(Math.hypot(startGetup.hL.y - endSlide.hL.y, startGetup.hL.z - endSlide.hL.z) < 0.08);
+  assert.ok(Math.hypot(startGetup.hR.y - endSlide.hR.y, startGetup.hR.z - endSlide.hR.z) < 0.08);
+});
+
+test('penalty box outside the small box is actively contested unless keeper rushes, and settled NPC faces ball', async () => {
+  const { player, opponent, ball, duel } = await createMatch();
+  const camera = new PerspectiveCamera();
+  camera.position.set(0, 10, 20);
+  camera.lookAt(0, 0, 0);
+  player.place(21.2, 0, -Math.PI / 2);
+  opponent.player.place(15.5, 0, Math.PI / 2);
+  ball.pos.set(19, BALL_R, 0);
+  duel.keeper = { holdingBall: false, state: 'guard' };
+  opponent.update(1 / 60, player, ball, camera, duel, ball.pos);
+  assert.equal(duel.inKeeperZone(ball.pos), false);
+  assert.equal(opponent.state, 'chase_loose');
+
+  duel.keeper = { holdingBall: false, state: 'rush' };
+  opponent.decisionT = 0;
+  opponent.update(1 / 60, player, ball, camera, duel, ball.pos);
+  assert.equal(duel.inKeeperZone(ball.pos), true);
+  assert.equal(opponent.state, 'cover_box');
+
+  // When settled in cover_box facing sideways, NPC smoothly turns to face the ball.
+  duel.keeper = { holdingBall: false, state: 'guard' };
+  ball.pos.set(23, BALL_R, 0);
+  player.place(0, 0, Math.PI / 2);
+  opponent.player.place(18.3, 0, 0);
+  opponent.decisionT = 0;
+  for (let i = 0; i < 60; i++) opponent.update(1 / 60, player, ball, camera, duel, ball.pos);
+  assert.equal(opponent.state, 'cover_box');
+  assert.ok(Math.abs(opponent.player.yaw - Math.PI / 2) < 0.12);
+});
+
+test('glancing foot graze only stumbles a dribbler while a direct slide causes a fall', async () => {
+  const runCase = async (x, zOff, pVx, oVx, inputX) => {
+    const { player, opponent, ball, duel, tick } = await createMatch();
+    player.place(x, zOff, Math.PI / 2);
+    player.vel.set(pVx, 0, 0);
+    player.speedF = Math.max(0, pVx);
+    opponent.player.place(0, 0, Math.PI / 2);
+    opponent.vel.set(oVx, 0, 0);
+    opponent.player.speedF = oVx;
+    ball.pos.set(x + 0.55, BALL_R, zOff);
+    player.hasBall = true;
+    duel.owner = player;
+    opponent._startAction('slide', new Vector3(2.4, 0, 0), ball);
+    let rxType = null;
+    let keptBall = null;
+    for (let i = 0; i < 40; i++) {
+      tick(1 / 60, { x: inputX, y: 0, sprint: false, charging: false });
+      if (player.reaction && !rxType) {
+        rxType = player.reaction.type;
+        keptBall = player.hasBall;
+      }
+    }
+    return { rxType, keptBall, falls: opponent.stats.falls };
+  };
+  const grazeDribble = await runCase(1.25, -0.40, 2.0, 4.4, 0.5);
+  assert.equal(grazeDribble.rxType, 'stumble');
+  assert.equal(grazeDribble.keptBall, true);
+  assert.equal(grazeDribble.falls, 0);
+
+  const grazeStand = await runCase(1.75, -0.40, 0.0, 5.4, 0);
+  assert.equal(grazeStand.rxType, 'stumble');
+  assert.equal(grazeStand.falls, 0);
+
+  const solid = await runCase(1.75, 0.0, 0.0, 5.4, 0);
+  assert.equal(solid.rxType, 'fall');
+  assert.equal(solid.keptBall, false);
+  assert.equal(solid.falls, 1);
+});
+
+test('fall transitions cleanly into mode-matched get-up across back, front, and side falls', async () => {
+  const { playerChar } = await createMatch();
+  const yaw = Math.PI / 2;
+  const sample = (action) => {
+    playerChar.root.position.set(0, 0, 0);
+    playerChar.root.rotation.set(0, yaw, 0);
+    playerChar.snapFeet();
+    playerChar.update(1 / 60, { speed: 0, vel: new Vector3(), yawRate: 0, accelFwd: 0, accelSide: 0, look: null, action });
+    playerChar.root.updateMatrixWorld(true);
+    const f = new Vector3(Math.sin(yaw), 0, Math.cos(yaw));
+    const l = new Vector3(f.z, 0, -f.x);
+    const loc = (n) => {
+      const w = playerChar.root.getObjectByName(n).getWorldPosition(new Vector3());
+      return { x: w.dot(l), y: w.y, z: w.dot(f) };
+    };
+    return {
+      hip: loc('DEF-hips'),
+      hL: loc('DEF-handL'),
+      hR: loc('DEF-handR'),
+      fL: loc('DEF-footL'),
+      fR: loc('DEF-footR'),
+    };
+  };
+  for (const [mode, pitch, roll] of [['back', -1.18, 0], ['front', 1.18, 0], ['side', 0, -0.42]]) {
+    const endFall = sample({ type: 'fall', mode, phase: 1, pitch, roll, side: -1, weight: 1 });
+    const startUp = sample({ type: 'getup', mode, phase: 0, pitch, roll, side: -1, weight: 1 });
+    const midUp = sample({ type: 'getup', mode, phase: 0.45, pitch, roll, side: -1, weight: 1 });
+    const endUp = sample({ type: 'getup', mode, phase: 0.96, pitch, roll, side: -1, weight: 0.1 });
+    assert.ok(Math.abs(startUp.hip.y - endFall.hip.y) < 0.12, `${mode} hip jump`);
+    assert.ok(Math.hypot(startUp.hL.y - endFall.hL.y, startUp.hL.z - endFall.hL.z) < 0.15, `${mode} hL jump`);
+    assert.ok(Math.hypot(startUp.hR.y - endFall.hR.y, startUp.hR.z - endFall.hR.z) < 0.15, `${mode} hR jump`);
+    assert.ok(midUp.hip.y > startUp.hip.y + 0.15 && endUp.hip.y > midUp.hip.y, `${mode} rise curve`);
+    assert.ok(Math.min(endFall.hip.y, startUp.fL.y, startUp.fR.y, endFall.hL.y, endFall.hR.y) > 0);
+  }
+});
+
+test('keeper plays a short ground pass to an unblocked NPC teammate and throws long when blocked', async () => {
+  const { Goalkeeper } = await import('../src/game/keeper.js');
+  const { createGoalkeeperCharacter } = await import('../src/game/character.js');
+  const kChar = await createGoalkeeperCharacter(loader);
+  const runCase = async (map, px, pz) => {
+    const { player, opponent, ball } = await createMatch(map);
+    const colliders = goalColliders([], map.field);
+    const keeper = new Goalkeeper(kChar, colliders, map.bounds, map.field, { rng: () => 0.9 });
+    const duel = new DuelSystem(player, opponent, ball, keeper);
+    const camera = new PerspectiveCamera();
+    const prev = new Vector3();
+    player.place(px, pz, Math.PI / 2);
+    opponent.player.place(map.field.halfLength - map.field.penaltyDepth - 0.5, -4.5, -Math.PI / 2);
+    ball.pos.set(keeper.pos.x - 0.25, 1.18, 0);
+    keeper._enterCatch(ball);
+    let oppGotBall = false;
+    for (let i = 0; i < 360; i++) {
+      duel.beginFrame(1 / 60);
+      prev.copy(ball.pos);
+      if (opponent.ballRadius > 0 && !keeper.holdingBall) ball.pushFrom(opponent.pos.x, opponent.pos.z, opponent.vel.x, opponent.vel.z, opponent.ballRadius);
+      if (!keeper.holdingBall) ball.update(1 / 60);
+      opponent.update(1 / 60, player, ball, camera, duel, prev);
+      keeper.update(1 / 60, ball, player, null, prev);
+      duel.endFrame();
+      if (opponent.hasBall) oppGotBall = true;
+    }
+    return { throwPass: keeper.throwPass, style: keeper.throwStyle, oppGotBall };
+  };
+  for (const map of [parkMap, kampungMap]) {
+    const open = await runCase(map, 0, 6);
+    assert.equal(open.throwPass, true, map.id);
+    assert.equal(open.style, 'roll', map.id);
+    assert.equal(open.oppGotBall, true, map.id);
+
+    const blocked = await runCase(map, map.field.halfLength - 4.2, -2.1);
+    assert.equal(blocked.throwPass, false, map.id);
+    assert.equal(blocked.style, 'overarm', map.id);
+  }
+});

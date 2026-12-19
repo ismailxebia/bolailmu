@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { resolveCollisions, clampToBounds } from './colliders.js';
 
 const clamp = THREE.MathUtils.clamp;
+const lerp = THREE.MathUtils.lerp;
 const smooth = THREE.MathUtils.smoothstep;
 const _dir = new THREE.Vector3();
 const _fwd = new THREE.Vector3();
@@ -16,24 +17,31 @@ export function applyReaction(actor, type, dir, strength = 1, loseBall = true) {
   const facing = actor.facing;
   const fwd = _dir.x * facing.x + _dir.z * facing.z;
   const side = _dir.x * facing.z - _dir.z * facing.x;
-  actor.vel.multiplyScalar(fall ? 0.62 : 0.78).addScaledVector(_dir, (fall ? 1.9 : 0.85) * strength);
-  const maxSpeed = fall ? 6.2 : 4.5;
+  const s = clamp(strength, 0.25, 1.35);
+  const keepVel = fall ? 0.62 : lerp(0.92, 0.76, clamp(s, 0, 1));
+  actor.vel.multiplyScalar(keepVel).addScaledVector(_dir, (fall ? 1.9 : 0.72) * s);
+  const maxSpeed = fall ? 6.2 : 5.4;
   if (actor.vel.length() > maxSpeed) actor.vel.setLength(maxSpeed);
+  const mode = fwd < -0.2 ? 'back' : fwd > 0.2 ? 'front' : 'side';
   actor.reaction = {
     type: fall ? 'fall' : 'stumble',
     phase: fall ? 'fall' : 'stumble',
+    mode,
     t: 0,
-    strength,
+    duration: fall ? 0.68 : lerp(0.30, 0.48, clamp(s, 0, 1)),
+    strength: s,
     dirX: _dir.x,
     dirZ: _dir.z,
     pitch: clamp(fwd, -1, 1) * (fall ? 1.18 : 0.28),
-    roll: clamp(side, -1, 1) * (fall ? 0.42 : 0.30),
+    roll: -clamp(side, -1, 1) * (fall ? 0.42 : 0.30),
     side: side >= 0 ? 1 : -1,
   };
-  actor.hasBall = loseBall ? false : actor.hasBall;
+  if (loseBall) {
+    actor.hasBall = false;
+    actor.kickQueue = null;
+  }
   actor.touchPlan = null;
-  actor.kickQueue = null;
-  actor.controlLock = Math.max(actor.controlLock || 0, fall ? 1.15 : 0.32);
+  actor.controlLock = Math.max(actor.controlLock || 0, fall ? 1.15 : loseBall ? 0.28 : 0.14);
   if (fall && actor.character.kicking) actor.character.snapFeet();
   actor.onReaction?.(actor.reaction);
   return actor.reaction;
@@ -43,7 +51,8 @@ export function updateReaction(actor, dt, ball, input = null, camera = null) {
   const r = actor.reaction;
   if (!r) return false;
   r.t += dt;
-  const drag = Math.exp(-dt * (r.phase === 'fall' ? 4.6 : 7.5));
+  const stumbleDur = r.duration || 0.48;
+  const drag = Math.exp(-dt * (r.phase === 'fall' ? 4.6 : r.phase === 'stumble' ? lerp(3.2, 6.2, clamp(r.strength, 0, 1)) : 7.5));
   actor.vel.multiplyScalar(drag);
   const distance = actor.vel.length() * dt;
   const steps = Math.max(1, Math.ceil(distance / 0.095));
@@ -54,7 +63,7 @@ export function updateReaction(actor, dt, ball, input = null, camera = null) {
     resolveCollisions(actor.pos, actor.radius, actor.colliders, actor.vel, 0);
     clampToBounds(actor.pos, actor.radius, actor.bounds, actor.vel, 0);
   }
-  const recovery = r.phase === 'stumble' ? r.t / 0.48 : r.phase === 'getup' ? r.t / 0.88 : 0;
+  const recovery = r.phase === 'stumble' ? r.t / stumbleDur : r.phase === 'getup' ? r.t / 0.95 : 0;
   if (input && camera && recovery > 0.35) {
     camera.getWorldDirection(_fwd);
     _fwd.y = 0;
@@ -68,7 +77,7 @@ export function updateReaction(actor, dt, ball, input = null, camera = null) {
         const wz = _right.z * input.x + _fwd.z * input.y;
         actor.vel.x += wx * amount * blend * dt * 4;
         actor.vel.z += wz * amount * blend * dt * 4;
-        if (actor.vel.length() > 2.2) actor.vel.setLength(2.2);
+        if (actor.vel.length() > (r.phase === 'stumble' ? 4.6 : 2.2)) actor.vel.setLength(r.phase === 'stumble' ? 4.6 : 2.2);
       }
     }
   }
@@ -77,30 +86,38 @@ export function updateReaction(actor, dt, ball, input = null, camera = null) {
 
   let action;
   if (r.phase === 'stumble') {
-    const phase = clamp(r.t / 0.48, 0, 1);
-    action = { type: 'stumble', phase, pitch: r.pitch, roll: r.roll, side: r.side, weight: 1 - smooth(phase, 0.72, 1) };
+    const phase = clamp(r.t / stumbleDur, 0, 1);
+    const amp = clamp(r.strength, 0.35, 1);
+    action = {
+      type: 'stumble',
+      phase,
+      strength: amp,
+      pitch: r.pitch * amp,
+      roll: r.roll * amp,
+      side: r.side,
+      weight: amp * (1 - smooth(phase, 0.68, 1)),
+    };
     if (phase >= 1) {
       actor.reaction = null;
-      actor.vel.multiplyScalar(0.35);
+      if (r.strength >= 0.7) actor.vel.multiplyScalar(0.82);
     }
   } else if (r.phase === 'fall') {
     const phase = clamp(r.t / 0.68, 0, 1);
-    action = { type: 'fall', phase, pitch: r.pitch, roll: r.roll, side: r.side, weight: smooth(r.t, 0, 0.10) };
+    action = { type: 'fall', mode: r.mode, phase, pitch: r.pitch, roll: r.roll, side: r.side, weight: smooth(r.t, 0, 0.12) };
     if (phase >= 1) {
       r.phase = 'getup';
       r.t = 0;
       actor.vel.set(0, 0, 0);
       actor.speedF = 0;
-      action = { type: 'getup', phase: 0, pitch: r.pitch, roll: r.roll, side: r.side, weight: 1 };
+      action = { type: 'getup', mode: r.mode, phase: 0, pitch: r.pitch, roll: r.roll, side: r.side, weight: 1 };
     }
   } else {
-    const phase = clamp(r.t / 0.88, 0, 1);
-    action = { type: 'getup', phase, pitch: r.pitch, roll: r.roll, side: r.side, weight: 1 - smooth(phase, 0.78, 1) };
+    const phase = clamp(r.t / 0.95, 0, 1);
+    action = { type: 'getup', mode: r.mode, phase, pitch: r.pitch, roll: r.roll, side: r.side, weight: 1 - smooth(phase, 0.78, 1) };
     if (phase >= 1) {
       actor.reaction = null;
       actor.vel.set(0, 0, 0);
       actor.speedF = 0;
-      actor.character.snapFeet();
       action = null;
     }
   }
