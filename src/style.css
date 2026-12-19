@@ -190,19 +190,19 @@ body {
 @keyframes tide {
   to { background-position: -200% 0; }
 }
-/* Both actions sit on a thumb arc. Keep the ring's hit area away from
-   the pitch even while charging, so touches here never trigger a pinch. */
+/* Keep all four actions inside the right thumb's reach. */
 .touch .hud {
-  --action-right: max(20px, calc(env(safe-area-inset-right) + 12px));
-  --action-bottom: max(26px, calc(env(safe-area-inset-bottom) + 12px));
+  --action-right: max(14px, calc(env(safe-area-inset-right) + 10px));
+  --action-bottom: max(21px, calc(env(safe-area-inset-bottom) + 10px));
+  --unit: clamp(1px, 0.275vmin, 1.16px);
 }
 .touch .ultimate {
   top: auto;
   left: auto;
-  right: calc(var(--action-right) + 48px);
-  bottom: calc(var(--action-bottom) + 78px);
-  width: 78px;
-  height: 78px;
+  right: calc(var(--action-right) + 4 * var(--unit));
+  bottom: calc(var(--action-bottom) + 82 * var(--unit));
+  width: calc(68 * var(--unit));
+  height: calc(68 * var(--unit));
   padding: 0;
   border-radius: 50%;
   display: grid;
@@ -226,7 +226,9 @@ body {
   background: linear-gradient(#226981, #0a3753);
   border: 2px solid #0a3656;
 }
-.touch .ultimate svg { width: 33px; height: 33px; }
+.touch .ultimate svg { width: 28px; height: 28px; }
+.touch .ultimate .energy-info { max-width: 62px; text-align: center; }
+.touch .ultimate #energy-level { white-space: nowrap; }
 .touch .ultimate svg circle:first-child { fill: transparent; }
 .touch .energy-info { min-width: 0; }
 .touch .energy-label { display: grid; gap: 1px; font-size: 11px; line-height: 1.05; }
@@ -283,8 +285,8 @@ body {
   transform: translateY(102%);
 }
 #cinema.active::after, #cinema.active::before { transform: translateY(0); }
-.hud-controls, .ultimate { transition: opacity .22s ease, transform .2s ease; }
-.hud.cinematic :is(.hud-controls, .ultimate, .hint, .kick, .joy, .power) {
+.hud-controls, .defense, .ultimate { transition: opacity .22s ease, transform .2s ease; }
+.hud.cinematic :is(.hud-controls, .defense, .ultimate, .hint, .kick, .joy, .power) {
   opacity: 0;
   pointer-events: none;
 }
@@ -323,13 +325,71 @@ body {
   box-shadow: 0 0 6px rgba(255, 120, 60, 0.9);
 }
 
+/* Off-ball shortcuts double as the cooldown readout. */
+.defense {
+  position: absolute;
+  left: max(14px, env(safe-area-inset-left));
+  top: calc(max(14px, env(safe-area-inset-top)) + 58px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 36px;
+  border: 1px solid #ffffffad;
+  padding: 0 9px;
+  border-radius: 24px;
+  background: linear-gradient(145deg, #266052, #153d35);
+  color: #f5fff7;
+  box-shadow: 0 2px 8px #08211942;
+  font: 800 12px/1 system-ui, sans-serif;
+  cursor: pointer;
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+.defense svg { width: 22px; height: 22px; }
+.defense kbd { padding: 3px 4px; background: #ffffff22; border-radius: 5px; }
+.defense.trap {
+  left: calc(max(14px, env(safe-area-inset-left)) + 113px);
+  background: linear-gradient(145deg, #087fa8, #103e71);
+}
+.defense:disabled { opacity: 0.62; cursor: default; filter: saturate(.52); }
+.defense:enabled:active { transform: scale(.92); }
+.touch .defense {
+  top: auto;
+  left: auto;
+  right: calc(var(--action-right) + 83 * var(--unit));
+  bottom: var(--action-bottom);
+  width: calc(55 * var(--unit));
+  height: calc(55 * var(--unit));
+  padding: 0;
+  border: 2px solid #ffffffc7;
+  border-radius: 50%;
+  flex-direction: column;
+  gap: 1px;
+  font-size: 10px;
+}
+.touch .defense svg { width: 26px; height: 24px; }
+.touch .defense.trap {
+  bottom: calc(var(--action-bottom) + 66 * var(--unit));
+  right: calc(var(--action-right) + 84 * var(--unit));
+  width: calc(61 * var(--unit));
+  height: calc(61 * var(--unit));
+}
+.touch .defense kbd { display: none; }
+@media (max-width: 515px) {
+  body:not(.touch) .defense { top: 119px; }
+}
+
 /* ---- touch controls ------------------------------------------------------ */
 .kick {
   position: absolute;
   right: var(--action-right);
   bottom: var(--action-bottom);
-  width: 76px;
-  height: 76px;
+  width: calc(72 * var(--unit));
+  height: calc(72 * var(--unit));
   border: 0;
   border-radius: 50%;
   padding: 14px;
@@ -370,12 +430,12 @@ body {
   pointer-events: none;
 }
 .touch .joy {
-  width: clamp(102px, 30vmin, 132px);
+  width: clamp(100px, 29vmin, 128px);
   height: auto;
   aspect-ratio: 1;
   margin: 0;
   top: auto;
-  left: max(20px, calc(env(safe-area-inset-left) + 12px));
+  left: max(14px, calc(env(safe-area-inset-left) + 12px));
   bottom: var(--action-bottom);
   background: rgba(18, 47, 42, .24);
   box-shadow: inset 0 0 0 6px rgba(255, 255, 255, .1), 0 2px 12px #14382a24;
@@ -438,7 +498,7 @@ body {
 }
 /* on phones the kick button owns the bottom-right corner: sit above it */
 .touch .hint {
-  bottom: calc(var(--action-bottom) + 174px);
+  bottom: calc(var(--action-bottom) + 163 * var(--unit));
 }
 
 @media (min-width: 540px) and (max-height: 500px) {
@@ -523,4 +583,24 @@ body {
   .pill.icon {
     width: 36px;
   }
+}
+
+/* Preserve safe insets in landscape and leave room for all seven controls. */
+.touch .hud-controls {
+  left: max(8px, calc(env(safe-area-inset-left) + 6px));
+  right: max(8px, calc(env(safe-area-inset-right) + 6px));
+}
+@media (max-width: 900px), (max-height: 500px) {
+  .touch .hud-controls { gap: clamp(3px, 1.1vw, 7px); }
+  .touch .hud-controls .pill {
+    width: clamp(38px, 11.9vw, 46px);
+    height: clamp(42px, 11.9vw, 46px);
+    padding: 0;
+    justify-content: center;
+    touch-action: manipulation;
+  }
+  .touch .hud-controls .pill span { display: none; }
+}
+@media (max-height: 405px) {
+  .touch .hint { display: none; }
 }

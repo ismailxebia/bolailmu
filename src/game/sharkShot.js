@@ -59,7 +59,7 @@ export class SharkShot {
 
   get ready() {
     return this.stage === 'idle' && this.energy >= 1 && this.inRange && this.canReachBall
-      && !this.player.kickQueue && !this.player.character.kicking;
+      && !this.player.defending && !this.player.kickQueue && !this.player.character.kicking;
   }
 
   get canReachBall() {

@@ -143,19 +143,42 @@ export function createHud({ rig, env, ambience, modes, presetOrder, signal, maps
     else if (k === 'h') hud.classList.toggle('hidden');
   }, on);
 
+  const slideBtn = $('btn-slide');
+  const trapBtn = $('btn-trap');
+  const status = (button, label) => {
+    const text = button.querySelector('span');
+    let previous;
+    return (enabled, cooldown) => {
+      const seconds = Math.ceil(cooldown);
+      const ready = enabled && seconds === 0;
+      if (button.disabled === ready) button.disabled = !ready;
+      if (previous !== seconds) {
+        text.textContent = seconds ? seconds + ' dtk' : label;
+        button.setAttribute('aria-label', seconds ? label + ', tersedia dalam ' + seconds + ' detik' : label);
+        previous = seconds;
+      }
+    };
+  };
+  const slide = status(slideBtn, 'Tekel');
+  const trap = status(trapBtn, 'Pusaran');
   const kickBtn = $('btn-kick');
   if (kickBtn) kickBtn.innerHTML = ICONS.ball;
   const hint = $('hint');
   const touch = window.matchMedia('(any-pointer: coarse)').matches || navigator.maxTouchPoints > 0;
   document.body.classList.toggle('touch', touch);
   hint.textContent = touch
-    ? 'Stik kiri untuk lari · Ketuk bola untuk oper · Tahan dan arahkan stik untuk menembak · Sirip untuk Hiu Air'
-    : 'WASD / panah untuk lari · Shift untuk sprint · Ketuk Spasi untuk oper · Tahan Spasi + arah untuk menembak · Q Hiu Air · R reset';
+    ? 'Ketuk bola untuk oper, tahan untuk menembak · Tanpa bola, pilih Tekel atau Pusaran'
+    : 'WASD untuk lari · Shift sprint · Spasi oper, tahan untuk menembak · Q Hiu Air · X tekel · E pusaran · R reset';
   hint.classList.remove('fade');
   const fadeT = setTimeout(() => hint.classList.add('fade'), 9000);
   signal?.addEventListener('abort', () => clearTimeout(fadeT));
 
   return {
+    defense(actions) {
+      const available = actions.available;
+      slide(available, actions.slideCD);
+      trap(available, actions.trapCD);
+    },
     restoreStyle(requested, active) {
       if (curStyle !== requested) return;
       curStyle = active;

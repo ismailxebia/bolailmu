@@ -115,7 +115,29 @@ export function createOutfieldRig({ root, model, clips }) {
     const lead = legs.find((L) => L.side === side) || legs[1];
     const trail = lead === legs[0] ? legs[1] : legs[0];
 
-    if (type === 'slide') {
+    if (type === 'stomp') {
+      // Gather over a planted left boot, raise the right knee, then
+      // drive the sole down and absorb the impact through both knees.
+      const rise = smooth(phase, 0.09, 0.58);
+      const lift = rise * (1 - smooth(phase, 0.77, 1));
+      const drive = smooth(phase, 0.73, 1);
+      const load = Math.sin(Math.PI * smooth(phase, 0, 0.4));
+      applyBodyPivot(0.14 + 0.15 * load - 0.20 * lift + 0.32 * drive,
+        -0.1 * lift + 0.07 * drive, pivotY - 0.075 - 0.10 * load - 0.18 * drive, w);
+      baseRig.poseFoot(0, -0.08, 0.16, 0, 0, w);
+      baseRig.poseFoot(1, 0.04 + 0.24 * rise + 0.08 * drive, -0.18, 0.58 * lift, 0.32 * lift, w);
+      rotRootAxis(spine, Y, (0.32 * lift - 0.23 * drive) * w);
+      rotRootAxis(neck, X, (0.25 * lift - 0.18 * drive) * w);
+      for (const arm of arms) {
+        const counter = arm.side * (lift - 0.86 * drive);
+        _dir.copy(_f).multiplyScalar(0.48 * counter).addScaledVector(_l, arm.side * (0.38 + 0.36 * drive))
+          .addScaledVector(Y, -0.62 + 0.35 * lift);
+        swingTo(arm.upper, arm.fore, _dir, w);
+        _dir.copy(_f).multiplyScalar(0.66 + 0.27 * counter).addScaledVector(_l, 0.105 * arm.side)
+          .addScaledVector(Y, 0.54 * lift + 0.28 * counter - 0.28);
+        swingTo(arm.fore, arm.hand, _dir, w);
+      }
+    } else if (type === 'slide') {
       // Classic low football slide tackle: drop onto the trailing/lead-side hip,
       // chest reclined back but facing straight down the slide line, lead leg
       // extending horizontally along the turf, trail leg tucked bent underneath,

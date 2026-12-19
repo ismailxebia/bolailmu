@@ -101,3 +101,64 @@ test('a simultaneous stick and shoot release keeps the aim, without moving the p
   kickBtn.dispatchEvent(new Event('pointerup'));
   assert.equal(input.poll().kickInput.x, 0);
 });
+
+test('a straight drive has a placement zone while deliberate diagonals and taps stay manual', () => {
+  for (const map of [parkMap, kampungMap]) {
+    const { player, camera, ball } = setup(map, 15, 0);
+    const plan = (variation, y = 0, power = 0.55) =>
+      planKick(player, ball, null, camera, { x: 1, y, variation }, power);
+    assert.ok(plan(-1).target.z < -0.2 && plan(1).target.z > 0.2);
+    assert.equal(plan(-1, 1).target.z, plan(1, 1).target.z);
+    assert.deepEqual(plan(-1, 0, 0.1), plan(1, 0, 0.1));
+    assert.ok(plan(-1, 0.4).target.z < 0 && plan(1, -0.4).target.z > 0);
+    player.speedF = 4;
+    player.character.gait = { phase: 0.175 };
+    const a = plan(0).target.z;
+    player.character.gait.phase += 0.5;
+    const b = plan(0).target.z;
+    assert.ok(a > 0.2 && b < -0.2);
+    assert.ok(Math.abs(plan(1, 0, 1).target.z - plan(-1, 0, 1).target.z) >
+      Math.abs(plan(1).target.z - plan(-1).target.z));
+    const input = { x: 1, y: 0, variation: 0.6 };
+    const expected = plan(input.variation).target.z;
+    assert.ok(requestNormalKick(player, ball, null, camera, input, 0.55));
+    input.variation = -0.72;
+    player.character.gait.phase += 0.5;
+    ball.pos.x += 0.65;
+    player.pending.onContact();
+    assert.ok(Math.abs(ball.pos.z + ball.vel.z / ball.vel.x * (ball.goal.halfLength - ball.pos.x) - expected) < 1e-6);
+  }
+});
+
+test('one sample per charge survives previews, release and touch capture loss', (t) => {
+  const original = globalThis.window;
+  globalThis.window = new EventTarget();
+  t.after(() => {
+    if (original === undefined) delete globalThis.window;
+    else globalThis.window = original;
+  });
+  const kickBtn = new EventTarget(), slideBtn = new EventTarget(), trapBtn = new EventTarget();
+  let samples = 0;
+  const input = createInput(new EventTarget(), {
+    kickBtn, slideBtn, trapBtn,
+    rng() { return ++samples === 1 ? 0.25 : 0.75; },
+  });
+  for (const value of [-0.5, 0.5]) {
+    kickBtn.dispatchEvent(new Event('pointerdown'));
+    for (let i = 0; i < 20; i++) {
+      input.poll();
+      assert.equal(input.aim.variation, value);
+    }
+    kickBtn.dispatchEvent(new Event('pointerup'));
+    kickBtn.dispatchEvent(new Event('lostpointercapture'));
+    assert.equal(input.poll().kickInput.variation, value);
+    assert.ok(input.consume('kick'));
+  }
+  assert.equal(samples, 2);
+  slideBtn.dispatchEvent(new Event('pointerdown'));
+  assert.ok(input.consume('slide'));
+  assert.ok(!input.consume('trap'));
+  trapBtn.dispatchEvent(new Event('pointerdown'));
+  assert.ok(input.consume('trap'));
+  assert.ok(!input.consume('slide'));
+});

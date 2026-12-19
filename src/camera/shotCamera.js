@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { CAST_END, STOMP_HIT } from '../game/defense.js';
 import { CUT_IN_TIME } from '../game/sharkShot.js';
 
 const { smoothstep, lerp, degToRad } = THREE.MathUtils;
@@ -84,6 +85,40 @@ export class ShotCamera {
     this.focus.lerpVectors(rig.shadowFocus, this.target, amount);
     this.eye.set(Math.sin(turn) * Math.cos(pitch), Math.sin(pitch), Math.cos(turn) * Math.cos(pitch));
     cam.position.copy(this.focus).addScaledVector(this.eye, distance);
+    cam.lookAt(this.focus);
+    cam.updateMatrixWorld();
+    return true;
+  }
+
+  applyStomp(rig, defense) {
+    if (!defense.cinematic || !defense.casting || !rig.follow || rig.mode === 'free') return false;
+    const cam = rig.camera;
+    this.base.copy(cam.position);
+    this.rotation.copy(cam.quaternion);
+    this.fov = cam.fov;
+    const t = defense.castTime;
+    const weight = smoothstep(t, 0, 0.42) * (1 - smoothstep(t, STOMP_HIT + 0.18, CAST_END));
+    const hit = smoothstep(t, STOMP_HIT - 0.08, STOMP_HIT + 0.27);
+    // Approach from the right boot side and crane up as the wave spreads.
+    const yaw = defense.player.yaw;
+    // Interpolate in orbit space. A turn toward -X would otherwise
+    // travel directly through the player when switching touchlines.
+    const start = this.eye.subVectors(this.base, rig.shadowFocus);
+    const far = Math.max(0.1, start.length());
+    const azimuth = Math.atan2(start.x, start.z);
+    const turn = yaw - 1.66 - azimuth;
+    const angle = azimuth + weight * (Math.atan2(Math.sin(turn), Math.cos(turn)) + 0.52 * smoothstep(t, 0, STOMP_HIT));
+    const pitch = lerp(Math.asin(start.y / far), 0.19 + hit * 0.48, weight);
+    const height = Math.max(2.88, 2.22 / cam.aspect) + hit * 2.3;
+    const closeFov = Math.max(42, THREE.MathUtils.radToDeg(2 * Math.atan(height / 16)));
+    const distance = 0.5 * height / Math.tan(degToRad(closeFov * 0.5));
+    this.target.copy(defense.pos).lerp(defense.center, 0.26 + hit * 0.6);
+    this.target.y = 0.93 - 0.38 * hit;
+    this.eye.set(Math.sin(angle) * Math.cos(pitch), Math.sin(pitch), Math.cos(angle) * Math.cos(pitch));
+    this.focus.lerpVectors(rig.shadowFocus, this.target, weight);
+    cam.position.copy(this.focus).addScaledVector(this.eye, far * Math.pow(distance / far, weight));
+    cam.fov = lerp(this.fov, closeFov, weight);
+    cam.updateProjectionMatrix();
     cam.lookAt(this.focus);
     cam.updateMatrixWorld();
     return true;

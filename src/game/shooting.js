@@ -55,13 +55,28 @@ export function planKick(player, ball, opponent, camera, input, power) {
   const near = 0.34 * clamp(pos.z / (goal.goalHalfWidth * 2), -1, 1);
   const placement = lerp(near, Math.sign(lateral) * 0.79, Math.abs(lateral));
 
-  // Overhit or off-balance shots carry further toward the selected side.
-  // No dice rolls and no keeper tracking. Allow a miss beyond either post.
+  // A deliberate corner takes precedence over automatic placement.
+  // A rushed or stretched strike can still miss beyond the selected post.
   const pressure = opponent ? 1 - smoothstep(opponent.pos.distanceTo(player.pos), 0.7, 2.4) : 0;
   const stretch = smoothstep(player.pos.distanceTo(pos), 0.8, 1.7);
   const error = 0.055 * sprint + 0.12 * pressure + 0.1 * stretch
     + 0.16 * (1 - alignment) + 0.25 * excess;
-  const targetZ = placement * (1 + error) * usable;
+  // A straight shot is a placement zone. Ball position across the hips,
+  // weight over the support leg, momentum and torso rotation account for
+  // 70% of the offset. Fade the bias near the touchline or with explicit aim.
+  const across = (pos.x - player.pos.x) * facing.z - (pos.z - player.pos.z) * facing.x;
+  const moving = smoothstep(player.speedF ?? 0, 0.6, 3.8);
+  // Smooth the natural-foot choice around stride changes to avoid a jumping arrow.
+  const step = Math.sin(((player.character.gait?.phase ?? 0) + 0.075) * Math.PI * 2);
+  const foot = lerp(Math.tanh(across * 8), step, moving * (1 - smoothstep(Math.abs(across), 0.10, 0.23)));
+  const turn = clamp((player.yawRate ?? 0) / 5, -1, 1);
+  const drift = clamp((player.vel?.z ?? 0) / 4, -1, 1);
+  const body = clamp(0.50 * foot - 0.32 * Math.tanh(across * 5) + 0.42 * drift - 0.36 * turn, -1, 1);
+  const spread = 0.15 + 0.20 * moving + 0.30 * sprint + 0.5 * Math.abs(turn)
+    + 0.55 * pressure + 0.35 * stretch + 0.85 * excess;
+  const automatic = (1 - smoothstep(Math.abs(lateral), 0, 1)) * (1 - smoothstep(Math.abs(pos.z), 0, 2 * goal.goalHalfWidth));
+  const offset = (0.7 * body + 0.3 * (input.variation ?? 0)) * (0.45 * usable + spread);
+  const targetZ = placement * (1 + error) * usable + offset * automatic;
   const raw = Math.atan2(stick.z, stick.x);
   const desired = Math.atan2(targetZ - pos.z, dx);
   const budget = assist(distance) * cone * (steering ? 1 : 0.18);

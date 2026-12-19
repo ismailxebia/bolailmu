@@ -12,7 +12,7 @@ export function pitchInput(input, camera, out) {
 // Player input: keyboard (WASD / arrows, Shift = sprint, Space = kick: hold
 // it for more power, R = reset). Touch uses a dedicated stick so another
 // finger can orbit or zoom on the canvas, including in free-camera mode.
-export function createInput(canvas, { joyEl, knobEl, kickBtn, ultimateBtn, isFreeCamera, signal }) {
+export function createInput(canvas, { joyEl, knobEl, kickBtn, ultimateBtn, slideBtn, trapBtn, isFreeCamera, signal, rng = Math.random }) {
   const on = { signal };
   const keys = new Set();
   const state = {
@@ -23,6 +23,8 @@ export function createInput(canvas, { joyEl, knobEl, kickBtn, ultimateBtn, isFre
     kickInput: {},
     kick: false, // a kick was let go this frame...
     ultimate: false,
+    slide: false,
+    trap: false,
     charging: false,
     kickPower: 0, // ... with this much power (0..1, from how long it was held)
     reset: false,
@@ -32,6 +34,7 @@ export function createInput(canvas, { joyEl, knobEl, kickBtn, ultimateBtn, isFre
   const CHARGE_FULL = 0.8;
   const CHARGE_MAX = 1.2;
   let chargeAt = -1;
+  let variation = 0;
   // A thumb or a direction key can lift one frame before the shoot
   // button. Keep that direction for the shot only, never for locomotion.
   const lastAim = {};
@@ -46,6 +49,8 @@ export function createInput(canvas, { joyEl, knobEl, kickBtn, ultimateBtn, isFre
   const startCharge = () => {
     if (chargeAt >= 0) return;
     aimUntil = -1;
+    // One sample per press, shared by the live arrow and the eventual shot.
+    variation = rng() * 2 - 1;
     chargeAt = performance.now();
   };
   const releaseCharge = () => {
@@ -67,6 +72,8 @@ export function createInput(canvas, { joyEl, knobEl, kickBtn, ultimateBtn, isFre
     if (k === ' ' && !e.repeat) startCharge();
     if (k === 'r' && !e.repeat) state.reset = true;
     if (k === 'q' && !e.repeat) state.ultimate = true;
+    if (k === 'x' && !e.repeat) state.slide = true;
+    if (k === 'e' && !e.repeat) state.trap = true;
     if (DIRECTIONS.includes(k) && !e.repeat) aimUntil = -1;
     keys.add(k);
   }, on);
@@ -81,7 +88,7 @@ export function createInput(canvas, { joyEl, knobEl, kickBtn, ultimateBtn, isFre
     pointers.clear();
     release();
     chargeAt = -1;
-    state.kick = state.ultimate = false;
+    state.kick = state.ultimate = state.slide = state.trap = false;
   }, on);
 
   const RADIUS = 56;
@@ -185,19 +192,19 @@ export function createInput(canvas, { joyEl, knobEl, kickBtn, ultimateBtn, isFre
     kickBtn.addEventListener('lostpointercapture', up, on);
   }
 
-  // A second finger need not generate a click while the first holds the stick.
-  ultimateBtn.addEventListener('pointerdown', (e) => {
-    // Reserve the button even while it fills. This finger must never
-    // become a second canvas pointer and cancel an active sprint.
-    e.stopPropagation();
-    e.preventDefault();
-    if (ultimateBtn.disabled || e.button > 0) return;
-    ultimateBtn.setPointerCapture?.(e.pointerId);
-    state.ultimate = true;
-  }, on);
-  ultimateBtn.addEventListener('click', (e) => {
-    if (!ultimateBtn.disabled && e.detail === 0) state.ultimate = true; // keyboard or assistive activation
-  }, on);
+  // Each action owns its pointer independently of the stick and camera.
+  for (const [button, name] of [[ultimateBtn, 'ultimate'], [slideBtn, 'slide'], [trapBtn, 'trap']]) {
+    button?.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+      if (button.disabled || e.button > 0) return;
+      button.setPointerCapture?.(e.pointerId);
+      state[name] = true;
+    }, on);
+    button?.addEventListener('click', (e) => {
+      if (!button.disabled && e.detail === 0) state[name] = true;
+    }, on);
+  }
 
   // call once per frame
   function poll() {
@@ -229,6 +236,7 @@ export function createInput(canvas, { joyEl, knobEl, kickBtn, ultimateBtn, isFre
         out.analog = true;
       }
     }
+    out.variation = variation;
     out.x = x;
     out.y = y;
     out.sprint = keys.has('shift') || (out.analog && Math.hypot(x, y) > 0.92);

@@ -826,8 +826,37 @@ export function createRig({ root, model, clips }) {
     if (kick && ku >= KICK_END) kick = null;
   }
 
+  // Overlay an authored ankle mark on the current stride. Reuse the
+  // calibrated limb lengths and boot orientation of the locomotion rig.
+  function poseFoot(index, forward, left, lift, pitch, weight) {
+    const L = legs[index];
+    _va.set(left, L.ankleRest + lift, forward);
+    root.localToWorld(_va);
+    L.foot.getWorldPosition(L.target).lerp(_va, weight);
+    L.foot.getWorldQuaternion(L.footQ);
+    _qa.setFromAxisAngle(UP, root.rotation.y)
+      .multiply(_qb.setFromAxisAngle(_vb.set(1, 0, 0), pitch)).multiply(L.qF0);
+    L.footQ.slerp(_qa, weight);
+    // The loaded boot rises almost to hip height. At this flexion the
+    // idle clip's knee plane can fold backwards. Use a forward pole.
+    const hip = L.thigh.getWorldPosition(_va);
+    _vt.subVectors(L.target, hip);
+    const d = clamp(_vt.length(), Math.abs(L.la - L.lb) + 0.02, (L.la + L.lb) * 0.9995);
+    _vt.normalize();
+    _n.set(0.09 * L.side, 0, 1).applyQuaternion(root.quaternion);
+    _n.addScaledVector(_vt, -_n.dot(_vt)).normalize();
+    const along = (L.la * L.la - L.lb * L.lb + d * d) / (2 * d);
+    const height = Math.sqrt(Math.max(0, L.la * L.la - along * along));
+    _vb.copy(_vt).multiplyScalar(along).addScaledVector(_n, height).normalize();
+    swingTo(L.thigh, L.shin, _vb, weight);
+    _vb.subVectors(L.target, L.shin.getWorldPosition(_vc)).normalize();
+    swingTo(L.shin, L.foot, _vb, weight);
+    setWorldQ(L.foot, L.footQ);
+  }
+
   return {
     update,
+    poseFoot,
     kick: startKick,
     touch,
     snapFeet,

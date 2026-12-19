@@ -207,6 +207,8 @@ After teleporting, call `player.place(x,z,yaw)` or `keeper.reset()`. These reset
 | Movement | WASD or arrow keys move relative to the camera. Full speed is 4 m/s or 6.4 m/s with Shift. The turn limit falls from 13 to 4.8 rad/s as speed increases. Braking is 15 m/s² on a turn and 9 m/s² when input stops. |
 | Touch | A fixed joystick in the lower left uses a pointer separate from the canvas. Dead zone 0.12. Sprint starts above 0.92 normalized input magnitude. A second finger can move the camera, kick or tap the ultimate meter. Test `pointercancel` and `lostpointercapture`. |
 | Space or kick button | Power `p` reaches full charge in 0.8 s and releases automatically at 1.2 s. Horizontal speed at contact is `9 + 12p` m/s. Lift is `1.6 + 3.8p²` m/s plus up to 1.25 m/s above 90% charge. Sprint adds 2 m/s horizontally and 0.6 m/s vertically. |
+| X or Tekel | Slide along the chosen direction when off the ball. Two seconds between slide starts. |
+| E or Pusaran | Stomp with the right boot to lay a six-second water trap. Twelve seconds between cast starts. |
 | Q or meter button | `shot.request(...)` checks eligibility and queues a right-footed shot at the opposing goal. |
 | R | Cancels the shot, planned touch, kick queue and charge. Resets the ball and keeper. The player stays in place. Spent energy stays spent. |
 
@@ -217,13 +219,14 @@ After teleporting, call `player.place(x,z,yaw)` or `keeper.reset()`. These reset
 | Control in the side camera | Result |
 |---|---|
 | Tap Space or the ball button for less than 0.16 s | Manual pass along the released direction, using facing if the stick is neutral. |
-| Hold and press D | Aim slightly toward the nearer post. On the center line D goes straight ahead. |
+| Hold and press D | Aim slightly toward the nearer post. Near the center line straight shots can drift to either side with the stride. |
 | Hold and press D + W or D + S | Select the upper or lower side of the goal respectively. A diagonal picks a point about 79% of the usable half-width from center. The stick interpolates between the two. |
 | Release with no direction | Use facing with 18% of the normal correction budget. Backward, sideways and very acute angles retain manual control. |
 | V or the reticle button | Toggle the short arrow during charge. The choice survives map changes. Start with `?guide=0` to hide it. |
 
 1. During a controlled approach, keep the runner on the approach line while the user places the shot. [shotGuide.js](src/ui/shotGuide.js) displays the same plan on one transparent plane. Hiding it leaves control unchanged.
 2. On release, snapshot direction and sprint in `kickInput`. Allow 70 ms between lifting the stick or direction keys and the kick button. This grace affects aim alone. From 20% charge, `planKick` limits angular correction according to distance, body alignment and approach angle. Sprint, defender pressure, a long reach, twisting and overcharging can push placement wider. Above 90% the ball can clear the bar. The keeper's position never steers it.
+   The straight-shot offset combines 70% body state and 30% variation. `startCharge` samples the variation once and shares it with the guide and released input. Ball position across the hips, stride phase, lateral momentum and turn rate affect the body term. The offset fades toward the wings and with deliberate steering. A full diagonal keeps the selected corner. Keep random draws outside `planKick` and the render loop.
 3. `requestNormalKick` stores the selected point on the goal line through the approach and plant. A pass retains its direction. At verified contact compute the vector from the moving ball to the locked point. From that moment gravity, friction, posts, keeper and deflections determine the outcome.
 4. Reproduce the upper wing with the ball at `(10, R, -6)` in Taman, facing +X. At medium power compare D, D + W and D + S. Mirror the setup on +Z, change direction after release and repeat in Kampung with its smaller goal. See [shooting tests](tests/shooting.test.js) and [rig and contact tests](tests/football.test.js).
 
@@ -254,7 +257,7 @@ The order in [the main frame loop](src/main.js) determines the result. Preserve 
 
 ```mermaid
 flowchart TD
-  A[Read input, reset and begin the duel] --> B[Choose AI action, queue Q, compute time steps and queue normal kicks]
+  A[Read input, reset and begin the duel] --> B[Queue Q or defense, compute time steps and queue normal kicks]
   B --> C[Save the previous ball position]
   C --> D[Update player and opponent locomotion, actions and rigs]
   D --> E[Resolve actor bodies, tackle sweeps and leg pushes]
@@ -270,13 +273,13 @@ flowchart TD
 | Clock | Consumers and rationale |
 |---|---|
 | `realDt = min(timer.getDelta(), 1/20)` | Elapsed time capped at 50 ms per frame. Drives cinematic timing, visual charge and water animation. The HUD uses this capped delta for fps. Use a profiler to measure longer stalls. |
-| `dt = shot.stepTime(realDt)` | Player, ball and keeper simulation. It can reach zero during the backswing hold. `player.update`, `ball.update` and `keeper.update` run only when `dt > 0` and their contact conditions allow it. |
-| `worldDt = realDt × shot.worldRate` | Grass, wind, birds, the wider world, camera and post-processing. During the backswing hold the world still runs at a minimum of 0.22×. The keeper's resistance sequence runs at 1×. |
+| `dt = shot.stepTime(realDt) × defense.rate` | Player, ball and keeper simulation. It can reach zero during the backswing hold. `player.update`, `ball.update` and `keeper.update` run only when `dt > 0` and their contact conditions allow it. |
+| `worldDt = realDt × shot.worldRate × defense.rate` | Grass, wind, birds, the wider world, camera and post-processing. During the backswing hold the world still runs at a minimum of 0.22×. The keeper's resistance sequence runs at 1×. |
 
 ### Who can change the ball
 
 - `ball.pos` points directly to `ball.mesh.position`. `Ball.speed` measures XZ speed only. `onGround` allows heights through `R + 0.02`. [pitch.js](src/world/pitch.js) defines `BALL_R = 0.13` m. The player's body radius is 0.32 m and the keeper's is 0.34 m. Body separation in `main.js` is independent of ball collisions.
-- `player.ballRadius` normally measures 0.22 m. It drops to zero during a drag or a kick stride through `KICK_HIT + 0.055`. This prevents `pushFrom` knocking the ball aside just before contact.
+- `player.ballRadius` normally measures 0.22 m. It drops to zero during a defensive action, a drag or a kick stride through `KICK_HIT + 0.055`. This prevents `pushFrom` knocking the ball aside just before contact.
 - `DuelSystem.owner` is the controlled `Player`, `opponent.player`, `'keeper'` or `null`. Only the owner or one deterministic loose-ball candidate receives `controlAllowed`. `DuelSystem.releaseBall` clears possession and applies control locks; a tackle does not grant instant possession. Body separation is independent of ball control.
 - `player.struck` or `opponent.struck` skips ball integration for one frame so contact is visible. `keeper.holdingBall` prevents leg pushes and free integration, clears both outfielders' possession, cancels queued kicks and stops charging. It applies during `resist`, `gather`, `hold`, `throw` before release and `pickup` after 0.22 s.
 - Call `prevBallPos.copy(ball.pos)` before the player or ball moves. The keeper tests the previous-to-current ball segment against the bones. Run `shot.update` after the keeper while `ball.impact` is still available. Effects read the result. Keep velocity changes out of shaders, cameras, UI and audio callbacks.
@@ -378,6 +381,15 @@ AI radii select an action; they never decide its result. Static-map collisions a
 - Ball contact redirects velocity using the contact normal, slide direction and measured boot speed. A standing poke is limited to 1.8–4.2 m/s and a slide to 3.2–6.5 m/s. Each action resolves each contact once.
 - If ball contact precedes body contact, it can count as a clean steal. Body-first contact resolves the physical reaction first and is not credited as a clean steal, although a later boot contact can still deflect the ball.
 - `DuelSystem.resolveBodies` applies positional correction and a low-restitution impulse between the player, opponent and goalkeeper. General action movement and reactions also use collision substeps of about 0.095 m when needed.
+
+### Player defense and the water trap
+
+[Defense](src/game/defense.js) and [Opponent](src/game/opponent.js) both extend [TackleController](src/game/tackle.js). X and E require live play, no possession, no queued kick, no reaction and an idle Sharky Shot. Each action owns its pointer independently of the joystick on touch screens. The two HUD buttons show cooldown in seconds. During an action, `player.defending` excludes the player from loose-ball claims and blocks kicks. R, kickoff and map replacement discard the current action and pool.
+
+- **X / Tekel.** Convert direction through the gameplay camera and check the ball's predicted position 0.22 s ahead. Give a nearby ball in the chosen lane some assistance, then commit the slide direction. Advance the opposing rig before sweeping the player's boot against its motion. The same contact order, deflection and recovery rules apply to either tackler.
+- **E / Pusaran.** Start a 1.56 s cast, slow the surroundings to 0.2× and continue the pose at real speed. [outfieldRig.js](src/game/outfieldRig.js) loads the left boot and raises the right knee. `poseFoot` in [rig.js](src/game/rig.js) uses a forward knee pole and measured leg lengths. At 0.96 s sample the right instep even if a frame spans the impact. Place the pool there once. Windup and impact sound follow the sound setting. [ShotCamera](src/camera/shotCamera.js) approaches the right boot and rises on impact. Restore the camera after rendering. Free camera and reduced motion skip the camera move.
+- **Water.** The pool expands to 3.8 m in 0.42 s and expires six seconds after impact. Its center stays fixed through movement, tackles and changes in possession. Only the opposing ball carrier inside the water gets a lower running target. The inner 82% allows 45% running pace, easing to normal at the rim. The ball keeps its own physics. The cast and pool clocks advance independently of slow motion.
+- **Rendering.** [whirlpool.js](src/game/whirlpool.js) uses [local water shaders](src/shaders/whirlpool.js) for a sky-reflecting surface with swirling foam and a carrier wake, two rising sheets in one instanced draw and ballistic spray. Low quality uses 100 drops and a 64 × 4 sheet grid. Other tiers use 280 drops and 128 × 8. Only the surface remains after the burst. Hide the group at expiry. Keep layer 2, transparent blending, destination alpha preservation and the grass stamp.
 
 ### Slide and reaction physics
 
@@ -605,6 +617,7 @@ Inspect `window.__park.keeper.stats`, `window.__park.shot.clash` and `window.__p
 ### Visual and performance checks before handoff
 
 - **Characters.** Compare `?player=classic` and Universal from the same camera. Test idle, walking, sharp turns, sprinting, touches with both feet, braking, a tap and a full charge on Space, then Q during a sprint. Watch the support foot, arm swing, ball contact, follow-through and shirt number. With an extra NPC, verify independent poses and palettes.
+- **Defense.** Verify X misses and hits, recovery and cooldown, E from a sprint, the right knee and support foot, camera restoration, six-second expiry, possession changes and R during charge. Inspect `window.__park.defense` and `duel.owner`. On portrait and landscape screens press each action while holding the joystick. Check camera drag in the open part of the pitch.
 - **Opponent.** Inspect the long hair, eyebrows, beard, skin and number 4 in daylight and at night. Exercise return, chase, contain, a standing tackle, a clean slide, a body-first slide, a miss, a fall and get-up. Check the lead boot at contact, the victim's momentum, floor clamp and transition back to locomotion on both maps.
 - **Goalkeeper.** Move the ball far away, then make small movements around the alert thresholds. Place a stationary ball and a slow roller between the goal area and penalty area. Repeat with the attacker closer. Look for an upright run, stable fingers, braking, gloves reaching the turf before the lift, a chest hold, a pause and release from the right hand. Try both deliveries. Check the guide arm, left plant and high release on the long throw. On the roll, look for a forward hinge, a low release and immediate ground travel without a hop.
 - **Ultimate.** Test just outside and inside the radial boundary, both wings, post and net impacts, a block, a breakthrough and a rebound. Watch both fins converge, water flow during resistance, splash placement and camera recovery. Repeat after a reset, a map change and a second activation.

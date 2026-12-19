@@ -51,6 +51,7 @@ export class Player {
     this.reaction = null;
     this.controlAllowed = true;
     this.controlLock = 0;
+    this.defending = false;
     this.onReaction = null;
     this.touchCD = 0;
     this.hasBall = false; // close control
@@ -84,7 +85,7 @@ export class Player {
   // the legs, as the ball sees them (none while stepping in to strike it)
   get ballRadius() {
     const ch = this.character;
-    return this.reaction || (ch.kicking && ch.kickTime < ch.KICK_HIT + 0.055) || this.dragT > 0 ? 0 : 0.22;
+    return this.defending || this.reaction || (ch.kicking && ch.kickTime < ch.KICK_HIT + 0.055) || this.dragT > 0 ? 0 : 0.22;
   }
 
   // teleport (tests, restored state): stand still on the spot
@@ -111,12 +112,12 @@ export class Player {
 
   // kick on the next chance: runs onto a ball that is a step or two ahead
   requestKick(opts) {
-    if (this.reaction || this.character.kicking || this.kickQueue) return false;
+    if (this.defending || this.reaction || this.character.kicking || this.kickQueue) return false;
     this.kickQueue = { wait: 0.55, dribbling: this.hasBall, ...opts };
     return true;
   }
 
-  update(dt, input, camera, ball, aiming = false) {
+  update(dt, input, camera, ball, aiming = false, pace = 1) {
     const ch = this.character;
     this.struck = false;
     this.controlLock = Math.max(0, this.controlLock - dt);
@@ -132,7 +133,7 @@ export class Player {
     if (aiming && this.hasBall && amount > 0.05) _move.set(Math.sin(this.yaw), 0, Math.cos(this.yaw));
     const { x: wx, z: wz } = _move;
     this.wish.set(wx * amount, wz * amount);
-    let wantSpeed = amount * (input.sprint ? this.sprintSpeed : this.walkSpeed);
+    let wantSpeed = amount * pace * (input.sprint ? this.sprintSpeed : this.walkSpeed);
     this.settingShot = input.charging;
     this.wantSpeed = wantSpeed; // what the stick asks for (before ball control)
     let wantDir = amount > 0.05 ? Math.atan2(wx, wz) : null;
@@ -253,6 +254,9 @@ export class Player {
     // after a drag-back: stop, turn round over the ball, then go
     this.turnT -= dt;
     if (this.turnT > 0 && wantDir !== null && Math.abs(wrap(wantDir - this.yaw)) > 0.6) wantSpeed = Math.min(wantSpeed, TURN_SPEED);
+
+    // A slowed carrier may chase a long touch, within the pool's speed limit.
+    if (pace < 1 && !approaching) wantSpeed = Math.min(wantSpeed, this.sprintSpeed * pace);
 
     // ---- facing: turn toward the wanted direction (slower at speed) ---------------
     const s = this.speedF;

@@ -61,6 +61,7 @@ export class DuelSystem {
   }
 
   canPlayBall(actor) {
+    if (actor.defending) return false;
     const play = this.playState;
     if (play !== 'live' && play !== 'out_of_play') return false;
     return !this.owner || this.owner === actor;
@@ -96,7 +97,7 @@ export class DuelSystem {
     }
     let best = Infinity;
     for (const a of this.actors) {
-      if (a.reaction || a.controlLock > 0 || a.touchCD > dt || a.character.kicking) continue;
+      if (a.defending || a.reaction || a.controlLock > 0 || a.touchCD > dt || a.character.kicking) continue;
       if (a === this.opponent.player && this.opponent.action) continue;
       const dx = this.ball.pos.x - a.pos.x;
       const dz = this.ball.pos.z - a.pos.z;

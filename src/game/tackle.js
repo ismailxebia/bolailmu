@@ -1,0 +1,334 @@
+import * as THREE from 'three';
+import { closestSegments, copyCapsules, interpolateCapsules, sweepCapsules } from './contacts.js';
+import { applyReaction } from './reaction.js';
+import { resolveCollisions, clampToBounds } from './colliders.js';
+
+const clamp = THREE.MathUtils.clamp;
+const smooth = THREE.MathUtils.smoothstep;
+const wrap = (a) => {
+  a = (a + Math.PI) % (Math.PI * 2);
+  if (a < 0) a += Math.PI * 2;
+  return a - Math.PI;
+};
+const _v = new THREE.Vector3();
+
+// Shared boot sweeps, impulse, reaction and recovery for either outfielder.
+// The controller that owns this action selects the target and start time.
+export class TackleController {
+  constructor(player) {
+    this.player = player;
+    this.bounds = player.bounds;
+    this.character = player.character;
+    this.action = null;
+    this.slideCD = this.tackleCD = 0;
+    this.contact = false;
+    this.stats = { steals: 0, standingTackles: 0, slides: 0, falls: 0 };
+    this._foot = new THREE.Vector3();
+    this._prevFoot = new THREE.Vector3();
+    this._selfCapsules = [];
+    this._prevSelfCapsules = [];
+    this._targetCapsules = [];
+    this._prevTargetCapsules = [];
+    this._targetFrom = [];
+    this._targetTo = [];
+    this._st = { speed: 0, vel: this.vel, yawRate: 0, accelFwd: 0, accelSide: 0, look: null, carrying: false, touching: false };
+  }
+
+  get pos() { return this.player.pos; }
+  get vel() { return this.player.vel; }
+  get radius() { return this.player.radius; }
+  get speed() { return this.player.speed; }
+  get facing() { return this.player.facing; }
+  get reaction() { return this.player.reaction; }
+  get hasBall() { return this.player.hasBall; }
+  set hasBall(v) { this.player.hasBall = v; }
+  get ballRadius() { return this.action || this.player.reaction ? 0 : this.player.ballRadius; }
+  get struck() { return this.contact || this.player.struck; }
+  get controlAllowed() { return this.player.controlAllowed; }
+  set controlAllowed(v) { this.player.controlAllowed = v; }
+  get controlLock() { return this.player.controlLock; }
+  set controlLock(v) { this.player.controlLock = v; }
+  get touchPlan() { return this.player.touchPlan; }
+  set touchPlan(v) { this.player.touchPlan = v; }
+  get kickQueue() { return this.player.kickQueue; }
+  set kickQueue(v) { this.player.kickQueue = v; }
+  get speedF() { return this.player.speedF; }
+  set speedF(v) { this.player.speedF = v; }
+  get onBallLost() { return this.player.onBallLost; }
+  set onBallLost(v) { this.player.onBallLost = v; }
+
+  _startAction(type, target) {
+    const dx = target.x - this.pos.x;
+    const dz = target.z - this.pos.z;
+    const len = Math.hypot(dx, dz) || 1;
+    const dirX = dx / len, dirZ = dz / len;
+    const previousFacing = this.facing;
+    const side = dx * previousFacing.z - dz * previousFacing.x >= 0 ? 1 : -1;
+    const yaw = Math.atan2(dirX, dirZ);
+    const startYaw = this.player.yaw;
+    this.player.kickQueue = null;
+    this.player.touchPlan = null;
+    this._settled = false;
+    const slide = type === 'slide';
+    const speed = slide ? clamp(this.speed + 1.8, 6.2, 7.2) : Math.max(1.2, this.speed * 0.45);
+    this.action = {
+      type, t: 0, dirX, dirZ, side, speed,
+      startYaw, targetYaw: yaw, startSpeed: this.speedF,
+      hitBall: false, hitBody: false,
+    };
+    this.character.getFootContact(side, this._prevFoot);
+    this.character.getCapsules(this._prevSelfCapsules);
+    this.player.struck = false;
+    this.state = type;
+    if (slide) {
+      this.slideCD = 2;
+      this.stats.slides++;
+    } else {
+      this.tackleCD = 0.9;
+      this.stats.standingTackles++;
+    }
+    this.vel.set(dirX * speed, 0, dirZ * speed);
+    this.moveX = target.x;
+    this.moveZ = target.z;
+  }
+
+  _moveAction(dt) {
+    const distance = this.speed * dt;
+    const steps = Math.max(1, Math.ceil(distance / 0.095));
+    const h = dt / steps;
+    for (let i = 0; i < steps; i++) {
+      this.pos.x += this.vel.x * h;
+      this.pos.z += this.vel.z * h;
+      resolveCollisions(this.pos, this.radius, this.player.colliders, this.vel, 0);
+      clampToBounds(this.pos, this.radius, this.bounds, this.vel, 0);
+    }
+    this.speedF = Math.max(0, this.vel.x * this.facing.x + this.vel.z * this.facing.z);
+  }
+
+  _applyBallContact(hit, victim, ball, duel, dt) {
+    const a = this.action;
+    if (a.hitBall) return;
+    a.hitBall = true;
+    this.contact = true;
+    let nx = hit.bx - hit.ax;
+    let nz = hit.bz - hit.az;
+    let len = Math.hypot(nx, nz);
+    if (len < 1e-4) {
+      nx = a.dirX;
+      nz = a.dirZ;
+      len = 1;
+    }
+    nx = nx / len * 0.65 + a.dirX * 0.35;
+    nz = nz / len * 0.65 + a.dirZ * 0.35;
+    len = Math.hypot(nx, nz) || 1;
+    nx /= len;
+    nz /= len;
+    const footSpeed = dt > 0 ? Math.hypot(this._foot.x - this._prevFoot.x, this._foot.z - this._prevFoot.z) / dt : 0;
+    const relative = Math.hypot(ball.vel.x - footSpeed * a.dirX, ball.vel.z - footSpeed * a.dirZ);
+    const slide = a.type === 'slide';
+    const speed = slide ? clamp(3.2 + relative * 0.18, 3.2, 6.5) : clamp(1.8 + relative * 0.14, 1.8, 4.2);
+    ball.vel.x = nx * speed;
+    ball.vel.z = nz * speed;
+    ball.vel.y = Math.max(ball.vel.y, slide ? 0.65 : 0.25);
+    if (victim.hasBall) {
+      this.stats.steals++;
+      duel.releaseBall(victim, this.player, 0.35);
+    } else duel.releaseBall(null, this.player, 0);
+  }
+
+  _applyBodyContact(hit, victim, duel) {
+    const a = this.action;
+    if (a.hitBody) return;
+    a.hitBody = true;
+    const relative = Math.hypot(this.vel.x - victim.vel.x, this.vel.z - victim.vel.z);
+    if (relative < 1.8) return;
+    const closing = (this.vel.x - victim.vel.x) * a.dirX + (this.vel.z - victim.vel.z) * a.dirZ;
+    const slide = a.type === 'slide';
+    // Project closest center-to-center pass along the swept relative velocity so
+    // entry-frame capsule overlap (always ~0 at first touch) doesn't disguise a full hit.
+    const rvx = this.vel.x - victim.vel.x;
+    const rvz = this.vel.z - victim.vel.z;
+    const rv2 = rvx * rvx + rvz * rvz;
+    const dpx = victim.pos.x - this.pos.x;
+    const dpz = victim.pos.z - this.pos.z;
+    const tca = rv2 > 1e-4 ? clamp((dpx * rvx + dpz * rvz) / rv2, 0, 0.35) : 0;
+    const passDist = Math.hypot(dpx - rvx * tca, dpz - rvz * tca);
+    const lat = hit.lat ?? passDist;
+    const tipFoot = hit.zone === 'foot';
+    const glancing = hit.zone !== 'torso' && (
+      passDist > 0.31
+      || (tipFoot && lat > 0.27)
+      || (hit.zone === 'leg' && passDist > 0.29 && relative < 4.6)
+    );
+    const solidHit = slide && !glancing && relative >= 3.2 && closing >= 1.8
+      && (hit.zone === 'torso' || hit.zone === 'leg' || passDist <= 0.26);
+    const fall = solidHit;
+    const ultraLight = !fall && victim.hasBall && !a.hitBall && relative < 5.8 && (passDist > 0.34 || (tipFoot && lat > 0.28));
+    const loseBall = !ultraLight;
+    const strength = fall
+      ? clamp(relative / 4.8, 0.72, 1.35)
+      : clamp((relative / 5.5) * (glancing ? 0.52 : 0.82), 0.30, 0.72);
+    _v.set(a.dirX, 0, a.dirZ);
+    applyReaction(victim, fall ? 'fall' : 'stumble', _v, strength, loseBall);
+    if (fall) this.stats.falls++;
+    if (loseBall) duel.releaseBall(victim, this.player, fall ? 1.2 : 0.28);
+    this.vel.multiplyScalar(fall ? 0.56 : glancing ? 0.86 : 0.72);
+  }
+
+  _tryContacts(victim, ball, duel, prevBallPos, dt, targetPrev, targetCurr) {
+    const a = this.action;
+    this.character.getFootContact(a.side, this._foot);
+    let ballHit = null;
+    if (!a.hitBall) {
+      const hit = closestSegments(
+        this._prevFoot.x, this._prevFoot.y, this._prevFoot.z,
+        this._foot.x, this._foot.y, this._foot.z,
+        prevBallPos.x, prevBallPos.y, prevBallPos.z,
+        ball.pos.x, ball.pos.y, ball.pos.z,
+      );
+      const minD = ball.R + 0.12;
+      if (hit.distSq <= minD * minD) ballHit = hit;
+    }
+    let bodyHit = null;
+    if (!a.hitBody && !victim.reaction) {
+      let best = Infinity;
+      for (let i = 0; i < this._selfCapsules.length; i++) {
+        const s1 = this._selfCapsules[i];
+        if (s1.side !== a.side || (s1.zone !== 'foot' && s1.zone !== 'leg')) continue;
+        const s0 = this._prevSelfCapsules[i] || s1;
+        for (let j = 0; j < targetCurr.length; j++) {
+          const t1 = targetCurr[j];
+          if (t1.zone !== 'foot' && t1.zone !== 'leg' && t1.zone !== 'torso') continue;
+          const t0 = targetPrev[j] || t1;
+          const hit = sweepCapsules([s0], [s1], [t0], [t1]);
+          if (hit && hit.s < best) {
+            best = hit.s;
+            const depth = (s1.r + t1.r) - Math.sqrt(hit.distSq);
+            const rx = -a.dirZ;
+            const rz = a.dirX;
+            const lat = Math.abs((hit.bx - victim.pos.x) * rx + (hit.bz - victim.pos.z) * rz);
+            bodyHit = { ...hit, zone: t1.zone, selfZone: s1.zone, depth, lat };
+          }
+        }
+      }
+    }
+    if (ballHit && (!bodyHit || ballHit.s <= bodyHit.s)) {
+      this._applyBallContact(ballHit, victim, ball, duel, dt);
+      if (bodyHit) this._applyBodyContact(bodyHit, victim, duel);
+    } else if (bodyHit) {
+      this._applyBodyContact(bodyHit, victim, duel);
+      if (ballHit) this._applyBallContact(ballHit, victim, ball, duel, dt);
+    } else if (ballHit) this._applyBallContact(ballHit, victim, ball, duel, dt);
+    this._prevFoot.copy(this._foot);
+    copyCapsules(this._selfCapsules, this._prevSelfCapsules);
+  }
+
+  _updateAction(dt, victim, ball, duel, prevBallPos, targetPrev, targetCurr) {
+    const a = this.action;
+    a.t += dt;
+    this.player.controlLock = Math.max(0, this.player.controlLock - dt);
+    this.player.touchCD = Math.max(0, this.player.touchCD - dt);
+    if (a.type === 'slide' || a.type === 'standing_tackle') {
+      const turnW = smooth(a.t, 0, 0.12);
+      this.player.yaw = wrap(a.startYaw + wrap(a.targetYaw - a.startYaw) * turnW);
+      this.character.root.rotation.y = this.player.yaw;
+    }
+    let pose;
+    let active = false;
+    let finished = false;
+    let transition = false;
+    if (a.type === 'standing_tackle') {
+      const phase = clamp(a.t / 0.48, 0, 1);
+      const speed = Math.max(0.25, a.speed * Math.sin(phase * Math.PI));
+      this.vel.set(a.dirX * speed, 0, a.dirZ * speed);
+      this._moveAction(dt);
+      pose = { type: 'standing_tackle', phase, side: a.side, weight: smooth(a.t, 0, 0.10) * (1 - smooth(phase, 0.72, 1)) };
+      active = a.t >= 0.10 && a.t <= 0.30;
+      finished = phase >= 1;
+    } else if (a.type === 'slide') {
+      const phase = clamp(a.t / 0.58, 0, 1);
+      a.speed = Math.max(0, a.speed - 7.5 * dt);
+      this.vel.set(a.dirX * a.speed, 0, a.dirZ * a.speed);
+      this._moveAction(dt);
+      pose = { type: 'slide', phase, side: a.side, weight: smooth(a.t, 0, 0.15) };
+      active = a.t >= 0.08;
+      transition = phase >= 1 || a.speed <= 0.2;
+    } else {
+      const phase = clamp(a.t / 0.95, 0, 1);
+      this.vel.multiplyScalar(Math.exp(-dt * 8));
+      this._moveAction(dt);
+      pose = {
+        type: 'getup',
+        mode: 'slide',
+        phase,
+        side: a.side,
+        pitch: -0.96,
+        roll: -a.side * 0.28,
+        weight: 1 - smooth(phase, 0.62, 1),
+      };
+      finished = phase >= 1;
+    }
+    // The physical impulse is immediate. Let the gait blend out of the
+    // preceding stride instead of switching clips in a single substep.
+    const gait = a.type === 'slide_recover' ? 1 : smooth(a.t, 0, 0.14);
+    this._st.speed = a.startSpeed + (this.speedF - a.startSpeed) * gait;
+    this._st.look = ball.pos;
+    this._st.action = pose;
+    this.character.update(dt, this._st);
+    if (a.type !== 'slide_recover') this.character.getCapsules(this._selfCapsules);
+    if (active && this.action && duel.playState === 'live') this._tryContacts(victim, ball, duel, prevBallPos, dt, targetPrev, targetCurr);
+    else if (a.type !== 'slide_recover') {
+      this.character.getFootContact(a.side, this._prevFoot);
+      copyCapsules(this._selfCapsules, this._prevSelfCapsules);
+    }
+    if (transition && this.action) {
+      a.type = 'slide_recover';
+      a.t = 0;
+      this.state = 'slide_recover';
+    }
+    if (finished) {
+      const recovering = a.type === 'slide_recover';
+      this.action = null;
+      this.decisionT = 0;
+      this.state = recovering ? 'return' : 'contain';
+      if (recovering) {
+        this.vel.set(0, 0, 0);
+        this.speedF = 0;
+      }
+    }
+    this.player.struck = this.contact;
+  }
+
+  _runActionFrame(dt, victim, ball, duel, prevBallPos) {
+    if (this.action.type === 'slide_recover') {
+      this._updateAction(dt, victim, ball, duel, prevBallPos);
+      this._savePoses(victim);
+      return;
+    }
+    victim.character.getCapsules(this._targetCapsules);
+    if (!this._prevTargetCapsules.length) copyCapsules(this._targetCapsules, this._prevTargetCapsules);
+    const steps = Math.min(6, Math.max(1, Math.ceil(dt / (1 / 120))));
+    const h = dt / steps;
+    for (let i = 0; i < steps && this.action; i++) {
+      interpolateCapsules(this._prevTargetCapsules, this._targetCapsules, i / steps, this._targetFrom);
+      interpolateCapsules(this._prevTargetCapsules, this._targetCapsules, (i + 1) / steps, this._targetTo);
+      this._updateAction(h, victim, ball, duel, prevBallPos, this._targetFrom, this._targetTo);
+    }
+    copyCapsules(this._targetCapsules, this._prevTargetCapsules);
+  }
+
+  _savePoses(victim) {
+    // Our own pose is sampled on action start. Only the target's previous pose
+    // is needed across frames, and only within reach of a new tackle.
+    if (this.pos.distanceToSquared(victim.pos) < 36) victim.character.getCapsules(this._prevTargetCapsules);
+    else this._prevTargetCapsules.length = 0;
+  }
+
+  stamps(out) {
+    this.player.stamps(out);
+    if (this.action?.type === 'slide') {
+      out.push({ x: this.pos.x, z: this.pos.z, radius: 0.68, strength: 1, dx: this.action.dirX, dz: this.action.dirZ, outward: 0.8 });
+    }
+    return out;
+  }
+}

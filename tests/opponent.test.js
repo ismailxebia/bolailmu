@@ -6,6 +6,8 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { createCharacter, createOpponentCharacter } from '../src/game/character.js';
 import { Player } from '../src/game/player.js';
 import { Opponent } from '../src/game/opponent.js';
+import { Defense, STOMP_HIT, CAST_END, POOL_TIME, POOL_RADIUS } from '../src/game/defense.js';
+import { ShotCamera } from '../src/camera/shotCamera.js';
 import { DuelSystem } from '../src/game/duel.js';
 import { Ball } from '../src/game/ball.js';
 import { SharkShot } from '../src/game/sharkShot.js';
@@ -59,7 +61,7 @@ async function createMatch(map = parkMap) {
     duel.endFrame();
     shot.update(dt, dt);
   }
-  return { player, opponent, ball, duel, shot, playerChar, opponentChar, tick };
+  return { player, opponent, ball, duel, shot, playerChar, opponentChar, camera, tick };
 }
 
 test('opponent has independent rig, kit materials, and distinct head parts', async () => {
@@ -650,4 +652,193 @@ test('a kick already in progress cannot hit a ball claimed by the keeper', async
   assert.equal(contacts, 0);
   assert.equal(misses, 1);
   assert.equal(duel.owner, 'keeper');
+});
+
+test('player slide sweeps the ball once, triggers the NPC reaction and completes recovery', async () => {
+  for (const fps of [20, 60, 120]) {
+    const { player, opponent, duel, ball, shot, camera } = await createMatch();
+    player.place(0, 0, Math.PI / 2);
+    opponent.player.place(1.75, 0, -Math.PI / 2);
+    opponent.vel.set(-4, 0, 0);
+    ball.pos.set(1.25, BALL_R, 0);
+    duel.owner = opponent.player;
+    opponent.hasBall = true;
+    const defense = new Defense(player, duel, shot);
+    assert.ok(defense.requestSlide({ x: 1, y: 0 }, camera));
+    assert.equal(player.ballRadius, 0);
+    assert.equal(player.requestKick({}), false);
+    assert.equal(defense.requestTrap(true), false);
+    assert.equal(defense.requestSlide(idle, camera), false);
+    let contacts = 0, reacts = false, recovery = false;
+    const prev = new Vector3();
+    for (let i = 0; i < fps * 1.75 && defense.action; i++) {
+      duel.beginFrame(1 / fps);
+      defense.tick(1 / fps);
+      prev.copy(ball.pos);
+      opponent.update(1 / fps, player, ball, camera, duel, prev);
+      defense.slideStep(1 / fps, prev);
+      duel.resolveBodies();
+      if (player.struck) contacts++;
+      else if (!opponent.struck) ball.update(1 / fps);
+      duel.endFrame();
+      reacts ||= !!opponent.reaction;
+      recovery ||= defense.action?.type === 'slide_recover';
+    }
+    assert.equal(contacts, 1);
+    assert.equal(defense.stats.steals, 1);
+    assert.ok(reacts && recovery);
+    assert.ok(!defense.busy && !player.defending && defense.slideCD > 0);
+  }
+});
+
+test('a missed slide leaves the ball alone and expires on reset', async () => {
+  const { player, duel, shot, ball, camera } = await createMatch();
+  const defense = new Defense(player, duel, shot);
+  player.place(0, 0, Math.PI / 2);
+  ball.pos.set(0, BALL_R, -2);
+  assert.ok(defense.requestSlide({ x: 1, y: 0 }, camera));
+  for (let i = 0; i < 10; i++) defense.slideStep(0.05, ball.pos);
+  assert.equal(ball.speed, 0);
+  assert.equal(defense.stats.steals, 0);
+  assert.ok(player.pos.x > 1.8);
+  defense.reset();
+  assert.equal(player.speed, 0);
+  assert.equal(defense.slideCD, 0);
+  assert.equal(defense.action, null);
+});
+
+test('the right knee drives forward, left boot plants and the pool stays where the boot struck', async () => {
+  for (const fps of [20, 60]) {
+    const { player, playerChar, duel, shot, opponent } = await createMatch();
+    const defense = new Defense(player, duel, shot);
+    let hits = 0;
+    defense.onImpact = () => hits++;
+    assert.ok(defense.requestTrap(true));
+    assert.equal(defense.requestSlide(idle, null), false);
+    assert.equal(player.requestKick({}), false);
+    const support = new Vector3();
+    const mark = new Vector3();
+    let clock = 0;
+    while (defense.casting) {
+      const dt = 1 / fps;
+      defense.tick(dt);
+      defense.castStep(dt);
+      clock += dt;
+      if (clock > 0.48 && clock < 0.70) {
+        assert.equal(defense.poolAge, -1);
+        const thigh = playerChar.getCapsules().find(c => c.zone === 'leg' && c.side === -1);
+        assert.ok(thigh.bx - thigh.ax > 0.2, 'right knee points forward');
+        assert.ok(defense.rate > 0 && defense.rate < 0.3);
+        assert.ok(defense.boot.y > 0.4);
+        assert.ok(playerChar.getFootContact(1, support).y < 0.125);
+      }
+      if (defense.poolAge >= 0 && defense.poolAge < dt) {
+        assert.ok(defense.boot.y < 0.13);
+        assert.equal(defense.center.x, defense.boot.x);
+        assert.equal(defense.center.z, defense.boot.z);
+        mark.copy(defense.center);
+      }
+      assert.ok(clock < CAST_END + 0.1);
+    }
+    assert.equal(hits, 1);
+    assert.equal(defense.rate, 1);
+    assert.ok(Math.abs(defense.poolAge - (clock - STOMP_HIT)) < 0.0001);
+    player.pos.x += 5;
+    assert.deepEqual(defense.center, mark);
+    opponent.pos.copy(mark);
+    assert.equal(defense.pace, 1);
+    opponent.hasBall = true;
+    duel.owner = opponent.player;
+    assert.equal(defense.pace, 0.45);
+    opponent.pos.x += POOL_RADIUS + 0.01;
+    assert.equal(defense.pace, 1);
+    opponent.pos.copy(mark);
+    defense.tick(POOL_TIME - defense.poolAge - 0.01);
+    assert.equal(defense.pace, 0.45);
+    defense.tick(0.01);
+    assert.equal(defense.pace, 1);
+    assert.equal(defense.radius, 0);
+    assert.equal(defense.requestTrap(true), false);
+    defense.tick(6);
+    assert.equal(defense.requestTrap(true), true);
+    defense.reset();
+    assert.equal(defense.poolAge, -1);
+    assert.equal(player.defending, false);
+  }
+});
+
+test('only off-ball live play permits defense, and the temporary camera always restores the gameplay pose', async () => {
+  const { player, duel, shot, camera, ball } = await createMatch(kampungMap);
+  const defense = new Defense(player, duel, shot);
+  player.hasBall = true;
+  assert.equal(defense.requestTrap(true), false);
+  assert.equal(defense.requestSlide(idle, camera), false);
+  player.hasBall = false;
+  shot.stage = 'windup';
+  assert.equal(defense.requestTrap(true), false);
+  shot.stage = 'idle';
+  ball.pos.z = ball.goal.halfWidth + 1;
+  assert.equal(defense.requestTrap(true), false);
+  ball.reset();
+  const rig = { camera, shadowFocus: new Vector3(), follow: true, mode: 'side' };
+  const cine = new ShotCamera();
+  const pos = camera.position.clone(), rotation = camera.quaternion.clone();
+  for (const yaw of [Math.PI / 2, -Math.PI / 2, 0]) {
+    player.place(0, 0, yaw);
+    for (const aspect of [0.46, 1.78]) {
+      camera.aspect = aspect;
+      camera.updateProjectionMatrix();
+      assert.ok(defense.requestTrap(true));
+      while (defense.casting) {
+        defense.castStep(1 / 30);
+        if (!defense.casting) break;
+        assert.ok(cine.applyStomp(rig, defense));
+        assert.ok(camera.position.distanceTo(player.pos) > 2.3);
+        assert.ok(camera.projectionMatrix.elements.every(Number.isFinite));
+        cine.restore(camera);
+        assert.deepEqual(camera.position, pos);
+        assert.ok(camera.quaternion.equals(rotation));
+      }
+      defense.reset();
+    }
+  }
+  assert.ok(defense.requestTrap(false));
+  assert.equal(cine.applyStomp(rig, defense), false);
+  applyReaction(player, 'stumble', new Vector3(0, 0, 1));
+  defense.tick(0.02);
+  assert.ok(!defense.busy && defense.poolAge < 0);
+});
+
+test('the pool speed limit slows dribbling with the ball, then releases without changing kick velocity', async () => {
+  const { player, duel, opponent, ball, shot, camera } = await createMatch();
+  const defense = new Defense(player, duel, shot);
+  player.place(-10, -6);
+  opponent.player.place(5, 0, -Math.PI / 2);
+  ball.pos.set(4.46, BALL_R, 0);
+  duel.owner = opponent.player;
+  opponent.hasBall = true;
+  opponent.wasPossession = true;
+  opponent.secureT = 1;
+  defense.center.copy(opponent.pos);
+  defense.poolAge = 1;
+  const tick = () => {
+    duel.beginFrame(1 / 60);
+    opponent.update(1 / 60, player, ball, camera, duel, ball.pos, defense.pace);
+    ball.pushFrom(opponent.pos.x, opponent.pos.z, opponent.vel.x, opponent.vel.z, opponent.ballRadius);
+    ball.update(1 / 60);
+    duel.endFrame();
+  };
+  for (let i = 0; i < 55; i++) tick();
+  assert.equal(duel.owner, opponent.player);
+  assert.ok(opponent.speed > 1 && opponent.speed < 3);
+  defense.poolAge = -1;
+  for (let i = 0; i < 45; i++) tick();
+  assert.ok(opponent.speed > 4);
+  ball.kick(-1, 0, 17, 3);
+  opponent.hasBall = false;
+  defense.poolAge = 2;
+  defense.center.copy(opponent.pos);
+  defense.tick(1 / 60);
+  assert.equal(defense.pace, 1);
+  assert.equal(ball.speed, 17);
 });

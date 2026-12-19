@@ -10,6 +10,8 @@ import { CameraRig, MODES } from './camera/cameraRig.js';
 import { ShotCamera } from './camera/shotCamera.js';
 import { SharkShot } from './game/sharkShot.js';
 import { createSharkEffect } from './game/sharkEffect.js';
+import { Defense } from './game/defense.js';
+import { createWhirlpool } from './game/whirlpool.js';
 import { createPuddles } from './game/puddles.js';
 import { createCutIn } from './ui/cutIn.js';
 import { createEnergyMeter } from './ui/energy.js';
@@ -132,6 +134,8 @@ async function init(saved = {}) {
   };
   player.onReaction = cancelShotForLoss;
   player.onBallLost = cancelShotForLoss;
+  const defense = new Defense(player, duel, shot);
+  const drawWhirlpool = createWhirlpool(scene, shared, env.skyUniforms, quality);
   const shotCamera = new ShotCamera();
   const drawGuide = createShotGuide(scene);
   const drawShot = createSharkEffect(scene, shared, env.skyUniforms, quality);
@@ -149,6 +153,8 @@ async function init(saved = {}) {
     ambience.surge(true);
     puddles.spawn(shot);
   };
+  defense.onCast = () => ambience.cutIn();
+  defense.onImpact = () => ambience.surge(true);
   keeper.onImpact = (kind) => ambience.glove(kind);
   keeper.onGoal = () => ambience.goalNet();
   const birds = createBirds({ colliders, bounds, ambience, area: map.birdArea });
@@ -187,6 +193,8 @@ async function init(saved = {}) {
     joyEl: $('joy'),
     knobEl: document.querySelector('#joy .joy-knob'),
     kickBtn: $('btn-kick'),
+    slideBtn: $('btn-slide'),
+    trapBtn: $('btn-trap'),
     ultimateBtn: $('btn-ultimate'),
     isFreeCamera: () => rig.mode === 'free',
     signal,
@@ -382,6 +390,7 @@ async function init(saved = {}) {
     opponentCharacter,
     input,
     shot,
+    defense,
     puddles,
     trail,
     birds,
@@ -412,6 +421,8 @@ async function init(saved = {}) {
     // player, ball, birds and the grass they press down
     const inp = input.poll();
     if (input.consume('reset')) {
+      defense.reset();
+      inp.slide = inp.trap = inp.ultimate = false;
       shot.cancel();
       player.kickQueue = null;
       player.hasBall = false;
@@ -428,6 +439,8 @@ async function init(saved = {}) {
     }
     const playState = duel.beginFrame(realDt);
     if (playState === 'kickoff') {
+      defense.reset();
+      inp.slide = inp.trap = inp.ultimate = false;
       shot.cancel();
       player.place(map.start.x, map.start.z, map.start.yaw);
       opponent.reset();
@@ -442,12 +455,16 @@ async function init(saved = {}) {
       player.touchCD = Math.max(player.touchCD, 0.12);
       input.cancelCharge();
     }
-    if (input.consume('ultimate') && duel.canPlayBall(player) && shot.request(!!cutIn && !reduced.matches && rig.mode !== 'free' && !!rig.follow)) {
+    defense.tick(realDt);
+    const allowCinema = !reduced.matches && rig.mode !== 'free' && !!rig.follow;
+    if (input.consume('ultimate') && duel.canPlayBall(player) && shot.request(!!cutIn && allowCinema)) {
       input.cancelCharge();
     }
-    if (shot.stage === 'windup') input.cancelCharge();
-    const dt = shot.stepTime(realDt);
-    const worldDt = realDt * shot.worldRate;
+    if (input.consume('trap')) defense.requestTrap(allowCinema);
+    if (input.consume('slide')) defense.requestSlide(inp, camera);
+    if (defense.busy || shot.stage === 'windup') input.cancelCharge();
+    const dt = shot.stepTime(realDt) * defense.rate;
+    const worldDt = realDt * shot.worldRate * defense.rate;
     shared.uTime.value += worldDt;
     if (input.consume('kick')) {
       gauge.release(inp.kickPower);
@@ -460,8 +477,11 @@ async function init(saved = {}) {
     // moving in slow motion until the player releases the kick.
     prevBallPos.copy(ball.pos);
     if (dt > 0) {
-      player.update(dt, inp, camera, ball, preview?.holdLane);
-      opponent.update(dt, player, ball, camera, duel, prevBallPos);
+      if (defense.casting) defense.castStep(realDt);
+      else if (!defense.action) player.update(dt, inp, camera, ball, preview?.holdLane);
+      // Sample a tackle against the target's current and previous poses.
+      opponent.update(dt, player, ball, camera, duel, prevBallPos, defense.pace);
+      if (defense.action) defense.slideStep(dt, prevBallPos);
       duel.resolveBodies();
     }
     _head.set(player.pos.x, 1.9, player.pos.z).project(camera);
@@ -477,13 +497,15 @@ async function init(saved = {}) {
     duel.endFrame();
     shot.update(realDt, dt);
     drawShot(shot, post.target.height);
+    drawWhirlpool(defense, post.target.height);
+    hud.defense(defense);
     drawGuide(showGuide && preview && duel.canPlayBall(player) && inReach(player, ball) ? preview : null, ball, post.style);
     puddles.update(realDt, player, ball);
     meter(shot);
     birdCtx.focus = rig.shadowFocus;
     if (worldDt > 0) birds.update(worldDt, birdCtx);
     stamps.length = 0;
-    player.stamps(stamps);
+    defense.stamps(stamps);
     opponent.stamps(stamps);
     keeper.stamps(stamps);
     const bs = ball.speed;
@@ -505,7 +527,7 @@ async function init(saved = {}) {
     shared.uActor.value.set(player.pos.x, player.pos.z, 0.42, 0.3);
 
     rig.update(worldDt);
-    const tracking = shotCamera.apply(rig, shot);
+    const tracking = shotCamera.applyStomp(rig, defense) || shotCamera.apply(rig, shot);
     cinema(tracking && (shot.stage !== 'outro' || shot.age < 0.63));
     const focus = tracking ? shotCamera.focus : rig.shadowFocus;
     env.update(worldDt, focus, camera);
