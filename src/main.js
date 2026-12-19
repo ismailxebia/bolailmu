@@ -25,6 +25,8 @@ import { DuelSystem } from './game/duel.js';
 import { Goalkeeper } from './game/keeper.js';
 import { Ball } from './game/ball.js';
 import { createInput } from './game/input.js';
+import { inReach, planKick, requestNormalKick } from './game/shooting.js';
+import { createShotGuide } from './ui/shotGuide.js';
 import { createPowerGauge } from './ui/power.js';
 import { createBirds } from './game/birds.js';
 import { MAPS, MAP_LIST } from './maps/index.js';
@@ -42,6 +44,7 @@ const hot = window.claude?.hot;
 
 // one audio engine for the whole visit (a map switch rebuilds everything else)
 let ambience = null;
+let showGuide = params.get('guide') !== '0';
 
 // Builds one map from scratch. Switching maps tears all of it down (listeners,
 // GPU resources, the WebGL context) and calls init again with the new map.
@@ -130,6 +133,7 @@ async function init(saved = {}) {
   player.onReaction = cancelShotForLoss;
   player.onBallLost = cancelShotForLoss;
   const shotCamera = new ShotCamera();
+  const drawGuide = createShotGuide(scene);
   const drawShot = createSharkEffect(scene, shared, env.skyUniforms, quality);
   const puddles = createPuddles(scene, shared, env.skyUniforms, quality, bounds);
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -243,6 +247,8 @@ async function init(saved = {}) {
     onMap: switchMap,
     style: post.style,
     onStyle: setStyle,
+    showGuide,
+    onGuide: (visible) => { showGuide = visible; },
   });
 
   async function setStyle(name) {
@@ -444,24 +450,17 @@ async function init(saved = {}) {
     const worldDt = realDt * shot.worldRate;
     shared.uTime.value += worldDt;
     if (input.consume('kick')) {
-      // a tap is a firm pass along the ground; held, it builds up to a full,
-      // rising shot (a little more on the run)
-      const p = input.state.kickPower;
-      const power = THREE.MathUtils.lerp(9, 21, p) + (inp.sprint ? 2 : 0);
-      const lift = THREE.MathUtils.lerp(1.6, 5.4, p * p) + (inp.sprint ? 0.6 : 0);
-      gauge.release(p);
-      if (duel.canPlayBall(player)) {
-        player.requestKick({
-          power: p,
-          onContact: (x, z) => ball.kick(x, z, power, lift),
-        });
-      }
+      gauge.release(inp.kickPower);
+      if (duel.canPlayBall(player)) requestNormalKick(player, ball, opponent, camera, inp.kickInput, inp.kickPower);
     }
+    const preview = inp.charging && shot.stage === 'idle' && duel.canPlayBall(player) && inReach(player, ball)
+      ? planKick(player, ball, opponent, camera, input.aim, input.charge)
+      : null;
     // Hold only the boot and ball. Wind, birds, traffic and grass keep
     // moving in slow motion until the player releases the kick.
     prevBallPos.copy(ball.pos);
     if (dt > 0) {
-      player.update(dt, inp, camera, ball);
+      player.update(dt, inp, camera, ball, preview?.holdLane);
       opponent.update(dt, player, ball, camera, duel, prevBallPos);
       duel.resolveBodies();
     }
@@ -478,6 +477,7 @@ async function init(saved = {}) {
     duel.endFrame();
     shot.update(realDt, dt);
     drawShot(shot, post.target.height);
+    drawGuide(showGuide && preview && duel.canPlayBall(player) && inReach(player, ball) ? preview : null, ball, post.style);
     puddles.update(realDt, player, ball);
     meter(shot);
     birdCtx.focus = rig.shadowFocus;

@@ -1,10 +1,10 @@
 import * as THREE from 'three';
 import { resolveCollisions, clampToBounds } from './colliders.js';
 import { rollSpeedFor } from './ball.js';
+import { pitchInput } from './input.js';
 import { updateReaction } from './reaction.js';
 
-const _fwd = new THREE.Vector3();
-const _right = new THREE.Vector3();
+const _move = new THREE.Vector3();
 const _bp = new THREE.Vector3();
 const _bp2 = new THREE.Vector3();
 const clamp = THREE.MathUtils.clamp;
@@ -116,7 +116,7 @@ export class Player {
     return true;
   }
 
-  update(dt, input, camera, ball) {
+  update(dt, input, camera, ball, aiming = false) {
     const ch = this.character;
     this.struck = false;
     this.controlLock = Math.max(0, this.controlLock - dt);
@@ -124,20 +124,13 @@ export class Player {
       updateReaction(this, dt, ball, input, camera);
       return;
     }
-    // camera-relative axes on the ground
-    camera.getWorldDirection(_fwd);
-    _fwd.y = 0;
-    if (_fwd.lengthSq() < 1e-6) _fwd.set(0, 0, -1);
-    _fwd.normalize();
-    _right.set(-_fwd.z, 0, _fwd.x);
-    let wx = _right.x * input.x + _fwd.x * input.y;
-    let wz = _right.z * input.x + _fwd.z * input.y;
-    const amount = Math.min(1, Math.hypot(wx, wz));
-    if (amount > 1e-3) {
-      const l = Math.hypot(wx, wz);
-      wx /= l;
-      wz /= l;
-    }
+    pitchInput(input, camera, _move);
+    const amount = Math.min(1, _move.length());
+    if (amount > 1e-3) _move.normalize();
+    // Once charging a shot, lateral input places the strike. Carry on
+    // along the approach instead of cutting the ball away from the boot.
+    if (aiming && this.hasBall && amount > 0.05) _move.set(Math.sin(this.yaw), 0, Math.cos(this.yaw));
+    const { x: wx, z: wz } = _move;
     this.wish.set(wx * amount, wz * amount);
     let wantSpeed = amount * (input.sprint ? this.sprintSpeed : this.walkSpeed);
     this.settingShot = input.charging;

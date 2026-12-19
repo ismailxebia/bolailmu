@@ -5,6 +5,7 @@ import { Object3D, PerspectiveCamera, Vector3 } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { createCharacter } from '../src/game/character.js';
 import { ShotCamera } from '../src/camera/shotCamera.js';
+import { planKick, requestNormalKick } from '../src/game/shooting.js';
 import { Player } from '../src/game/player.js';
 import { Ball } from '../src/game/ball.js';
 import { goalColliders } from '../src/game/colliders.js';
@@ -30,10 +31,10 @@ function match(map = parkMap, energy = 0, attackSide = 1) {
   mesh.position.y = BALL_R;
   const ball = new Ball(mesh, colliders, map.bounds, map.field);
   const shot = new SharkShot(player, ball, energy, attackSide);
-  function tick(fps, x = 0, sprint = false, y = 0, charging = false) {
+  function tick(fps, x = 0, sprint = false, y = 0, charging = false, aiming = false) {
     const dt = shot.stepTime(1 / fps);
     if (dt > 0) {
-      player.update(dt, { x, y, sprint, charging }, camera, ball);
+      player.update(dt, { x, y, sprint, charging }, camera, ball, aiming);
       if (player.ballRadius) ball.pushFrom(player.pos.x, player.pos.z, player.vel.x, player.vel.z, player.ballRadius);
       if (!player.struck) ball.update(dt);
     }
@@ -93,6 +94,42 @@ test('dribble into a pass or shot across running and sprinting strides', () => {
     }
   }
   assert.equal(feet.size, 2);
+});
+
+test('charge across a sprint stride, lock either post and strike once from the moving ball', () => {
+  for (const map of [parkMap, kampungMap]) {
+    for (const fps of [20, 60, 120]) for (const wing of [-1, 1]) for (const side of [-1, 0, 1]) {
+      const { player, ball, tick } = match(map);
+      const x = map.field.halfLength - 22;
+      ball.pos.set(x, ball.R, wing * 6);
+      player.place(x - 0.6, wing * 6, Math.PI / 2);
+      for (let i = 0; i < fps; i++) tick(fps, 1, true);
+      const input = { x: side ? Math.SQRT1_2 : 1, y: side * Math.SQRT1_2, sprint: true };
+      for (let i = 0; i < 0.48 * fps; i++) {
+        const preview = planKick(player, ball, null, camera, input, i / fps / 0.8);
+        tick(fps, input.x, true, input.y, true, preview.holdLane);
+      }
+      const start = ball.pos.clone();
+      assert.ok(Math.abs(start.z - wing * 6) < 0.35);
+      const expected = planKick(player, ball, null, camera, input, 0.6).target;
+      assert.ok(expected && expected.z * (side ? -side : wing) > 0);
+      assert.ok(Math.abs(expected.z) < map.field.goalHalfWidth - ball.R);
+      assert.ok(requestNormalKick(player, ball, null, camera, input, 0.6));
+      let hits = 0;
+      for (let i = 0; i < fps; i++) {
+        tick(fps, -1, false); // reverse immediately after releasing Space
+        if (!player.struck) continue;
+        hits++;
+        assert.equal(character.kickTime, character.KICK_HIT);
+        assert.ok(ball.pos.distanceTo(start) > 0.2);
+        const atGoal = ball.pos.z + (expected.x - ball.pos.x) * ball.vel.z / ball.vel.x;
+        assert.ok(Math.abs(atGoal - expected.z) < 1e-6);
+        const f = player.facing;
+        assert.ok((f.x * ball.vel.x + f.z * ball.vel.z) / ball.speed > 0.99);
+      }
+      assert.equal(hits, 1, JSON.stringify({ map: map.id, fps, wing, side }));
+    }
+  }
 });
 
 test('a sprint tap during a cut turns into the path of the ball before the swing', () => {

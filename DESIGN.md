@@ -206,9 +206,26 @@ After teleporting, call `player.place(x,z,yaw)` or `keeper.reset()`. These reset
 |---|---|
 | Movement | WASD or arrow keys move relative to the camera. Full speed is 4 m/s or 6.4 m/s with Shift. The turn limit falls from 13 to 4.8 rad/s as speed increases. Braking is 15 m/s² on a turn and 9 m/s² when input stops. |
 | Touch | A fixed joystick in the lower left uses a pointer separate from the canvas. Dead zone 0.12. Sprint starts above 0.92 normalized input magnitude. A second finger can move the camera, kick or tap the ultimate meter. Test `pointercancel` and `lostpointercapture`. |
-| Space or kick button | Power `p` reaches full charge in 0.8 s and releases automatically at 1.2 s. Horizontal speed at release is `9 + 12p` m/s. Initial vertical speed is `1.6 + 3.8p²` m/s. Sprint adds 2 m/s horizontally and 0.6 m/s vertically. |
+| Space or kick button | Power `p` reaches full charge in 0.8 s and releases automatically at 1.2 s. Horizontal speed at contact is `9 + 12p` m/s. Lift is `1.6 + 3.8p²` m/s plus up to 1.25 m/s above 90% charge. Sprint adds 2 m/s horizontally and 0.6 m/s vertically. |
 | Q or meter button | `shot.request(...)` checks eligibility and queues a right-footed shot at the opposing goal. |
 | R | Cancels the shot, planned touch, kick queue and charge. Resets the ball and keeper. The player stays in place. Spent energy stays spent. |
+
+### Placing a normal shot
+
+[shooting.js](src/game/shooting.js) handles normal shots by the controlled player. The player attacks +X. The opponent and Sharky Shot keep their own targeting. Use `ball.goal` for each pitch and `pitchInput` for both running and aiming, including after rotating the free camera.
+
+| Control in the side camera | Result |
+|---|---|
+| Tap Space or the ball button for less than 0.16 s | Manual pass along the released direction, using facing if the stick is neutral. |
+| Hold and press D | Aim slightly toward the nearer post. On the center line D goes straight ahead. |
+| Hold and press D + W or D + S | Select the upper or lower side of the goal respectively. A diagonal picks a point about 79% of the usable half-width from center. The stick interpolates between the two. |
+| Release with no direction | Use facing with 18% of the normal correction budget. Backward, sideways and very acute angles retain manual control. |
+| V or the reticle button | Toggle the short arrow during charge. The choice survives map changes. Start with `?guide=0` to hide it. |
+
+1. During a controlled approach, keep the runner on the approach line while the user places the shot. [shotGuide.js](src/ui/shotGuide.js) displays the same plan on one transparent plane. Hiding it leaves control unchanged.
+2. On release, snapshot direction and sprint in `kickInput`. Allow 70 ms between lifting the stick or direction keys and the kick button. This grace affects aim alone. From 20% charge, `planKick` limits angular correction according to distance, body alignment and approach angle. Sprint, defender pressure, a long reach, twisting and overcharging can push placement wider. Above 90% the ball can clear the bar. The keeper's position never steers it.
+3. `requestNormalKick` stores the selected point on the goal line through the approach and plant. A pass retains its direction. At verified contact compute the vector from the moving ball to the locked point. From that moment gravity, friction, posts, keeper and deflections determine the outcome.
+4. Reproduce the upper wing with the ball at `(10, R, -6)` in Taman, facing +X. At medium power compare D, D + W and D + S. Mirror the setup on +Z, change direction after release and repeat in Kampung with its smaller goal. See [shooting tests](tests/shooting.test.js) and [rig and contact tests](tests/football.test.js).
 
 ### Dribble touch cycle
 
@@ -223,7 +240,7 @@ After teleporting, call `player.place(x,z,yaw)` or `keeper.reset()`. These reset
 | Stage | Conditions and consequences |
 |---|---|
 | Queue | `Player.requestKick(opts)` rejects overlapping kicks. The queue waits up to 0.55 s for the player to reach the predicted ball position at `KICK_HIT`. Check distance, lateral offset, momentum and direction before committing. |
-| Select foot | Normal kicks use ball side or stride phase. `foot: 'right'` locks Sharky Shot to the right foot. `strikeSide = -1` means right. The player turns toward the ultimate target via the shortest yaw path over 0.17 s. |
+| Select foot | Normal kicks use ball side or stride phase. `foot: 'right'` locks Sharky Shot to the right foot. `strikeSide = -1` means right. The player pivots toward a normal or ultimate target via the shortest yaw path over 0.17 s. |
 | Plant | `startKick` cancels the pending dribble touch. `plantSpot` places the support foot beside the ball in 0.105–0.179 s depending on entry speed. The body has already advanced one tick when estimating contact distance. Preserve the `tau - dt` correction. |
 | Contact | Swing time clamps to `KICK_HIT = 0.26`. After IK, sample 65% of the way from the foot bone to the toe. Its 3D distance to ball center must be less than `ball.R + 0.115`. The callback receives a boolean once. `kickFired` means the check ran. `player.struck` records whether it connected that frame. |
 | Follow-through | `TOE_OFF = 0.34`, `KICK_LAND = 0.56` and `KICK_END = 0.64`. `character.kicking` becomes false at 0.56, while `kickTime` returns to -1 at the end of the cycle. The keeper rig shields the whole cycle from the guard overlay. |
@@ -414,8 +431,8 @@ A slide enters at 6.2–7.2 m/s, including existing momentum, and decelerates at
 
 | Step | Space or touch kick | Q or touch ultimate |
 |---|---|---|
-| Input | [input.js](src/game/input.js) charges and emits `kick`. `main.js` reads `input.state.kickPower`. | `input.consume('ultimate')` checks keeper possession and calls `shot.request(cinematic)`. The meter reads the same shot object. |
-| Aim and plant | `player.requestKick` queues power and a contact callback. The controller uses stick direction or facing and chooses the natural foot. | `SharkShot.request` asks for `foot: 'right'` and `target`, locks the activation distance and can settle the last sprint touch. |
+| Input | [input.js](src/game/input.js) charges and emits `kick`. `main.js` reads `kickPower` and the released `kickInput`. | `input.consume('ultimate')` checks keeper possession and calls `shot.request(cinematic)`. The meter reads the same shot object. |
+| Aim and plant | `requestNormalKick` queues power, the optional target and a contact callback via `player.requestKick`. The controller chooses the natural foot. | `SharkShot.request` asks for `foot: 'right'` and `target`, locks the activation distance and can settle the last sprint touch. |
 | Start | [Player.update](src/game/player.js) predicts the ball, chooses the step, clears the touch plan and starts `character.kick`. | The same sequence calls `onStart(aimX, aimZ)` and enters `windup`. The cinematic may hold the backswing. |
 | Contact | [rig.js](src/game/rig.js) checks the boot at `KICK_HIT`. On a hit `onContact` calls `ball.kick` with speed and lift from the input. | On valid contact recalculate aim from the ball, consume charge, capture the origin, enter `flight`, call `ball.kick` once and fire `onLaunch`. On a miss use `onMiss` to exit without launch or energy cost. |
 | Travel and end | The normal ball and keeper collision rules apply. | The keeper can start a contest. After keeper resolution, `shot.update` records the effect position and handles the end condition. `drawShot` reads that state, then the camera and overlay render. |
@@ -426,7 +443,7 @@ A slide enters at 6.2–7.2 m/s, including existing momentum, and decelerates at
 |---|---|---|
 | Different uniform and the same skill | [Character duplication](#duplication), original controller and skill | Per-actor kit, head, portrait or number. Keep the same rig and clip data. |
 | New effect with the same speed, timing and save rules | Existing `SharkShot` simulation and contact callbacks | Select a different effect factory, portrait, title, audio and HUD copy for that player. Preserve the existing clock, outcome and charge flow. |
-| Different normal shot | Queue, stride planning, foot contact and standard keeper handling | Select the player's speed and lift calculation in the `input.consume('kick')` branch. Apply it inside the existing `onContact`. Test both tap and full charge, standing and sprinting. |
+| Different normal shot | Queue, stride planning, foot contact and standard keeper handling | Select the player's speed and lift in `planKick` in [shooting.js](src/game/shooting.js). Apply it inside the existing `onContact`. Test both tap and full charge, standing and sprinting. |
 | Different ultimate trajectory, energy or save behavior | Input, contact boundary, frame order and shared ball | Define the new skill's state, launch and end rules, update prediction and explicitly select the keeper response. Add an effect that follows those rules. |
 | Different kick animation | 53-joint skeleton, mixer cleanup, leg IK and physical contact check | Add a per-kick pose option through `requestKick → Player.update → character.kick → startKick`. Keep the current `K` and `ARM` curves as defaults for other actors. |
 
@@ -496,8 +513,10 @@ A positive `pr` locks the pixel ratio. Automatic desktop mode keeps the high-tie
 |---|---|
 | `?style=anime` or no style | Anime environment, tagged scene and depth, ink and haze, half-resolution bloom on high, graded output. |
 | `?style=pixel` | Anime lighting and clouds, pixel-grid scene and depth, reconstructed normals, pixel shading, integer presentation. |
-| `?style=watercolor` | Painted grass, quarter-resolution wash, paper and pigments in the output shader. Tags 48–62 protect player details and 63 preserves ball contrast on chalk. |
+| `?style=watercolor` | Painted grass, quarter-resolution wash, paper and pigments in the output shader. Tags 48–62 mark characters and 63 marks the ball. Both receive an indigo outline. |
 | `?style=normal` | Standard environment and graded scene. Bloom only when explicitly enabled. |
+
+[Watercolor](src/post/watercolor.js) samples four nearby tags only inside gameplay silhouettes. The line follows the outer edge of the player, opponent and keeper. All hair, skin and kit materials belong to a single character range, so their seams stay clean. The ball keeps a separate stronger contour over chalk and gloves. Register any new actor root in `ACTORS` in [tags.js](src/post/tags.js) and check the result at low resolution. The existing output shader handles this without extra geometry or a full-screen pass.
 
 ### 3D Pixel Art
 

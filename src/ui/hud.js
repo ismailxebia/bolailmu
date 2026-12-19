@@ -30,13 +30,20 @@ const TIMES = {
 
 // maps: [{ id, label }], onMap(id) switches the world (rebuilt from scratch)
 // onStyle(name) switches the art style in STYLE_NAMES order.
-export function createHud({ rig, env, ambience, modes, presetOrder, signal, maps = [], mapId = null, onMap = null, style = DEFAULT_STYLE, onStyle = null }) {
+export function createHud({ rig, env, ambience, modes, presetOrder, signal, maps = [], mapId = null, onMap = null, style = DEFAULT_STYLE, onStyle = null, showGuide = true, onGuide }) {
   const on = { signal };
   const $ = (id) => document.getElementById(id);
   const camBtn = $('btn-cam');
   const mapBtn = $('btn-map');
   const timeBtn = $('btn-time');
   const styleBtn = $('btn-style');
+  const guideBtn = $('btn-guide');
+  guideBtn.setAttribute('aria-pressed', String(showGuide));
+  const toggleGuide = () => {
+    showGuide = !showGuide;
+    guideBtn.setAttribute('aria-pressed', String(showGuide));
+    onGuide(showGuide);
+  };
   const soundBtn = $('btn-sound');
   const fullBtn = $('btn-full');
   const hud = $('hud');
@@ -116,11 +123,12 @@ export function createHud({ rig, env, ambience, modes, presetOrder, signal, maps
   camBtn.addEventListener('click', () => rig.cycleMode(), on);
   timeBtn.addEventListener('click', toggleTime, on);
   styleBtn?.addEventListener('click', toggleStyle, on);
+  guideBtn.addEventListener('click', toggleGuide, on);
   soundBtn.addEventListener('click', toggleSound, on);
   fullBtn.addEventListener('click', toggleFull, on);
   if (mapBtn) mapBtn.addEventListener('click', nextMap, on);
   // keep HUD clicks from reaching the canvas
-  for (const b of [camBtn, timeBtn, styleBtn, soundBtn, fullBtn, mapBtn]) b?.addEventListener('pointerdown', (e) => e.stopPropagation(), on);
+  for (const b of [camBtn, timeBtn, styleBtn, guideBtn, soundBtn, fullBtn, mapBtn]) b?.addEventListener('pointerdown', (e) => e.stopPropagation(), on);
 
   window.addEventListener('keydown', (e) => {
     if (e.repeat || e.metaKey || e.ctrlKey) return;
@@ -128,6 +136,7 @@ export function createHud({ rig, env, ambience, modes, presetOrder, signal, maps
     if (k === 'c') rig.cycleMode();
     else if (k === 't') toggleTime();
     else if (k === 'g') toggleStyle();
+    else if (k === 'v') toggleGuide();
     else if (k === 'm') toggleSound();
     else if (k === 'f') toggleFull();
     else if (k === 'p') nextMap();
@@ -140,8 +149,8 @@ export function createHud({ rig, env, ambience, modes, presetOrder, signal, maps
   const touch = window.matchMedia('(any-pointer: coarse)').matches || navigator.maxTouchPoints > 0;
   document.body.classList.toggle('touch', touch);
   hint.textContent = touch
-    ? 'Stik kiri untuk lari · Geser untuk kamera Bebas · Tahan bola untuk menendang · Ketuk sirip untuk Hiu Air'
-    : 'WASD / panah untuk lari · Shift untuk sprint · Tahan Spasi untuk menendang · Giring ke gawang lawan untuk Hiu Air (Q) · R untuk reset bola';
+    ? 'Stik kiri untuk lari · Ketuk bola untuk oper · Tahan dan arahkan stik untuk menembak · Sirip untuk Hiu Air'
+    : 'WASD / panah untuk lari · Shift untuk sprint · Ketuk Spasi untuk oper · Tahan Spasi + arah untuk menembak · Q Hiu Air · R reset';
   hint.classList.remove('fade');
   const fadeT = setTimeout(() => hint.classList.add('fade'), 9000);
   signal?.addEventListener('abort', () => clearTimeout(fadeT));

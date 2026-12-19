@@ -303,19 +303,22 @@ vec3 watercolor(vec3 orig) {
   float shade = 1.0 + clamp((pdy - pdx) * uRelief, -0.08, 0.05);
   vec3 paper = uPaper * shade;
   col = mix(col, vec3(1.0), uDilute * smoothstep(0.1, 0.9, wcLum(col)) * (1.0 - uNight));
-  // A fine indigo edge on the ball is especially useful over the chalk.
-  // Only ball fragments read these four taps, including on the low tier.
+  // Keep pigment at the silhouettes, even over chalk. Treat all skin,
+  // hair and kit tags as one shape so every seam doesn't get inked.
   col = mix(col, orig, subject * (0.43 + ball * 0.4));
   // Lift middle tones on kits passing under the long evening shadows.
   col += subject * (1.0 - 0.6 * uNight) * col * (1.0 - col) * 0.44;
-  if (ball > 0.5) {
-    vec2 r = px * max(1.0, uPx * 1.2);
+  if (subject > 0.5) {
+    vec2 r = px * max(1.0, uPx * mix(1.35, 1.2, ball));
     vec4 tags = vec4(textureLod(tDiffuse, vUv + vec2(r.x, 0.0), 0.0).a,
                      textureLod(tDiffuse, vUv - vec2(r.x, 0.0), 0.0).a,
                      textureLod(tDiffuse, vUv + vec2(0.0, r.y), 0.0).a,
                      textureLod(tDiffuse, vUv - vec2(0.0, r.y), 0.0).a);
-    if (any(greaterThan(abs(tags - BALL), vec4(0.45 / STEPS))))
-      col = mix(col, vec3(0.085, 0.105, 0.21), 0.82);
+    bool rim = ball > 0.5
+      ? any(greaterThan(abs(tags - BALL), vec4(0.45 / STEPS)))
+      : any(lessThan(tags, vec4(ACTOR - 0.45 / STEPS))) ||
+        any(greaterThan(tags, vec4(BALL - 0.55 / STEPS)));
+    if (rim) col = mix(col, vec3(0.085, 0.105, 0.21), mix(0.70, 0.82, ball));
   }
   col *= paper;
 

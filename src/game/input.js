@@ -1,3 +1,14 @@
+// Movement and shooting share the same camera-relative axes, including
+// when the orbit camera is nearly vertical. The output retains stick strength.
+export function pitchInput(input, camera, out) {
+  camera.getWorldDirection(out);
+  out.y = 0;
+  if (out.lengthSq() < 1e-6) out.set(0, 0, -1);
+  out.normalize();
+  const { x, z } = out;
+  return out.set(-z * input.x + x * input.y, 0, x * input.x + z * input.y);
+}
+
 // Player input: keyboard (WASD / arrows, Shift = sprint, Space = kick: hold
 // it for more power, R = reset). Touch uses a dedicated stick so another
 // finger can orbit or zoom on the canvas, including in free-camera mode.
@@ -9,6 +20,7 @@ export function createInput(canvas, { joyEl, knobEl, kickBtn, ultimateBtn, isFre
     y: 0, // forward (away from the camera)
     sprint: false,
     analog: false, // true while the joystick drives movement
+    kickInput: {},
     kick: false, // a kick was let go this frame...
     ultimate: false,
     charging: false,
@@ -20,17 +32,33 @@ export function createInput(canvas, { joyEl, knobEl, kickBtn, ultimateBtn, isFre
   const CHARGE_FULL = 0.8;
   const CHARGE_MAX = 1.2;
   let chargeAt = -1;
+  // A thumb or a direction key can lift one frame before the shoot
+  // button. Keep that direction for the shot only, never for locomotion.
+  const lastAim = {};
+  let aimUntil = -1;
+  function saveAim() {
+    if (chargeAt < 0 || performance.now() < aimUntil) return;
+    readMovement(lastAim);
+    aimUntil = performance.now() + 70;
+  }
+  const aim = (live) => !live.x && !live.y && performance.now() < aimUntil ? lastAim : live;
   const held = () => (performance.now() - chargeAt) / 1000;
   const startCharge = () => {
-    if (chargeAt < 0) chargeAt = performance.now();
+    if (chargeAt >= 0) return;
+    aimUntil = -1;
+    chargeAt = performance.now();
   };
   const releaseCharge = () => {
     if (chargeAt < 0) return;
     state.kickPower = Math.min(1, held() / CHARGE_FULL);
+    // Direction can change between a release and the next animation frame.
+    readMovement(state.kickInput);
+    Object.assign(state.kickInput, aim(state.kickInput));
     state.kick = true;
     chargeAt = -1;
   };
-  const MOVE_KEYS = ['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' ', 'shift'];
+  const DIRECTIONS = ['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'];
+  const MOVE_KEYS = [...DIRECTIONS, ' ', 'shift'];
 
   window.addEventListener('keydown', (e) => {
     const k = e.key.toLowerCase();
@@ -39,10 +67,12 @@ export function createInput(canvas, { joyEl, knobEl, kickBtn, ultimateBtn, isFre
     if (k === ' ' && !e.repeat) startCharge();
     if (k === 'r' && !e.repeat) state.reset = true;
     if (k === 'q' && !e.repeat) state.ultimate = true;
+    if (DIRECTIONS.includes(k) && !e.repeat) aimUntil = -1;
     keys.add(k);
   }, on);
   window.addEventListener('keyup', (e) => {
     const k = e.key.toLowerCase();
+    if (keys.has(k) && DIRECTIONS.includes(k)) saveAim();
     keys.delete(k);
     if (k === ' ') releaseCharge();
   }, on);
@@ -116,7 +146,10 @@ export function createInput(canvas, { joyEl, knobEl, kickBtn, ultimateBtn, isFre
   }
   const end = (e) => {
     pointers.delete(e.pointerId);
-    if (e.pointerId === joy.id) release();
+    if (e.pointerId === joy.id) {
+      if (e.type === 'pointerup') saveAim();
+      release();
+    }
   };
   for (const target of [canvas, joyEl]) {
     target?.addEventListener('pointermove', move, on);
@@ -170,13 +203,18 @@ export function createInput(canvas, { joyEl, knobEl, kickBtn, ultimateBtn, isFre
   function poll() {
     if (chargeAt >= 0 && held() >= CHARGE_MAX) releaseCharge();
     state.charging = chargeAt >= 0;
+    readMovement(state);
+    return state;
+  }
+
+  function readMovement(out) {
     let x = 0;
     let y = 0;
     if (keys.has('a') || keys.has('arrowleft')) x -= 1;
     if (keys.has('d') || keys.has('arrowright')) x += 1;
     if (keys.has('w') || keys.has('arrowup')) y += 1;
     if (keys.has('s') || keys.has('arrowdown')) y -= 1;
-    state.analog = false;
+    out.analog = false;
     if (x || y) {
       const l = Math.hypot(x, y);
       x /= l;
@@ -188,13 +226,12 @@ export function createInput(canvas, { joyEl, knobEl, kickBtn, ultimateBtn, isFre
         const k = Math.min(1, (m - dead) / (1 - dead)) / m;
         x = joy.x * k;
         y = joy.y * k;
-        state.analog = true;
+        out.analog = true;
       }
     }
-    state.x = x;
-    state.y = y;
-    state.sprint = keys.has('shift') || (state.analog && Math.hypot(x, y) > 0.92);
-    return state;
+    out.x = x;
+    out.y = y;
+    out.sprint = keys.has('shift') || (out.analog && Math.hypot(x, y) > 0.92);
   }
 
   function consume(name) {
@@ -210,6 +247,9 @@ export function createInput(canvas, { joyEl, knobEl, kickBtn, ultimateBtn, isFre
     cancelCharge() {
       chargeAt = -1;
       state.charging = state.kick = false;
+    },
+    get aim() {
+      return aim(state);
     },
     get joystickActive() {
       return joy.id !== null;

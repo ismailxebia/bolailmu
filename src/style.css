@@ -105,6 +105,9 @@ body {
 .pill[hidden] {
   display: none;
 }
+#btn-guide[aria-pressed='true'] .off {
+  display: none;
+}
 #btn-style[aria-pressed='true'] {
   background: linear-gradient(135deg, rgba(255, 232, 196, 0.97), rgba(255, 214, 222, 0.97));
 }
@@ -508,6 +511,10 @@ body {
   }
 }
 
+@media (max-width: 336px) {
+  .hud-controls { gap: 3px; }
+  .hud-controls .pill:not(.icon) { padding: 0 7px; }
+}
 @media (max-width: 520px) {
   .pill {
     height: 36px;
