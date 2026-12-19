@@ -8,6 +8,11 @@ export const POOL_TIME = 6;
 export const POOL_RADIUS = 3.8;
 export const TRAP_CD = 12;
 const { smoothstep } = MathUtils;
+
+export function poolRadiusAt(age) {
+  return age < 0 ? 0 : POOL_RADIUS * (0.14 + 0.86 * smoothstep(age, 0, 0.42));
+}
+
 const dir = new Vector3();
 const target = new Vector3();
 
@@ -24,6 +29,7 @@ export class Defense extends TackleController {
   }
 
   reset() {
+    this.onCancelCast?.();
     if (this.busy) {
       this.vel.set(0, 0, 0);
       this.speedF = 0;
@@ -50,7 +56,7 @@ export class Defense extends TackleController {
     return 1 - 0.8 * smoothstep(this.castTime, 0, 0.24) * (1 - smoothstep(this.castTime, STOMP_HIT, CAST_END));
   }
   get radius() {
-    return this.poolAge < 0 ? 0 : POOL_RADIUS * (0.14 + 0.86 * smoothstep(this.poolAge, 0, 0.42));
+    return poolRadiusAt(this.poolAge);
   }
   get pace() {
     const npc = this.duel.opponent;
@@ -106,6 +112,7 @@ export class Defense extends TackleController {
       if (this.poolAge >= POOL_TIME - 1e-8) this.poolAge = -1;
     }
     if (this.busy && (this.player.reaction || this.duel.playState !== 'live')) {
+      if (this.casting && this.poolAge < 0) this.onCancelCast?.();
       this.character.snapFeet();
       this.action = null;
       this.castTime = -1;
@@ -146,13 +153,6 @@ export class Defense extends TackleController {
     if (this.castTime >= CAST_END) {
       this.castTime = -1;
       this.cinematic = this.player.defending = false;
-    }
-  }
-
-  stamps(out) {
-    super.stamps(out);
-    if (this.poolAge >= 0 || this.casting) {
-      out.push({ x: this.center.x, z: this.center.z, radius: Math.max(0.6, this.radius * 1.48), strength: 1, outward: 1 });
     }
   }
 }

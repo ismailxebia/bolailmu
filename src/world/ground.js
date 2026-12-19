@@ -41,7 +41,8 @@ ${GROUND_PARS}`
     float det = texture(uDetail, p * 0.43).r * 0.6 + texture(uDetail, vec2(p.y, -p.x) * 0.29 + 0.5).r * 0.4;
     alb *= mix(0.7, 1.12, det);
     alb *= mix(0.8, 0.95, wear); // blades on top carry the highlights
-    alb *= 1.0 + 0.3 * trailSample(p).b; // gaps between flattened blades
+    vec4 tr = trailSample(p);
+    alb *= 1.0 + 0.3 * tr.b; // gaps between flattened blades
     alb *= actorShade(p);
     alb *= mix(0.62, 1.0, smoothstep(0.0, 0.9, rd)); // damp soil at the bank edge
     float ld = fieldLineDist(p);
@@ -53,12 +54,12 @@ ${GROUND_PARS}`
     lm *= 1.0 - wear * 0.45;
     lm *= lineFade(p);
     alb = mix(alb, uLineColor * (0.9 + 0.1 * det), lm * 0.9);
-    diffuseColor.rgb = alb;
+    diffuseColor.rgb = alb * mix(vec3(1.), vec3(0.36, 0.54, 0.71), tr.a);
   }
 `
       );
   };
-  mat.customProgramCacheKey = () => 'park-ground-v6';
+  mat.customProgramCacheKey = () => 'park-ground-v7';
 
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;

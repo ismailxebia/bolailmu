@@ -1,12 +1,14 @@
 import * as THREE from 'three';
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
+import { waterLevel } from '../shaders/whirlpool.js';
 
 const MAX_STAMPS = 8;
 
 // Trampling field for the grass: a small ping-pong render target over the
 // playable area. Every frame the old values relax towards upright grass and
 // the player/ball "stamp" where they are. Stored per texel:
-//   rg = direction the blades are pushed * amount, b = amount (0..1).
+//   rg = direction the blades are pushed * amount, b = amount (0..1),
+//   a = remaining moisture (0..1), independent of footsteps.
 // The grass and ground shaders read it through shared.uTrail / uTrailRect.
 export function createTrail(renderer, shared, { rect, texel = 0.125, recover = 3.4 }) {
   const ext = renderer.extensions;
@@ -46,6 +48,9 @@ export function createTrail(renderer, shared, { rect, texel = 0.125, recover = 3
       uPrev: { value: read.texture },
       uRect: { value: new THREE.Vector4(rect.x0, rect.z0, rect.x1 - rect.x0, rect.z1 - rect.z0) },
       uDecay: { value: 1 },
+      uDryStep: { value: 0 },
+      uFlood: shared.uFlood,
+      uNoise: shared.uNoise,
       uStamp: { value: stampPos },
       uDir: { value: stampDir },
     },
@@ -59,12 +64,16 @@ export function createTrail(renderer, shared, { rect, texel = 0.125, recover = 3
     fragmentShader: /* glsl */ `
       uniform sampler2D uPrev;
       uniform vec4 uRect;
-      uniform float uDecay;
+      ${waterLevel}
+      uniform float uDecay, uDryStep;
       uniform vec4 uStamp[${MAX_STAMPS}]; // x, z, radius, strength
       uniform vec4 uDir[${MAX_STAMPS}];   // move dir x, z, outward weight
       varying vec2 vUv;
       void main() {
-        vec3 acc = texture2D(uPrev, vUv).rgb * uDecay;
+        vec4 prev = texture2D(uPrev, vUv);
+        float wet = max(0., prev.a - uDryStep);
+        // Water releases bent blades sooner than dry foot tracks.
+        vec3 acc = prev.rgb * uDecay * (1. - prev.a * uDryStep * 1.9);
         vec2 world = uRect.xy + vUv * uRect.zw;
         for (int i = 0; i < ${MAX_STAMPS}; i++) {
           vec4 s = uStamp[i];
@@ -80,7 +89,20 @@ export function createTrail(renderer, shared, { rect, texel = 0.125, recover = 3
             acc = vec3(dir * k, k);
           }
         }
-        gl_FragColor = vec4(acc, 1.0);
+        if (uFlood.z > 0.) {
+          vec2 d = world - uFlood.xy;
+          float r = length(d);
+          if (r < uFlood.z + 0.95) {
+            float level = waterLevel(world, r);
+            wet = max(wet, smoothstep(-0.48, 0.25, level));
+            float press = smoothstep(-0.21, 0.35, level);
+            if (press > acc.b) {
+              vec2 flow = 0.8 * d + 0.6 * vec2(-d.y, d.x);
+              acc = vec3(flow * (press / max(r, 0.001)), press);
+            }
+          }
+        }
+        gl_FragColor = vec4(acc, wet);
       }
     `,
     depthTest: false,
@@ -93,8 +115,8 @@ export function createTrail(renderer, shared, { rect, texel = 0.125, recover = 3
 
   // stamps: [{ x, z, radius, strength, dx, dz, outward }], up to MAX_STAMPS
   let idle = 0;
-  function update(dt, stamps) {
-    const any = stamps.some((s) => s && s.strength > 0);
+  function update(dt, stamps, realDt = dt) {
+    const any = shared.uFlood.value.z > 0 || stamps.some((s) => s && s.strength > 0);
     idle = any ? 0 : idle + dt;
     if (idle > 12) return; // everything has recovered: nothing to do
     for (let i = 0; i < MAX_STAMPS; i++) {
@@ -106,6 +128,7 @@ export function createTrail(renderer, shared, { rect, texel = 0.125, recover = 3
         stampPos[i].set(0, 0, 0, 0);
       }
     }
+    material.uniforms.uDryStep.value = Math.min(0.5, realDt / 2.8);
     material.uniforms.uDecay.value = Math.exp(-dt / recover);
     material.uniforms.uPrev.value = read.texture;
     const prev = renderer.getRenderTarget();

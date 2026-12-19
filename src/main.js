@@ -10,7 +10,7 @@ import { CameraRig, MODES } from './camera/cameraRig.js';
 import { ShotCamera } from './camera/shotCamera.js';
 import { SharkShot } from './game/sharkShot.js';
 import { createSharkEffect } from './game/sharkEffect.js';
-import { Defense } from './game/defense.js';
+import { Defense, STOMP_HIT } from './game/defense.js';
 import { createWhirlpool } from './game/whirlpool.js';
 import { createPuddles } from './game/puddles.js';
 import { createCutIn } from './ui/cutIn.js';
@@ -153,7 +153,8 @@ async function init(saved = {}) {
     ambience.surge(true);
     puddles.spawn(shot);
   };
-  defense.onCast = () => ambience.cutIn();
+  defense.onCast = () => ambience.castSkill(STOMP_HIT);
+  defense.onCancelCast = () => ambience.stopCast();
   defense.onImpact = () => ambience.surge(true);
   keeper.onImpact = (kind) => ambience.glove(kind);
   keeper.onGoal = () => ambience.goalNet();
@@ -523,7 +524,7 @@ async function init(saved = {}) {
     }
     puddles.stamps(stamps);
     birds.stamps(stamps);
-    if (worldDt > 0) trail.update(worldDt, stamps);
+    if (worldDt > 0) trail.update(worldDt, stamps, realDt);
     shared.uActor.value.set(player.pos.x, player.pos.z, 0.42, 0.3);
 
     rig.update(worldDt);
@@ -551,6 +552,7 @@ async function init(saved = {}) {
   // ---- teardown (map switch) -------------------------------------------------------
   function destroy() {
     renderer.setAnimationLoop(null);
+    ambience.stopCast();
     cinema(false);
     cutIn?.dispose();
     ac.abort();

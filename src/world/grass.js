@@ -196,6 +196,9 @@ ${GRASS_MASK_PARS}`
     #endif
     col *= 1.0 + gust * 0.14 * t * uWind.z;
     col *= mix(vec3(1.0), vec3(1.5, 1.45, 1.14), press);
+    // Soaked blades darken at the base, with a cool sheen on exposed tips.
+    col *= mix(vec3(1.), vec3(0.32, 0.49, 0.66), tr.a);
+    col += vec3(0.04, 0.11, 0.14) * (tr.a * t2 * aParams.w);
     col *= actorShade(root);
     vGrassColor = col;
   }
@@ -223,7 +226,7 @@ ${GRASS_MASK_PARS}`
         #endif
         diffuseColor.rgb = vGrassColor;`);
   };
-  mat.customProgramCacheKey = () => 'park-grass-v11';
+  mat.customProgramCacheKey = () => 'park-grass-v12';
 
   // Keep one set of buffers and only change the submitted prefix and
   // triangle range. Other styles compile without the cutout/discard.

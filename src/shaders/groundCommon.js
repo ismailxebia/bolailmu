@@ -101,10 +101,10 @@ vec3 grassAlbedo(vec2 p, out float wear, out vec4 pm) {
 }
 
 // Trampling written by the player and the ball: rg = push direction * amount,
-// b = amount (decays back to 0 as the grass springs up again).
+// b = amount (decays as grass springs back), a = wetness.
 vec4 trailSample(vec2 p) {
   vec2 uv = (p - uTrailRect.xy) * uTrailRect.zw;
-  if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) return vec4(0.0);
+  if (uTrailRect.z <= 0.0 || uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) return vec4(0.0);
   return GSAMPLE(uTrail, uv);
 }
 

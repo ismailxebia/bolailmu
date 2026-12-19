@@ -1,4 +1,6 @@
 const kickUrl = new URL('../assets/sound-kick.mp3', import.meta.url).href;
+const castUrl = new URL('../assets/cast-skill.wav', import.meta.url).href;
+const CAST_TRANSIENT = 1.87; // first sharp crack in the supplied recording
 
 // Procedural park ambience and shot effects share one volume control.
 // Starts muted; browsers only allow audio after a user gesture.
@@ -11,6 +13,8 @@ export class Ambience {
     this.night = false;
     this.noise = null;
     this.kick = null;
+    this.castReady = null;
+    this.castVoice = null;
     this.map = 'park';
     this.streamGain = null;
   }
@@ -46,6 +50,7 @@ export class Ambience {
     master.connect(ctx.destination);
     this.master = master;
     this._loadKick(ctx);
+    this.castReady = this._loadCast(ctx);
 
     // pink-ish noise loop
     const len = ctx.sampleRate * 4;
@@ -310,6 +315,58 @@ export class Ambience {
     }
   }
 
+  async _loadCast(ctx) {
+    try {
+      const response = await fetch(castUrl);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      return await ctx.decodeAudioData(await response.arrayBuffer());
+    } catch (error) {
+      console.warn('Pusaran audio unavailable, using synthesized sweep', error);
+      return null;
+    }
+  }
+
+  async castSkill(timeToImpact) {
+    if (!this.on || !this.ctx) return;
+    this.stopCast();
+    const ctx = this.ctx;
+    const start = ctx.currentTime;
+    const voice = { source: null, gain: null };
+    this.castVoice = voice;
+    const buffer = await this.castReady;
+    if (this.castVoice !== voice) return;
+    const now = ctx.currentTime;
+    const elapsed = now - start;
+    if (!buffer || elapsed >= timeToImpact) {
+      this.castVoice = null;
+      if (elapsed < timeToImpact) this.cutIn();
+      return;
+    }
+
+    // Keep the original pitch. Skip the quiet lead-in and account for a
+    // first-use decode so the crack meets the boot even on a cold cache.
+    const source = voice.source = ctx.createBufferSource();
+    const gain = voice.gain = ctx.createGain();
+    source.buffer = buffer;
+    gain.gain.setValueAtTime(0, now);
+    gain.gain.linearRampToValueAtTime(1, now + Math.min(0.19, timeToImpact - elapsed));
+    source.connect(gain).connect(this.master);
+    source.onended = () => {
+      if (this.castVoice === voice) this.castVoice = null;
+    };
+    source.start(now, Math.max(0, CAST_TRANSIENT - timeToImpact + elapsed));
+  }
+
+  stopCast() {
+    const voice = this.castVoice;
+    this.castVoice = null;
+    if (!voice?.source) return;
+    const now = this.ctx.currentTime;
+    voice.gain.gain.cancelScheduledValues(now);
+    voice.gain.gain.setTargetAtTime(0, now, 0.012);
+    voice.source.stop(now + 0.06);
+  }
+
   surge(splash = false) {
     if (!this.on || !this.ctx) return;
     const ctx = this.ctx;
@@ -377,6 +434,7 @@ export class Ambience {
       clearTimeout(this.timer);
       this._loop();
     } else {
+      this.stopCast();
       this.master.gain.linearRampToValueAtTime(0, now + 0.5);
       clearTimeout(this.timer);
     }
