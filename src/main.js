@@ -1,0 +1,490 @@
+import * as THREE from 'three';
+import { detectQuality } from './core/quality.js';
+import { createNoiseTexture } from './core/noise.js';
+import * as T from './core/textures.js';
+import { createSharedUniforms } from './world/shared.js';
+import { createEnvironment, PRESETS, PRESET_ORDER } from './world/environment.js';
+import { createLampLightMap, addLampLightToScene } from './world/night.js';
+import { createParticles } from './world/particles.js';
+import { CameraRig, MODES } from './camera/cameraRig.js';
+import { ShotCamera } from './camera/shotCamera.js';
+import { SharkShot } from './game/sharkShot.js';
+import { createSharkEffect } from './game/sharkEffect.js';
+import { createCutIn } from './ui/cutIn.js';
+import { createEnergyMeter } from './ui/energy.js';
+import { createPost } from './post/postfx.js';
+import { tagScene } from './post/tags.js';
+import { createHud } from './ui/hud.js';
+import { Ambience } from './audio/ambience.js';
+import { createTrail } from './game/trail.js';
+import { createCharacter } from './game/character.js';
+import { Player } from './game/player.js';
+import { Ball } from './game/ball.js';
+import { createInput } from './game/input.js';
+import { createPowerGauge } from './ui/power.js';
+import { createBirds } from './game/birds.js';
+import { MAPS, MAP_LIST } from './maps/index.js';
+
+const params = new URLSearchParams(location.search);
+const quality = detectQuality(params);
+const debug = params.has('debug');
+const loader = document.getElementById('loader');
+const loaderText = document.querySelector('#loader p');
+const nextFrame = () => new Promise((r) => requestAnimationFrame(() => r()));
+
+// Inside a claude.ai artifact the view (map, camera, zoom, time of day) survives
+// a republish through claude.hot; elsewhere `hot` is undefined and this is a no-op.
+const hot = window.claude?.hot;
+
+// one audio engine for the whole visit (a map switch rebuilds everything else)
+let ambience = null;
+
+// Builds one map from scratch. Switching maps tears all of it down (listeners,
+// GPU resources, the WebGL context) and calls init again with the new map.
+async function init(saved = {}) {
+  const map = MAPS[saved.map] || MAPS[params.get('map')] || MAPS.park;
+  const ac = new AbortController();
+  const signal = ac.signal;
+  loader.classList.remove('done');
+  loaderText.textContent = map.loading;
+  await nextFrame();
+
+  // ---- renderer ---------------------------------------------------------------
+  const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance', stencil: false });
+  const forcedPR = parseFloat(params.get('pr'));
+  const maxPR = Math.min(window.devicePixelRatio || 1, quality.maxPixelRatio);
+  let pixelRatio = forcedPR > 0 ? forcedPR : maxPR;
+  renderer.setPixelRatio(pixelRatio);
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = quality.shadowType === 'vsm' ? THREE.VSMShadowMap : THREE.PCFShadowMap;
+  const tm = params.get('tm');
+  renderer.toneMapping =
+    tm === 'agx' ? THREE.AgXToneMapping : tm === 'neutral' ? THREE.NeutralToneMapping : THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1;
+  renderer.info.autoReset = false;
+  document.getElementById('app').appendChild(renderer.domElement);
+  T.setMaxAnisotropy(Math.min(8, renderer.capabilities.getMaxAnisotropy()));
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(34, window.innerWidth / window.innerHeight, 0.5, 1400);
+  camera.layers.enable(2);
+
+  // ---- textures & shared data ---------------------------------------------
+  const step = async (text) => {
+    loaderText.textContent = text;
+    await nextFrame();
+  };
+  await step('Melukis tekstur…');
+  const tex = {
+    noise: createNoiseTexture(256),
+    leaf: T.leafTexture(),
+    detail: T.grassDetailTexture(),
+    paving: T.pavingTexture(),
+    sidewalk: T.sidewalkTexture(),
+    asphalt: T.asphaltTexture(),
+    net: T.netTexture(),
+    facade: T.facadeTexture(),
+    dot: T.dotTexture(),
+    gingham: T.ginghamTexture(),
+    bark: T.barkTexture(),
+    awning: T.awningTexture(),
+  };
+  const cutInReady = createCutIn(renderer, tex.noise).catch((error) => {
+    console.warn('[init] Sharky Shot art unavailable, skipping the cut-in', error);
+    return null;
+  });
+  const data = map.prepare(tex);
+  const lampMap = createLampLightMap({ lamps: data.lamps });
+  const shared = createSharedUniforms({ noiseTex: tex.noise, parkMap: data.parkMap, lampMap, ...map.ground });
+
+  // ---- world -------------------------------------------------------------------
+  const env = createEnvironment(scene, quality, shared, map.presets);
+  const world = await map.build({ scene, shared, quality, tex, data, env, renderer, camera, step });
+  const particles = createParticles(quality.particles, tex.dot, shared);
+  scene.add(particles.points);
+
+  // ---- player, ball, birds, trampled grass ---------------------------------------
+  await step('Memanggil pemain…');
+  const colliders = world.colliders;
+  const bounds = map.bounds;
+  const character = await createCharacter();
+  scene.add(character.root);
+  const player = new Player(character, colliders, bounds, map.start);
+  const ball = new Ball(world.ballMesh, colliders, bounds, map.field);
+  const shot = new SharkShot(player, ball, saved.energy);
+  const shotCamera = new ShotCamera();
+  const drawShot = createSharkEffect(scene, shared, env.skyUniforms, quality);
+  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const trail = createTrail(renderer, shared, {
+    rect: map.trailRect,
+    texel: quality.tier === 'low' ? 0.2 : 0.125,
+  });
+  if (!ambience) ambience = new Ambience();
+  ambience.setMap?.(map.id);
+  shot.onTear = () => ambience.cutIn();
+  shot.onLaunch = () => ambience.surge();
+  shot.onSplash = () => ambience.surge(true);
+  const birds = createBirds({ colliders, bounds, ambience, area: map.birdArea });
+  scene.add(birds.group);
+
+  // night: lamp light on every lit surface (after everything is in the scene)
+  addLampLightToScene(scene, shared);
+  // object tags for the anime line art (alpha channel; see post/tags.js)
+  tagScene(scene);
+
+  // ---- camera, post, ui ----------------------------------------------------
+  const rig = new CameraRig(camera, renderer.domElement, { signal, limitX: map.field.halfLength });
+  if (params.has('still')) rig.autoDrift = false;
+  // ?nofollow: old free-roaming broadcast camera (drag to pan) without a player focus
+  if (!params.has('nofollow')) rig.follow = { pos: player.pos, vel: player.vel };
+  const startMode = params.get('cam');
+  if (startMode && MODES[startMode]) rig.setMode(startMode);
+  const startX = parseFloat(params.get('x'));
+  if (!Number.isNaN(startX)) {
+    player.place(THREE.MathUtils.clamp(startX, bounds.x0 + 1, bounds.x1 - 1), player.pos.z);
+    rig.goal.x = rig.focus.x = startX;
+  }
+  const startTime = params.get('time');
+  if (PRESETS[startTime]) env.setPreset(startTime, true);
+  // restore a view kept across republishes (claude.hot) or a map switch
+  if (saved.mode && saved.mode !== 'free' && MODES[saved.mode]) rig.setMode(saved.mode);
+  if (Number.isFinite(saved.zoom)) rig.zoom = rig.zoomGoal = THREE.MathUtils.clamp(saved.zoom, 0.55, 1.7);
+  if (PRESETS[saved.time]) env.setPreset(saved.time, true);
+  ambience.setNight(env.preset === 'night');
+  const sameMap = !saved.map || saved.map === map.id;
+  if (sameMap && Number.isFinite(saved.px) && Number.isFinite(saved.pz)) player.place(saved.px, saved.pz);
+  if (sameMap && Number.isFinite(saved.bx) && Number.isFinite(saved.bz)) ball.pos.set(saved.bx, ball.R, saved.bz);
+  rig.snapToFollow();
+  const $ = (id) => document.getElementById(id);
+  const input = createInput(renderer.domElement, {
+    joyEl: $('joy'),
+    knobEl: document.querySelector('#joy .joy-knob'),
+    kickBtn: $('btn-kick'),
+    ultimateBtn: $('btn-ultimate'),
+    isFreeCamera: () => rig.mode === 'free',
+    signal,
+  });
+  const gauge = createPowerGauge($('power'));
+  const meter = createEnergyMeter($('btn-ultimate'));
+  let cinematic = false;
+  function cinema(on) {
+    if (cinematic === on) return;
+    cinematic = on;
+    $('cinema').classList.toggle('active', on);
+    $('hud').classList.toggle('cinematic', on);
+  }
+  const _head = new THREE.Vector3();
+  hot?.snapshot?.(() => ({
+    map: map.id,
+    mode: rig.mode === 'free' ? 'side' : rig.mode,
+    zoom: +rig.zoomGoal.toFixed(3),
+    time: env.preset,
+    style: post.style,
+    energy: shot.energy,
+    px: +player.pos.x.toFixed(2),
+    pz: +player.pos.z.toFixed(2),
+    bx: +ball.pos.x.toFixed(2),
+    bz: +ball.pos.z.toFixed(2),
+  }));
+
+  // MSAA: on a retina screen (pixel ratio ~2) the pixels are so small that 2x
+  // looks the same as 4x and costs ~1.5 ms less per frame
+  const msaa = params.has('msaa') || pixelRatio < 1.75 ? quality.msaa : Math.min(2, quality.msaa);
+  const post = createPost(renderer, scene, camera, { ...quality, msaa });
+  // art style: 'normal' or 'anime' (?style=anime), kept across map switches
+  const startStyle = saved.style || params.get('style');
+  const setStyle = (name, instant = false) => {
+    env.setStyle(name, instant);
+    post.setStyle(name, instant);
+  };
+  setStyle(startStyle === 'anime' ? 'anime' : 'normal', true);
+  const glowDir = new THREE.Vector3();
+  env.hooks.onApply = (s) => {
+    renderer.toneMappingExposure = s.exposure;
+    // the anime glow comes from the sun's side of the sky, always in front of
+    // the camera (a painted light leak; the sun itself is usually behind it)
+    glowDir.set(s.sunDir.x, Math.max(s.sunDir.y, 0.2), -Math.abs(s.sunDir.z)).normalize();
+    post.anime.setSun(glowDir, s.sunColor, s.haze);
+    post.grade.uniforms.uShadowTint.value.copy(s.shadowTint);
+    post.grade.uniforms.uHighTint.value.copy(s.highTint);
+    post.grade.uniforms.uLift.value.copy(s.lift);
+    post.grade.uniforms.uSaturation.value = s.saturation;
+    world.onEnv?.(s);
+  };
+
+  let switching = false;
+  async function switchMap(id) {
+    if (switching || !MAPS[id] || id === map.id) return;
+    switching = true;
+    const state = { map: id, energy: shot.energy, mode: rig.mode === 'free' ? 'side' : rig.mode, zoom: rig.zoomGoal, time: env.preset, style: post.style };
+    loader.classList.remove('done');
+    loaderText.textContent = MAPS[id].loading;
+    await nextFrame();
+    await nextFrame();
+    destroy();
+    boot(state);
+  }
+
+  createHud({
+    rig,
+    env,
+    ambience,
+    modes: MODES,
+    presetOrder: PRESET_ORDER,
+    signal,
+    maps: MAP_LIST,
+    mapId: map.id,
+    onMap: switchMap,
+    style: post.style,
+    onStyle: (name) => setStyle(name),
+  });
+  if (params.has('nohud')) document.getElementById('hud').classList.add('hidden');
+
+  // ---- resize & adaptive resolution ------------------------------------------
+  function resize() {
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    renderer.setPixelRatio(pixelRatio);
+    renderer.setSize(w, h);
+    post.setSize(w, h, pixelRatio);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+  }
+  window.addEventListener('resize', resize, { signal });
+  resize();
+
+  let acc = 0;
+  let frames = 0;
+  let cooldown = 3;
+  let fps = 0;
+  // fps measured right before the last resolution drop; used to check that
+  // the drop helped. If it did not, the frame rate is capped (vsync, power
+  // saving), not GPU-bound, so we restore the sharper image and stop dropping.
+  let fpsBeforeDrop = 0;
+  let prBeforeDrop = pixelRatio;
+  let capped = false;
+  const statsEl = document.getElementById('stats');
+  if (debug) statsEl.hidden = false;
+  function adapt(dt) {
+    acc += dt;
+    frames++;
+    cooldown -= dt;
+    if (acc < 1) return;
+    const avg = acc / frames;
+    fps = 1 / avg;
+    acc = 0;
+    frames = 0;
+    if (debug) {
+      const i = renderer.info.render;
+      statsEl.textContent = `${fps.toFixed(0)} fps · pr ${pixelRatio.toFixed(2)} · ${i.calls} calls · ${(i.triangles / 1e6).toFixed(2)}M tris · ${quality.tier}/${quality.shadowType}`;
+    }
+    if (forcedPR > 0 || cooldown > 0) return;
+    if (fpsBeforeDrop > 0) {
+      if (fps < fpsBeforeDrop * 1.08) {
+        capped = true;
+        pixelRatio = prBeforeDrop;
+        resize();
+      }
+      fpsBeforeDrop = 0;
+      cooldown = 2.5;
+      return;
+    }
+    if (!capped && avg > 1 / 50 && pixelRatio > quality.minPixelRatio) {
+      fpsBeforeDrop = fps;
+      prBeforeDrop = pixelRatio;
+      pixelRatio = Math.max(quality.minPixelRatio, pixelRatio - 0.25);
+      resize();
+      cooldown = 2.5;
+    } else if (avg < 1 / 57 && pixelRatio < maxPR) {
+      pixelRatio = Math.min(maxPR, pixelRatio + 0.25);
+      resize();
+      cooldown = 5;
+    }
+  }
+
+  // compile the scene's shaders up front (in parallel where the browser
+  // supports it) so the first frames don't stall the main thread
+  await step('Menyiapkan shader…');
+  const cutIn = await cutInReady;
+  try {
+    // bind the composer's HDR target: programs compiled for the screen would
+    // be tone-mapped/sRGB variants that the scene pass never uses
+    renderer.setRenderTarget(post.composer.renderTarget1);
+    const ready = renderer.compileAsync(scene, camera);
+    renderer.setRenderTarget(null);
+    await Promise.all([ready, cutIn?.compile()]);
+  } catch (e) {
+    renderer.setRenderTarget(null);
+    console.warn('[init] shader precompile skipped:', e);
+  }
+
+  // ---- loop --------------------------------------------------------------------
+  const timer = new THREE.Timer();
+  timer.connect(document);
+  let firstFrames = 0;
+  const api = {
+    ready: false,
+    map: map.id,
+    get fps() {
+      return fps;
+    },
+    rig,
+    env,
+    camera,
+    player,
+    ball,
+    character,
+    input,
+    shot,
+    trail,
+    birds,
+    world,
+    timer,
+    renderer,
+    scene,
+    grass: world.grass,
+    shared,
+    post,
+    switchMap,
+    setStyle,
+  };
+  window.__park = api;
+
+  const stamps = [];
+  const birdCtx = { player, ball, camera, focus: null };
+  const worldCtx = { camera, frame: 0, preset: 'day', focus: null };
+  function frame(now) {
+    timer.update(now);
+    const realDt = Math.min(timer.getDelta(), 1 / 20);
+    renderer.info.reset();
+
+    // player, ball, birds and the grass they press down
+    const inp = input.poll();
+    if (input.consume('reset')) {
+      shot.cancel();
+      player.kickQueue = null;
+      player.hasBall = false;
+      player.touchPlan = null;
+      if (character.kicking) character.snapFeet();
+      input.cancelCharge();
+      ball.reset();
+    }
+    if (input.consume('ultimate') && shot.request(!!cutIn && !reduced.matches && rig.mode !== 'free' && !!rig.follow)) {
+      input.cancelCharge();
+    }
+    if (shot.stage === 'windup') input.cancelCharge();
+    const dt = shot.stepTime(realDt);
+    const worldDt = realDt * shot.worldRate;
+    shared.uTime.value += worldDt;
+    if (input.consume('kick')) {
+      // a tap is a firm pass along the ground; held, it builds up to a full,
+      // rising shot (a little more on the run)
+      const p = input.state.kickPower;
+      const power = THREE.MathUtils.lerp(9, 21, p) + (inp.sprint ? 2 : 0);
+      const lift = THREE.MathUtils.lerp(1.6, 5.4, p * p) + (inp.sprint ? 0.6 : 0);
+      gauge.release(p);
+      player.requestKick({
+        power: p,
+        onContact: (x, z) => ball.kick(x, z, power, lift),
+      });
+    }
+    // Hold only the boot and ball. Wind, birds, traffic and grass keep
+    // moving in slow motion until the player releases the kick.
+    if (dt > 0) player.update(dt, inp, camera, ball);
+    _head.set(player.pos.x, 1.9, player.pos.z).project(camera);
+    gauge.update(dt, input.charge, input.chargeHeld, (_head.x * 0.5 + 0.5) * innerWidth, (-_head.y * 0.5 + 0.5) * innerHeight);
+    if (dt > 0 && player.ballRadius > 0) ball.pushFrom(player.pos.x, player.pos.z, player.vel.x, player.vel.z, player.ballRadius);
+    // Show one frame of boot/ball contact even at low frame rates.
+    if (dt > 0 && !player.struck) ball.update(dt);
+    shot.update(realDt, dt);
+    drawShot(shot, renderer.domElement.height);
+    meter(shot);
+    birdCtx.focus = rig.shadowFocus;
+    if (worldDt > 0) birds.update(worldDt, birdCtx);
+    stamps.length = 0;
+    player.stamps(stamps);
+    const bs = ball.speed;
+    if (ball.onGround && bs > 0.4) {
+      stamps.push({ x: ball.pos.x, z: ball.pos.z, radius: 0.28, strength: Math.min(0.75, bs * 0.15), dx: ball.vel.x / bs, dz: ball.vel.z / bs, outward: 0.5 });
+    }
+    if (shot.charge > 0) {
+      const x = (player.pos.x + ball.pos.x) * 0.5;
+      const z = (player.pos.z + ball.pos.z) * 0.5;
+      stamps.push({ x, z, radius: 1.72, strength: THREE.MathUtils.smoothstep(shot.charge, 0, 0.2), outward: 1 });
+    }
+    if (shot.stage === 'flight' || (shot.stage === 'outro' && shot.flightTime > 0 && shot.age < 0.5)) {
+      const radius = shot.stage === 'flight' ? 0.87 : 0.87 + shot.age * 2.75;
+      stamps.push({ x: shot.position.x, z: shot.position.z, radius, strength: 1, outward: 1 });
+    }
+    birds.stamps(stamps);
+    if (worldDt > 0) trail.update(worldDt, stamps);
+    shared.uActor.value.set(player.pos.x, player.pos.z, 0.42, 0.3);
+
+    rig.update(worldDt);
+    const tracking = shotCamera.apply(rig, shot);
+    cinema(tracking && (shot.stage !== 'outro' || shot.age < 0.63));
+    const focus = tracking ? shotCamera.focus : rig.shadowFocus;
+    env.update(worldDt, focus, camera);
+    world.grass?.update(camera);
+    worldCtx.frame++;
+    worldCtx.preset = env.preset;
+    worldCtx.focus = focus;
+    world.update?.(worldDt, worldCtx);
+    particles.update(focus, pixelRatio);
+    post.render(worldDt);
+    cutIn?.render(shot.cutIn, shot.dir.x < 0, shotCamera.wide);
+    if (tracking) shotCamera.restore(camera);
+    adapt(realDt);
+    if (firstFrames < 3 && ++firstFrames === 3) {
+      loader.classList.add('done');
+      api.ready = true;
+    }
+  }
+  renderer.setAnimationLoop(frame);
+
+  // ---- teardown (map switch) -------------------------------------------------------
+  function destroy() {
+    renderer.setAnimationLoop(null);
+    cinema(false);
+    cutIn?.dispose();
+    ac.abort();
+    rig.controls.dispose();
+    timer.dispose();
+    $('joy')?.classList.remove('on');
+    if (window.__park === api) window.__park = null;
+    const seen = new Set();
+    const free = (o) => {
+      if (o && !seen.has(o) && typeof o.dispose === 'function') {
+        seen.add(o);
+        o.dispose();
+      }
+    };
+    scene.traverse((o) => {
+      if (o.geometry) free(o.geometry);
+      const mats = Array.isArray(o.material) ? [...o.material] : o.material ? [o.material] : [];
+      if (o.customDepthMaterial) mats.push(o.customDepthMaterial);
+      for (const m of mats) {
+        for (const v of Object.values(m)) if (v && v.isTexture) free(v);
+        free(m);
+      }
+    });
+    for (const t of Object.values(tex)) free(t);
+    free(data.parkMap.texture);
+    free(lampMap.texture);
+    world.dispose?.();
+    trail.dispose?.();
+    post.dispose();
+    renderer.dispose();
+    renderer.forceContextLoss();
+    renderer.domElement.remove();
+  }
+}
+
+const boot = (saved) =>
+  init(saved && typeof saved === 'object' ? saved : {}).catch((err) => {
+    console.error(err);
+    loaderText.textContent = 'Gagal memuat scene: ' + err.message;
+  });
+if (hot?.ready) hot.ready(boot);
+else boot(hot?.data ?? {});

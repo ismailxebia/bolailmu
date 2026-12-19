@@ -1,0 +1,156 @@
+// Minimal HUD: camera mode, time of day, sound, fullscreen, a kick button on
+// touch screens + a fading hint.
+const ICONS = {
+  camera:
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7.5A2.5 2.5 0 0 1 6.5 5h7A2.5 2.5 0 0 1 16 7.5v.7l3.4-2a1 1 0 0 1 1.6.8v10a1 1 0 0 1-1.6.8l-3.4-2v.7a2.5 2.5 0 0 1-2.5 2.5h-7A2.5 2.5 0 0 1 4 16.5z"/></svg>',
+  sun: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><g stroke-width="2" stroke-linecap="round"><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6"/></g></svg>',
+  sunset:
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 15.5a5.5 5.5 0 0 1 11 0z"/><g stroke-width="2" stroke-linecap="round"><path d="M3 18.5h18M12 4.5v2.5M4.8 8.3l1.7 1.7M19.2 8.3l-1.7 1.7"/></g></svg>',
+  moon: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.8 3.6a8.6 8.6 0 1 0 4.6 13.9A7.2 7.2 0 0 1 15.8 3.6z"/><circle cx="18.6" cy="5.2" r="1.1"/><circle cx="21" cy="9.4" r="0.8"/></svg>',
+  soundOff:
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><g stroke-width="2" stroke-linecap="round"><path d="M16 9.5l5 5M21 9.5l-5 5"/></g></svg>',
+  soundOn:
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><g stroke-width="2" stroke-linecap="round" fill="none"><path d="M15.5 9a4.5 4.5 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11"/></g></svg>',
+  expand:
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><g stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></g></svg>',
+  brush:
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.4 3.3a1.7 1.7 0 0 1 2.4 2.4l-8.4 9.1-3.1-3.1z"/><path d="M8.9 13.2l2.9 2.9c-.2 3-2.6 5-6.1 5-1.3 0-2.6-.3-3.3-.9 1.4-.5 2-1.5 2.1-3 .2-2.4 2-4.1 4.4-4z"/></svg>',
+  map: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 6.2l5.2-2.1 6.6 2.4 5.2-2.1v13.4l-5.2 2.1-6.6-2.4-5.2 2.1z" fill="none" stroke-width="1.9" stroke-linejoin="round"/><path d="M8.7 4.1v13.4M15.3 6.5v13.4" fill="none" stroke-width="1.9"/></svg>',
+  ball:
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.2" fill="#fffcf3" stroke-width="1.8"/><path d="M12 8.3l3.4 2.5-1.3 4H9.9l-1.3-4z"/><g stroke-width="1.5" stroke-linecap="round" fill="none"><path d="M12 8.3V3.2M15.4 10.8l4.6-1.6M14.1 14.8l2.9 4.1M9.9 14.8L7 18.9M8.6 10.8L4 9.2"/></g></svg>',
+};
+
+const TIMES = {
+  day: { icon: 'sun', label: 'Siang' },
+  golden: { icon: 'sunset', label: 'Sore' },
+  night: { icon: 'moon', label: 'Malam' },
+};
+
+const STYLES = {
+  normal: { label: 'Normal' },
+  anime: { label: 'Anime' },
+};
+
+// maps: [{ id, label }], onMap(id) switches the world (rebuilt from scratch)
+// style: 'normal' | 'anime', onStyle(name) switches the art style
+export function createHud({ rig, env, ambience, modes, presetOrder, signal, maps = [], mapId = null, onMap = null, style = 'normal', onStyle = null }) {
+  const on = { signal };
+  const $ = (id) => document.getElementById(id);
+  const camBtn = $('btn-cam');
+  const mapBtn = $('btn-map');
+  const timeBtn = $('btn-time');
+  const styleBtn = $('btn-style');
+  const soundBtn = $('btn-sound');
+  const fullBtn = $('btn-full');
+  const hud = $('hud');
+
+  const setCam = (mode) => {
+    camBtn.innerHTML = `${ICONS.camera}<span>${modes[mode].label}</span>`;
+  };
+  const setTime = (name) => {
+    const t = TIMES[name] || TIMES.day;
+    timeBtn.innerHTML = `${ICONS[t.icon]}<span>${t.label}</span>`;
+    timeBtn.title = 'Waktu: siang / sore / malam (T)';
+  };
+  let curStyle = style;
+  const setStyleLabel = (name) => {
+    if (!styleBtn) return;
+    styleBtn.innerHTML = `${ICONS.brush}<span>${STYLES[name].label}</span>`;
+    styleBtn.setAttribute('aria-pressed', name === 'anime' ? 'true' : 'false');
+    styleBtn.hidden = !onStyle;
+  };
+  const toggleStyle = () => {
+    if (!onStyle) return;
+    curStyle = curStyle === 'anime' ? 'normal' : 'anime';
+    onStyle(curStyle);
+    setStyleLabel(curStyle);
+  };
+  const setSound = (on) => {
+    soundBtn.innerHTML = on ? ICONS.soundOn : ICONS.soundOff;
+    soundBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  };
+  fullBtn.innerHTML = ICONS.expand;
+  const mapIdx = Math.max(0, maps.findIndex((m) => m.id === mapId));
+  if (mapBtn) {
+    mapBtn.hidden = maps.length < 2;
+    mapBtn.disabled = false;
+    if (maps.length) mapBtn.innerHTML = `${ICONS.map}<span>${maps[mapIdx].label}</span>`;
+  }
+  const nextMap = () => {
+    if (!onMap || maps.length < 2 || mapBtn.disabled) return;
+    const next = maps[(mapIdx + 1) % maps.length];
+    mapBtn.disabled = true;
+    mapBtn.innerHTML = `${ICONS.map}<span>${next.label}…</span>`;
+    onMap(next.id);
+  };
+  setCam(rig.mode);
+  setTime(env.preset);
+  setStyleLabel(curStyle);
+  setSound(ambience.on);
+
+  rig.onModeChange = setCam;
+  const toggleTime = () => {
+    const i = presetOrder.indexOf(env.preset);
+    const next = presetOrder[(i + 1) % presetOrder.length];
+    env.setPreset(next);
+    ambience.setNight(next === 'night');
+    setTime(next);
+  };
+  const toggleSound = () => setSound(ambience.toggle());
+  // Fullscreen may be missing (iPhone Safari) or refused (inside a sandboxed
+  // frame): hide the button then, and never let a refusal throw.
+  const canFull = !!(document.fullscreenEnabled || document.webkitFullscreenEnabled);
+  if (!canFull) fullBtn.hidden = true;
+  const toggleFull = () => {
+    if (!canFull) return;
+    try {
+      const el = document.documentElement;
+      const active = document.fullscreenElement || document.webkitFullscreenElement;
+      const r = active
+        ? (document.exitFullscreen || document.webkitExitFullscreen)?.call(document)
+        : (el.requestFullscreen || el.webkitRequestFullscreen)?.call(el);
+      r?.catch?.(() => {});
+    } catch {
+      /* refused */
+    }
+  };
+
+  camBtn.addEventListener('click', () => rig.cycleMode(), on);
+  timeBtn.addEventListener('click', toggleTime, on);
+  styleBtn?.addEventListener('click', toggleStyle, on);
+  soundBtn.addEventListener('click', toggleSound, on);
+  fullBtn.addEventListener('click', toggleFull, on);
+  if (mapBtn) mapBtn.addEventListener('click', nextMap, on);
+  // keep HUD clicks from reaching the canvas
+  for (const b of [camBtn, timeBtn, styleBtn, soundBtn, fullBtn, mapBtn]) b?.addEventListener('pointerdown', (e) => e.stopPropagation(), on);
+
+  window.addEventListener('keydown', (e) => {
+    if (e.repeat || e.metaKey || e.ctrlKey) return;
+    const k = e.key.toLowerCase();
+    if (k === 'c') rig.cycleMode();
+    else if (k === 't') toggleTime();
+    else if (k === 'g') toggleStyle();
+    else if (k === 'm') toggleSound();
+    else if (k === 'f') toggleFull();
+    else if (k === 'p') nextMap();
+    else if (k === 'h') hud.classList.toggle('hidden');
+  }, on);
+
+  const kickBtn = $('btn-kick');
+  if (kickBtn) kickBtn.innerHTML = ICONS.ball;
+  const hint = $('hint');
+  const touch = window.matchMedia('(any-pointer: coarse)').matches || navigator.maxTouchPoints > 0;
+  document.body.classList.toggle('touch', touch);
+  hint.textContent = touch
+    ? 'Geser untuk lari · Tahan tombol bola untuk menendang · Giring ke gawang lawan dan ketuk sirip saat penuh'
+    : 'WASD / panah untuk lari · Shift untuk sprint · Tahan Spasi untuk menendang · Giring ke gawang lawan untuk Hiu Air (Q) · R untuk reset bola';
+  hint.classList.remove('fade');
+  const fadeT = setTimeout(() => hint.classList.add('fade'), 9000);
+  signal?.addEventListener('abort', () => clearTimeout(fadeT));
+
+  return {
+    hide() {
+      hud.classList.add('hidden');
+    },
+  };
+}

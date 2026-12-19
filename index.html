@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+    <meta name="theme-color" content="#7fa65a" />
+    <title>Taman Bola — Stage</title>
+    <meta name="claude:search" content="Game sepak bola santai 3D dengan Three.js dan dua map. Map taman kota: rumput lebat yang bergoyang tertiup angin, bayangan pohon belang-belang, bangku, lampu taman, dan jalan dengan mobil yang lewat. Map kampung: lapangan tanah di tengah rumpun bambu, kali dengan shader air yang memantulkan rumah, jembatan bambu, rumah genteng, musholla, warung, pos ronda, dan sawah dengan bangau. Gerakkan satu pemain dengan keyboard atau joystick sentuh, giring dan tendang bola, dan lihat rumput rebah di jalur yang dilewati. Burung hinggap di lapangan dan kabur kalau didekati. Ganti kamera (samping, atas, dekat, bebas) dan suasana siang, sore, atau malam dengan lampu dan suara jangkrik, katak, dan tokek. Tombol gaya gambar mengubah tampilan jadi ala anime: garis tepi di setiap objek, warna lebih hidup, awan cumulus yang dilukis, dan cahaya matahari sore yang hangat. Gaya kartun yang sejuk dan santai." />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%237fa65a'/%3E%3Ccircle cx='32' cy='32' r='14' fill='%23f6f4ea'/%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="./src/style.css" />
+  </head>
+  <body>
+    <div id="app"></div>
+
+    <div id="hud" class="hud">
+      <div class="hud-controls">
+        <button id="btn-map" class="pill" title="Ganti map: taman / kampung (P)" hidden></button>
+        <button id="btn-cam" class="pill" title="Ganti kamera (C)"></button>
+        <button id="btn-time" class="pill" title="Waktu: siang / sore / malam (T)"></button>
+        <button id="btn-style" class="pill" title="Gaya gambar: normal / anime (G)" aria-pressed="false" hidden></button>
+        <button id="btn-sound" class="pill icon" title="Suara permainan (M)" aria-label="Suara permainan" aria-pressed="false"></button>
+        <button id="btn-full" class="pill icon" title="Layar penuh (F)"></button>
+      </div>
+      <button id="btn-ultimate" class="ultimate" aria-label="Hiu Air" aria-keyshortcuts="Q" hidden disabled>
+        <svg viewBox="0 0 40 40" aria-hidden="true">
+          <circle cx="20" cy="20" r="20" fill="#0c5474"/>
+          <path fill="#bcfffa" d="M5 26Q15 21 16 7Q28 12 29 25L23 29Z"/>
+          <path fill="#29cce8" d="M16 7Q26 15 22 25L29 26Q28 12 16 7"/>
+          <path fill="#138dc9" d="M2 28Q7 20 17 24T37 23Q35 37 20 39Q7 38 2 28"/>
+          <path d="M3 27Q8 20 18 24T37 23M9 30Q13 28 18 30T29 31" fill="none" stroke="#ddffff" stroke-width="2.2" stroke-linecap="round"/>
+          <circle cx="30" cy="12" r="1.7" fill="#66eaff"/>
+          <circle cx="33" cy="17" r="1" fill="#eeffff"/>
+        </svg>
+        <span class="energy-info">
+          <span class="energy-label">Hiu Air <span id="energy-level">0%</span></span>
+          <span class="energy-track"><span id="energy-fill"></span></span>
+        </span>
+        <kbd>Q</kbd>
+      </button>
+      <button id="btn-kick" class="kick" title="Tendang (Spasi)" aria-label="Tendang"></button>
+      <div id="joy" class="joy" aria-hidden="true"><div class="joy-knob"></div></div>
+      <div id="power" class="power" aria-hidden="true"><div class="power-fill"></div></div>
+      <div id="hint" class="hint">WASD / panah: lari · Shift: sprint · Spasi: tendang (tahan = makin kencang) · C: kamera · R: bola ke tengah</div>
+      <div id="stats" class="stats" hidden></div>
+    </div>
+
+    <div id="cinema" aria-hidden="true"></div>
+
+    <div id="loader">
+      <div class="loader-card">
+        <div class="loader-ball"></div>
+        <p>Menyiapkan taman…</p>
+      </div>
+    </div>
+
+    <!-- dev-importmap: lets the source run from any static server too (e.g. the
+         editor's Live Server); Vite resolves these itself, and the build drops it -->
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "./node_modules/three/build/three.module.js",
+          "three/addons/": "./node_modules/three/examples/jsm/"
+        }
+      }
+    </script>
+    <script type="module" src="./src/main.js"></script>
+  </body>
+</html>

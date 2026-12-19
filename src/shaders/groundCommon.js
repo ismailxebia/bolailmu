@@ -1,0 +1,136 @@
+// GLSL shared by the ground plane and the grass blades so both agree on
+// colour, field markings and wear. GSAMPLE is defined per stage (vertex
+// shaders must sample mip 0 explicitly).
+
+export const GROUND_PARS = /* glsl */ `
+uniform sampler2D uNoise;
+uniform sampler2D uParkMap;
+uniform vec4 uParkRect;
+uniform vec4 uField;   // halfLength, halfWidth, lineHalf, centerCircleR
+uniform vec4 uField2;  // penaltyDepth, penaltyHalfW, goalAreaDepth, goalAreaHalfW
+uniform vec4 uField3;  // penaltySpot, arcR, cornerR, spotR
+uniform vec3 uGrassDeep;
+uniform vec3 uGrassMid;
+uniform vec3 uGrassLight;
+uniform vec3 uGrassDry;
+uniform vec3 uGrassCool;
+uniform vec3 uDirt;
+uniform vec3 uLineColor;
+uniform sampler2D uTrail;
+uniform vec4 uTrailRect;  // x0, z0, 1/width, 1/depth of the trampling field
+uniform vec4 uActor;      // player x, z, radius, strength (soft contact shade)
+uniform vec4 uRiver;      // river centre line: z, meander amplitude, wave number, phase
+uniform vec4 uRiver2;     // water half width, cut half width (no ground / grass), enabled, -
+uniform vec4 uLineStyle;  // hand-drawn lines: wobble (m), patchiness 0..1, -, -
+
+float g_sdBox(vec2 p, vec2 b) {
+  vec2 d = abs(p) - b;
+  return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0);
+}
+
+// A river (optional, see uRiver2.z) meanders along x. Signed distance to the
+// edge of the cut it makes in the ground (negative = over the water / banks).
+float riverCenterZ(float x) {
+  return uRiver.x + uRiver.y * sin(x * uRiver.z + uRiver.w);
+}
+float riverDist(vec2 p) {
+  if (uRiver2.z < 0.5) return 1e3;
+  float slope = uRiver.y * uRiver.z * cos(p.x * uRiver.z + uRiver.w);
+  return abs(p.y - riverCenterZ(p.x)) * inversesqrt(1.0 + slope * slope) - uRiver2.y;
+}
+
+// Signed distance to the painted field markings (negative = on paint).
+float fieldLineDist(vec2 p) {
+  // hand-limed lines (kampung) wander a little
+  p += (GSAMPLE(uNoise, p * 0.045).rg - 0.5) * uLineStyle.x;
+  float hl = uField.x;
+  float hw = uField.y;
+  vec2 a = abs(p);
+  float d = abs(g_sdBox(p, vec2(hl, hw)));
+  d = min(d, length(vec2(p.x, max(a.y - hw, 0.0))));
+  d = min(d, abs(length(p) - uField.w));
+  d = min(d, abs(g_sdBox(vec2(a.x - (hl - uField2.x * 0.5), p.y), vec2(uField2.x * 0.5, uField2.y))));
+  d = min(d, abs(g_sdBox(vec2(a.x - (hl - uField2.z * 0.5), p.y), vec2(uField2.z * 0.5, uField2.w))));
+  vec2 ps = vec2(a.x - (hl - uField3.x), p.y);
+  float arc = abs(length(ps) - uField3.y);
+  if (a.x > hl - uField2.x) arc = 1e3;
+  d = min(d, arc);
+  float corner = abs(length(a - vec2(hl, hw)) - uField3.z);
+  if (a.x > hl || a.y > hw) corner = 1e3;
+  d = min(d, corner);
+  d -= uField.z;
+  d = min(d, length(p) - uField3.w);
+  d = min(d, length(ps) - uField3.w * 0.8);
+  return d;
+}
+
+// worn-away stretches of a hand-limed line
+float lineFade(vec2 p) {
+  return mix(1.0, smoothstep(0.32, 0.62, GSAMPLE(uNoise, p * 0.09 + vec2(0.31, 0.77)).b), uLineStyle.y);
+}
+
+vec4 parkSample(vec2 p) {
+  return GSAMPLE(uParkMap, (p - uParkRect.xy) * uParkRect.zw);
+}
+
+// Painterly grass albedo: noise patches + worn dirt + baked AO. Sunlit grass
+// stays fairly even (light/yellow variation only) so that the dark areas on
+// the pitch read as real tree shadows, not as colour blotches.
+vec3 grassAlbedo(vec2 p, out float wear, out vec4 pm) {
+  vec4 n1 = GSAMPLE(uNoise, p * 0.0141);
+  vec4 n2 = GSAMPLE(uNoise, p * 0.0437 + vec2(0.37, 0.11));
+  vec4 n3 = GSAMPLE(uNoise, p * 0.149 + vec2(0.71, 0.53));
+  pm = parkSample(p);
+  float t1 = smoothstep(0.28, 0.72, n1.r * 0.6 + n2.g * 0.4);
+  vec3 c = mix(mix(uGrassDeep, uGrassMid, 0.75 - 0.45 * pm.b), uGrassMid, t1);
+  float t2 = smoothstep(0.46, 0.8, n2.r * 0.55 + n3.b * 0.45);
+  c = mix(c, uGrassLight, t2 * 0.75);
+  c = mix(c, uGrassDry, smoothstep(0.58, 0.85, n1.a) * (0.3 + 0.5 * pm.b));
+  c = mix(c, uGrassCool, smoothstep(0.55, 0.85, n1.b) * 0.3);
+  c *= 0.93 + 0.14 * n3.g;
+  float w = pm.g * (0.55 + 0.9 * n3.r) * (0.75 + 0.5 * n2.a);
+  w = smoothstep(0.3, 0.8, w);
+  wear = w;
+  c = mix(c, uDirt * (0.8 + 0.4 * n2.b), w * 0.7);
+  // alpha of the map = where grass grows at all; elsewhere packed bare earth
+  float bare = 1.0 - pm.a;
+  c = mix(c, uDirt * (0.74 + 0.4 * n2.b) * mix(vec3(1.0), vec3(1.06, 0.97, 0.9), n3.g), bare);
+  wear = max(wear, bare);
+  c *= mix(0.55, 1.0, pm.r);
+  return c;
+}
+
+// Trampling written by the player and the ball: rg = push direction * amount,
+// b = amount (decays back to 0 as the grass springs up again).
+vec4 trailSample(vec2 p) {
+  vec2 uv = (p - uTrailRect.xy) * uTrailRect.zw;
+  if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) return vec4(0.0);
+  return GSAMPLE(uTrail, uv);
+}
+
+// soft darkening around the player's feet (blades and ground agree)
+float actorShade(vec2 p) {
+  vec2 d = (p - uActor.xy) / max(uActor.z, 1e-3);
+  return 1.0 - uActor.w * exp(-dot(d, d));
+}
+`;
+
+export const GRASS_MASK_PARS = /* glsl */ `
+#define MAX_NOGRASS 8
+uniform vec4 uNoGrass[MAX_NOGRASS];
+uniform int uNoGrassCount;
+float grassMask(vec2 p) {
+  float m = 1.0;
+  for (int i = 0; i < MAX_NOGRASS; i++) {
+    if (i >= uNoGrassCount) break;
+    vec4 r = uNoGrass[i];
+    if (p.x > r.x && p.x < r.z && p.y > r.y && p.y < r.w) m = 0.0;
+  }
+  return m;
+}
+float hash12(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+`;
