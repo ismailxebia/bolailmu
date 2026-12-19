@@ -156,9 +156,12 @@ void main() {
     curl.x -= flare * 1.12;
     curl.z += (2. * id - 1.) * (0.72 + 0.33 * w) * flare;
     curl.y += flare * (0.18 + 0.46 * n.g + w * 0.14);
+    // Let the thrown water fall back around the emerging fin.
+    curl.y = mix(curl.y, 0.064 + 0.14 * n.g, smoothstep(0.29, 0.93, flight));
     p = mix(p, curl, coil);
     vWave = mix(vWave, 0.3 + 0.7 * vWave, coil);
     float strength = smoothstep(0., 0.12, k) * (1. - smoothstep(0.54, 1., k));
+    strength *= 1. - 0.55 * smoothstep(0.26, 0.62, flight) * (1. - farSide);
     vPower = mix(vPower, strength, coil) * (1. - smoothstep(0.38, 1., flight));
   }
 ` + project;
@@ -180,12 +183,13 @@ void main() {
 // A low water surface on the grass, with a V-shaped pressure wave and ripples
 // that continue expanding after the fin has broken apart.
 export const surfaceVertex = common + spiral + /* glsl */ `
+uniform float uSheetLength;
 uniform vec2 uPivot;
 varying float vCrest;
 void main() {
   float splash = smoothstep(0., 0.77, uBurst);
   float front = 0.85 + 1.85 * splash;
-  float x = mix(front, -max(1., uLength) - splash, uv.x);
+  float x = mix(front, -max(1., uSheetLength) - splash, uv.x);
   float z = (uv.y - 0.5) * (4.4 + 1.5 * splash);
   float surge = smoothstep(0., 0.16, uCharge) * spiralRadius(uCharge) / 1.36;
   x = mix(x, uPivot.x + (0.5 - uv.x) * 3.55, surge);
@@ -194,6 +198,10 @@ void main() {
   float noise = texture2D(uNoise, vec2(x * 0.29 + uTime, z * 0.83)).b - 0.5;
   float v = side - (0.22 + d * 0.31 + noise * 0.2);
   float ridge = exp(-v * v * 16.) * smoothstep(0.16, 1.1, d) * (1. - smoothstep(2.3, 5.5, d));
+  float collar = smoothstep(0., 0.15, uRise) * (1. - smoothstep(0.45, 1., uRise))
+    * smoothstep(0.1, 0.3, d) * (1. - smoothstep(uLength, uLength + 0.3, d));
+  float lip = side - 0.17 - noise * 0.29;
+  ridge += collar * exp(-lip * lip * 42.) * (0.43 + noise * 0.64);
   float r = length(vec2(x, z));
   float waves = sin(18. * r - 23. * uBurst + noise * 1.8) * 0.5 + 0.5;
   vCrest = ridge * (1. - splash) + splash * waves * 0.38;
@@ -209,6 +217,7 @@ void main() {
 ` + project;
 
 export const surfaceFragment = water + spiral + /* glsl */ `
+uniform float uSheetLength;
 uniform int uPhase;
 uniform vec2 uPivot;
 varying float vCrest;
@@ -218,7 +227,7 @@ void main() {
   vec2 flow = vec2(-d * 0.38 + uTime * 0.86, z * 0.88);
   vec2 n = texture2D(uNoise, flow * 0.65).rg;
   float side = abs(z - tail(d) * 0.48);
-  float len = max(0.6, uLength);
+  float len = uSheetLength;
   float border = side - min(1.72, 0.39 + d * 0.37) + (n.r - 0.5) * 0.67;
   float cap = max(-d - 0.45 + side * 0.55, d - len + 0.22);
   float mask = 1. - smoothstep(-0.25, 0.13, max(border, cap));
@@ -270,17 +279,30 @@ void main() {
   p.z += tail(d) + s * (0.074 * sin(5. * p.y - uTime * 6.) + wav.r * 0.19);
   p.x += wav.g * (0.018 + 0.13 * s);
   p.y += 0.036 * wav.r + sin(d * 4.1 - uTime * 6.4) * 0.032 * s;
+  float emerged = 1.;
+  if (part < 0.5) {
+    // Unfold the complete silhouette from the notch at the back of the ball.
+    // Raise the tip through the water before the base reaches full width.
+    p.x = mix(-0.13, p.x, uRise);
+    p.z *= mix(0.24, 1., uRise);
+    p.y *= uRise * (1.5 - 0.5 * uRise);
+    p.y += 0.06 * (1. - uRise) - 0.14 * (1. - smoothstep(0., 0.085, uRise));
+  } else {
+    // Submerge the trailing back and tail until there is room for them.
+    emerged = smoothstep(0., 0.65, uLength - d);
+    p.y *= uRise;
+  }
   // The impact runs from nose to tail. Water folds forward, then tears off.
   float breakAt = smoothstep(d * 0.042, 0.36 + d * 0.042, uBurst);
   p.x += breakAt * (0.5 * d + p.y * 0.52 + wav.g * 0.65);
   p.z += breakAt * wav.r * 1.8;
-  p.y = p.y * uRise * (1. - breakAt) + sin(breakAt * 3.14159) * (0.38 + wav.g * 0.6);
+  p.y = emerged * (p.y * (1. - breakAt) + sin(breakAt * 3.14159) * (0.38 + wav.g * 0.6));
 ` + project;
 export const finFragment = water + /* glsl */ `
 varying float vPart;
 void main() {
   float d = -vLocal.x;
-  if (d > uLength || vLocal.y < 0.043) discard;
+  if (vLocal.y < 0.035) discard;
   vec2 flow = vec2(-d * 0.41 + uTime * 0.52, vLocal.y * 0.62 - uTime * 0.23);
   vec3 n = texture2D(uNoise, flow * 2.9).rgb;
   float edge = 1. - smoothstep(0., 0.095, min(vUv.x, 1. - vUv.x));
@@ -294,7 +316,7 @@ void main() {
   float core = (1. - edge) * (1. - waterline);
   c *= mix(1., 0.62, core);
   c += vec3(0.18, 0.93, 1.24) * edge * (0.35 + n.b);
-  float opacity = smoothstep(0., 0.14, dissolve) * smoothstep(0., 0.24, uLength - d);
+  float opacity = smoothstep(0., 0.14, dissolve) * smoothstep(0.035, 0.114, vLocal.y);
   gl_FragColor = vec4(c, opacity * (0.8 + 0.16 * edge) * (vPart == 1. ? 0.72 : 1.));
 }
 `;
@@ -312,8 +334,9 @@ void main() {
   vec3 p = vec3(-d - t * t * 0.65 * h, 0.026 + crest, 0.);
   p.z = side * (0.13 + d * 0.30 + (0.28 + 0.51 * n.g) * t * t * h);
   p.z += (n.r - 0.5) * 0.23 + tail(d) * 0.41;
+  p.z *= mix(0.46, 1., uRise);
   p.y += t * h * 0.082 * sin(43. * d - uTime * 21.);
-  p.y *= uRise * (1. - smoothstep(0., 0.47, uBurst));
+  p.y *= smoothstep(0.22, 1., uRise) * (1. - smoothstep(0., 0.47, uBurst));
 ` + project;
 
 export const bowFragment = water + /* glsl */ `

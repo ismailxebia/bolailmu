@@ -3,8 +3,9 @@ import { mulberry32 } from '../core/random.js';
 import * as shader from '../shaders/shark.js';
 import { sharkGeometry, bowWaves } from './sharkGeometry.js';
 
-const { smoothstep } = THREE.MathUtils;
+const { clamp, smoothstep } = THREE.MathUtils;
 const RELEASE_DISTANCE = 1.38;
+const DORSAL_LENGTH = 1.84; // rear of the loft including the ripple displacement
 
 export function createSharkEffect(scene, shared, sky, quality) {
   const low = quality.tier === 'low';
@@ -17,7 +18,7 @@ export function createSharkEffect(scene, shared, sky, quality) {
     uZenith: sky.uZenith, uHorizon: sky.uHorizon,
     uSunColor: sky.uSunColor, uSunDir: sky.uSunDir,
     uCharge: { value: 0 }, uLaunch: { value: 0 }, uPivot: { value: new THREE.Vector2() },
-    uTime: { value: 0 }, uLength: { value: 0 }, uRise: { value: 0 },
+    uTime: { value: 0 }, uLength: { value: 0 }, uSheetLength: { value: 0 }, uRise: { value: 0 },
     uBurst: { value: 0 }, uFade: { value: 1 }, uPhase: { value: 0 }, uPixels: { value: 1 },
   };
   function part(name, geometry, order, paired = false) {
@@ -69,15 +70,19 @@ export function createSharkEffect(scene, shared, sky, quality) {
     group.rotation.y = -Math.atan2(shot.dir.z, shot.dir.x);
     const burst = end ? Math.min(1, shot.age / 0.89) : 0;
     u.uTime.value = wind ? shot.age : shot.windTime + shot.flightTime + (end ? shot.age : 0);
-    u.uRise.value = shot.growth;
-    // During a sprint the player keeps moving through the follow-through.
-    // Keep the tall wake clear of the boot even as the player catches up.
+    // Fit the whole dorsal between the ball and the swinging boot. A sprint
+    // leaves less room than a standing shot at the same travel distance.
     const runner = shot.player.pos;
     const gap = (shot.position.x - runner.x) * shot.dir.x + (shot.position.z - runner.z) * shot.dir.z;
-    u.uLength.value = Math.max(0, Math.min(6.4, shot.travel - 0.85, gap - 0.65));
+    const length = Math.max(0, Math.min(6.4, shot.travel, gap - 0.65));
+    const radius = shot.ball.R;
+    u.uLength.value = length;
+    u.uRise.value = clamp((length - radius) / (DORSAL_LENGTH - radius), 0, 1);
+    // Only the low foam washes past the base while the fin unfolds.
+    const wash = smoothstep(length, 0.07, 0.36) * (1 - smoothstep(length, 1.55, 2.75));
+    u.uSheetLength.value = Math.max(0.6, length + 0.46 * wash);
     const charge = shot.charge;
-    // The same two crests wrap around the ball and peel away over the
-    // first metre. The large dorsal then has clearance from the player.
+    // The crests peel apart while the tip is already surfacing between them.
     const launching = shot.stage === 'flight' && shot.holdTime > 0 && shot.travel < RELEASE_DISTANCE;
     u.uCharge.value = charge;
     u.uLaunch.value = launching ? shot.travel / RELEASE_DISTANCE : -1;
@@ -92,7 +97,8 @@ export function createSharkEffect(scene, shared, sky, quality) {
     surface.visible = burst < 1;
     orbit.visible = charge > 0 && charge < 1;
     wake.visible = charge > 0 || launching;
-    fin.visible = bow.visible = !launching && u.uLength.value > 0.15 && burst < 0.4;
+    fin.visible = u.uRise.value > 0 && burst < 0.4;
+    bow.visible = fin.visible && !launching;
     crown.visible = burst > 0 && burst < 0.88;
     spray.visible = burst < 1;
     sprayGeo.setDrawRange(0, Math.floor(seeds.length / 3 * (wind ? (charge > 0 ? 0.46 : 0.16) : end ? 1 : 0.56)));

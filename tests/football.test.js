@@ -307,27 +307,39 @@ test('water stops at max range while the ball keeps rolling', () => {
   assert.ok(ball.pos.x > shot.position.x);
 });
 
-test('the fin emerges behind the ball and clears the runner during a sprint', () => {
-  const { player, shot, tick } = match();
+test('the whole dorsal rises inside the launch spray and clears the sprinting player', () => {
+  const { player, ball, shot, tick } = match();
   const scene = new Object3D();
   const drawShot = createSharkEffect(scene, {}, {}, { tier: 'low' });
   const group = scene.getObjectByName('hiu-air');
   const fin = group.getObjectByName('fin');
+  const wake = group.getObjectByName('wake');
+  const { position, part } = fin.geometry.attributes;
+  let dorsalDepth = 0;
+  for (let i = 0; i < position.count; i++) {
+    if (part.getX(i) === 0) dorsalDepth = Math.max(dorsalDepth, -position.getX(i));
+  }
   assert.equal(group.visible, false);
   for (let k = 0; k < 175; k++) tick(60, 1, true);
   assert.ok(shot.request(true));
-  let emerged = false;
+  let lastRise = 0;
+  let surfacedInSpray = false;
   for (let k = 0; k < 460; k++) {
     tick(60, 1, true);
     drawShot(shot, 700);
-    if (!group.visible || !fin.visible) continue;
-    emerged = true;
-    assert.ok(shot.travel >= 1);
-    const length = fin.material.uniforms.uLength.value;
+    if (shot.stage !== 'flight') continue;
+    const { uLength, uRise, uSheetLength } = fin.material.uniforms;
+    assert.ok(uRise.value >= lastRise && uRise.value - lastRise < 0.15);
+    lastRise = uRise.value;
+    if (!fin.visible) continue;
+    if (shot.travel < 1 && uRise.value >= 0.1 && wake.visible) surfacedInSpray = true;
+    const depth = ball.R + (dorsalDepth - ball.R) * uRise.value;
+    assert.ok(depth <= uLength.value && depth < uSheetLength.value);
     const gap = group.position.clone().sub(player.pos).dot(shot.dir);
-    assert.ok(gap - length >= 0.65 - 1e-6);
+    assert.ok(gap - uLength.value >= 0.65 - 1e-6);
   }
-  assert.ok(emerged);
+  assert.ok(surfacedInSpray);
+  assert.equal(lastRise, 1);
   assert.equal(group.visible, false);
 });
 
@@ -375,7 +387,7 @@ test('the held backswing, face reveal and release stay in order at different rat
   }
 });
 
-test('two fins dive into the ball, leaving the water wrapped around it until launch', () => {
+test('the paired wakes and emerging dorsal overlap through release at different frame rates', () => {
   const scene = new Object3D();
   const draw = createSharkEffect(scene, {}, {}, { tier: 'low' });
   const group = scene.getObjectByName('hiu-air');
@@ -400,16 +412,21 @@ test('two fins dive into the ball, leaving the water wrapped around it until lau
         assert.equal(pair.visible, false);
         if (shot.travel === 0) {
           assert.equal(wake.visible, true);
+          assert.equal(fin.visible, false);
           assert.equal(wake.material.uniforms.uLaunch.value, 0);
           phases.add('contact');
+        } else if (fin.visible && wake.visible) {
+          assert.ok(fin.material.uniforms.uRise.value < 1);
+          assert.equal(group.getObjectByName('bow').visible, false);
+          phases.add('breach');
         } else if (fin.visible) {
-          assert.equal(wake.visible, false);
+          assert.equal(group.getObjectByName('bow').visible, true);
           phases.add('fin');
           break;
         }
       }
     }
-    assert.deepEqual([...phases], ['orbit', 'merge', 'contact', 'fin']);
+    assert.deepEqual([...phases], ['orbit', 'merge', 'contact', 'breach', 'fin']);
     shot.cancel();
     draw(shot, 600);
     assert.equal(group.visible, false);

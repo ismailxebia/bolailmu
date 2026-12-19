@@ -31,7 +31,6 @@ export class SharkShot {
     this.windTime = 0;
     this.flightTime = 0;
     this.travel = 0;
-    this.growth = 0;
     this.cinematic = false;
   }
 
@@ -172,7 +171,7 @@ export class SharkShot {
     if (this.player.kickQueue?.target === this.target) this.player.kickQueue = null;
     this.stage = 'idle';
     this.cinematic = false;
-    this.age = this.flightTime = this.growth = this.travel = 0;
+    this.age = this.flightTime = this.travel = 0;
     this.holdTime = this.windTime = 0;
   }
 
@@ -204,7 +203,6 @@ export class SharkShot {
       this.flightTime = this.age;
       this.position.copy(ball.impact || ball.pos);
       this.travel = this.position.distanceTo(this.origin);
-      this.growth = smoothstep(this.travel, 0.6, 3.3);
       // Leave the splash where the water stopped. The ball keeps rolling.
       if (ball.impact || this.travel >= SHARK_RANGE || ball.vel.dot(this.dir) < 1) {
         if (this.travel > SHARK_RANGE) {
