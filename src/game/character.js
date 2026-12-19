@@ -1,28 +1,35 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { dressBody, dressHead } from './outfit.js';
+import { dressUniversal } from './universalKit.js';
 import { createRig } from './rig.js';
 
 // glTF with its buffer embedded (one self-contained file). new URL(...,
 // import.meta.url): Vite emits the file in the build, and it also works when
 // the source is served as is.
-const playerUrl = new URL('../assets/player.gltf.json', import.meta.url).href;
+const classicUrl = new URL('../assets/player.gltf.json', import.meta.url).href;
+const universalUrl = new URL('../assets/universal/player.gltf.json', import.meta.url).href;
 
-// The footballer: a properly skinned body (the CC0 mannequin from Quaternius'
-// "Universal Animation Library", models by @Quaternius) dressed in our own kit
-// (outfit.js), animated with motion-capture locomotion, foot locking and a keyed
-// kick (rig.js). Forward is +z; about 1.66 m tall.
+// Both meshes use the original 53 joints and motion clips. Forward is +z.
+function dressClassic(model) {
+  const { body, material } = dressBody(model);
+  const face = dressHead(body, body.skeleton);
+  return { meshes: [body, ...face.meshes], material };
+}
 
 const SCALE = 0.91;
 
-export async function createCharacter(loader = new GLTFLoader()) {
-  const gltf = await loader.loadAsync(playerUrl);
+export async function createCharacter(
+  loader = new GLTFLoader(),
+  variant = new URLSearchParams(globalThis.location?.search).get('player'),
+) {
+  const classic = variant === 'classic';
+  const gltf = await loader.loadAsync(classic ? classicUrl : universalUrl);
   const model = gltf.scene;
   model.name = 'player-model';
   model.scale.setScalar(SCALE);
 
-  const { body, material } = dressBody(model);
-  const face = dressHead(body, body.skeleton);
+  const { meshes, material } = classic ? dressClassic(model) : await dressUniversal(model);
 
   const root = new THREE.Group();
   root.name = 'player';
@@ -33,7 +40,7 @@ export async function createCharacter(loader = new GLTFLoader()) {
 
   return {
     root,
-    meshes: [body, ...face.meshes],
+    meshes,
     material,
     feet: rig.feet,
     // st: { speed, vel, yawRate, accelFwd, accelSide, look }
