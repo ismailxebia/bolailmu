@@ -386,7 +386,7 @@ export class Ambience {
     if (!this.on || !this.ctx || !this.noise) return;
     const ctx = this.ctx;
     const t = ctx.currentTime;
-    const heavy = kind === 'ultimate_block' || kind === 'ultimate_graze';
+    const heavy = kind.startsWith('ultimate_');
     const isCatch = kind === 'catch';
     const osc = ctx.createOscillator();
     osc.frequency.setValueAtTime(isCatch ? 120 : heavy ? 135 : 175, t);

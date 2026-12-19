@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { resolveCollisions, clampToBounds } from './colliders.js';
 import { rollDistance } from './ball.js';
+import { SHARK_SPEED } from './sharkShot.js';
 
 const G = 9.8;
 const clamp = THREE.MathUtils.clamp;
@@ -140,6 +141,7 @@ export class Goalkeeper {
       catches: 0,
       parries: 0,
       ultimateBlocks: 0,
+      ultimateBreakthroughs: 0,
       ultimateGrazes: 0,
       goals: 0,
       steals: 0,
@@ -253,6 +255,7 @@ export class Goalkeeper {
     this.grip = 0;
     this.lowCatch = false;
     this._knockHeavy = false;
+    this.drivenBack = false;
     this.followRebound = false;
     this.character.root.rotation.y = this.yaw;
     this.character.root.updateMatrixWorld(true);
@@ -454,6 +457,7 @@ export class Goalkeeper {
     this.saveCD = heavy ? 0.65 : 0.35;
     this._setState('knockback');
     this._knockHeavy = heavy;
+    this.drivenBack = false;
     this.followRebound = false;
   }
 
@@ -576,12 +580,14 @@ export class Goalkeeper {
 
   // Swept continuous collision test against every live skeleton bone capsule.
   _collideBall(dt, ball, shot, prevBallPos) {
-    if (this.throwCD > 0 || this.impactCD > 0) return false;
+    if (this.throwCD > 0 || this.impactCD > 0 || this.drivenBack) return false;
     if (this.state === 'gather' || this.state === 'hold' || this.state === 'pickup' || this.state === 'throw' || this.state === 'retrieve_goal' || this.state === 'slump') return false;
     if (this.state === 'kick_clear' && this.character.kicking) return false;
     if (shot && shot.stage === 'windup') return false;
 
     const isShark = !!(shot && shot.stage === 'flight');
+    // Never replace an existing post or net impact with a keeper roll.
+    if (isShark && ball.impact) return false;
     const capsules = this.character.getCapsules(this._capsules);
     const p0 = prevBallPos || ball.pos;
     const p1 = ball.pos;
@@ -638,7 +644,30 @@ export class Goalkeeper {
       const lateralOffset = Math.abs(contactPos.z - this.pos.z);
       const isFingertipGraze = (bestCap.zone === 'glove' || bestCap.zone === 'arm') && this.state === 'dive' && lateralOffset > 0.58;
       const sideBias = bestCap.side !== 0 ? bestCap.side : (contactPos.z >= this.pos.z ? -1 : 1);
-      if (isFingertipGraze) {
+      // Resolve the contest once. An overwhelmed keeper travels with the
+      // shot, so the fin continues to the net. Only crossing the line counts.
+      const chance = shot.breakthroughChance;
+      if (this.rng() < chance) {
+        const power = (chance - 0.5) * 2;
+        const drive = lerp(6.2, 9.5, power);
+        ball.pos.copy(contactPos);
+        // Let it slip off one glove. The keeper rolls the other way,
+        // leaving a lane for the ball instead of clipping through his hips.
+        const dx = this.field.halfLength - contactPos.x;
+        const crossZ = contactPos.z + dx * shot.dir.z / Math.max(shot.dir.x, 0.001);
+        // Leave a shot already headed for a corner on its original line.
+        const room = this.field.goalHalfWidth - Math.abs(crossZ);
+        const slip = (Math.sign(shot.dir.z) || sideBias) * smooth(0.32, 1.2, room);
+        ball.vel.copy(shot.dir).multiplyScalar(drive);
+        ball.vel.z += slip * drive * 0.37 * shot.dir.x;
+        ball.vel.y = lerp(1.9, 2.6, power);
+        this.stats.ultimateBreakthroughs++;
+        this._startKnockback(Math.max(0.6, shot.dir.x), shot.dir.z * 0.52 - slip * 0.26,
+          lerp(4.8, 7.6, power), sideBias, true);
+        this.diveVy = lerp(1.8, 2.35, power);
+        this.drivenBack = true;
+        this.onImpact?.('ultimate_breakthrough', contactPos, relSpeed);
+      } else if (isFingertipGraze) {
         // Ball blasts past/through stretched fingertips, losing power and deflecting slightly.
         const sp = Math.hypot(ball.vel.x, ball.vel.z) * 0.62;
         const baseAngle = Math.atan2(ball.vel.z, ball.vel.x);
@@ -666,7 +695,7 @@ export class Goalkeeper {
         this.parryDir.copy(ball.vel).normalize();
         this.stats.saves++;
         this.stats.ultimateBlocks++;
-        this._startKnockback(shot.dir.x, shot.dir.z * 0.6 + sideKick * 0.35, 4.35, sideBias, true);
+        this._startKnockback(shot.dir.x, shot.dir.z * 0.6 + sideKick * 0.35, 3.25, sideBias, true);
         this.followRebound = true;
         this.onImpact?.('ultimate_block', contactPos, relSpeed);
       }
@@ -856,7 +885,7 @@ export class Goalkeeper {
       handTarget = this.handTarget;
       this.hasHandTarget = true;
       this.grip = 0.12;
-      if (this.stateTime >= 0.8 || ball.pos.x > this.pos.x + 0.22 || (!isSharkFlight && ballDist > 5)) {
+      if (this.stateTime >= 0.8 || ball.pos.x > this.pos.x + 0.22 || (!isSharkFlight && !isSharkWindup && ballDist > 5)) {
         this._setState('guard');
       }
     } else if (this.state === 'knockback') {
@@ -904,6 +933,7 @@ export class Goalkeeper {
       if (this.stateTime >= duration) {
         this.standUp = this.recoilAmount = this.recoilLegs = 0;
         this._knockHeavy = false;
+        this.drivenBack = false;
         this._setState(inRightGoal ? 'slump' : this.followRebound ? 'rush' : 'guard');
       }
     } else if (this.state === 'slump') {
@@ -1116,6 +1146,17 @@ export class Goalkeeper {
         const speed = isSharkWindup ? 3.2 : danger ? 5.1 : 2.3;
         this._moveToward(target.x, target.z, this.adjusting ? speed : 0,
           danger ? 16 : 7, dt, ball.pos.x, ball.pos.z, danger ? 6 : 2.6, danger ? 5.2 : 3.8);
+      }
+
+      // At close range there isn't enough flight time to get low. Read the
+      // final backswing before the ball launches when already in its lane.
+      if (isSharkWindup && shot.dir.x > 0.35 && player && this.saveCD <= 0) {
+        const lane = ball.pos.z + (this.pos.x - ball.pos.x) * shot.dir.z / shot.dir.x;
+        const untilKick = player.character.KICK_HIT - player.character.kickTime;
+        if (Math.abs(lane - this.pos.z) < 0.38 && untilKick + ballDist / SHARK_SPEED < 0.29) {
+          this.kneeSide = lane >= this.pos.z ? -1 : 1;
+          this._setState('knee_scoop');
+        }
       }
 
       // Detect incoming shot prediction + footwork-first decision before committing to a dive!

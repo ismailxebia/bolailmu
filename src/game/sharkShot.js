@@ -22,6 +22,7 @@ export class SharkShot {
     this.target = new THREE.Vector3(attackSide * ball.goal.halfLength, 0, 0);
     this.radius = ball.goal.halfLength * 0.8; // 20 m in Taman, 16 m in Kampung
     this.energy = clamp(energy, 0, 1);
+    this.activationDistance = null;
     this.dir = new THREE.Vector3();
     this.origin = new THREE.Vector3();
     this.position = new THREE.Vector3();
@@ -37,6 +38,13 @@ export class SharkShot {
   get distanceToGoal() {
     const { x, z } = this.player.pos;
     return Math.hypot(this.target.x - x, z);
+  }
+
+  // Use the same radial distance as the activation check, even during a
+  // sprint or a long cut-in. Only a real keeper contact uses this chance.
+  get breakthroughChance() {
+    const distance = this.activationDistance ?? this.distanceToGoal;
+    return 1 - 0.5 * clamp(distance / this.radius, 0, 1);
   }
 
   get inRange() {
@@ -140,7 +148,10 @@ export class SharkShot {
         if (this.stage === 'windup') this.finish();
       },
     });
-    if (queued && player.hasBall && ball.speed > 0) this.settleDribble();
+    if (queued) {
+      this.activationDistance = this.distanceToGoal;
+      if (player.hasBall && ball.speed > 0) this.settleDribble();
+    }
     return queued;
   }
 
@@ -171,6 +182,7 @@ export class SharkShot {
     if (this.player.kickQueue?.target === this.target) this.player.kickQueue = null;
     this.stage = 'idle';
     this.cinematic = false;
+    this.activationDistance = null;
     this.age = this.flightTime = this.travel = 0;
     this.holdTime = this.windTime = 0;
   }

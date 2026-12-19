@@ -473,7 +473,7 @@ test('hard shot triggers physical parry/deflection away from the goal', async ()
 });
 
 test('Sharky Shot ultimate: keeper braces in windup, blocks solidly with knockback at 20 fps (no tunneling)', async () => {
-  const { keeper, ball, player, shot, tick } = await createMatch(parkMap, 1, () => 0.5);
+  const { keeper, ball, player, shot, tick } = await createMatch(parkMap, 1, () => 0.99);
   const { halfLength } = parkMap.field;
   // Straight long-range shot from near activation limit (20m out).
   const startX = halfLength - 18.5;
@@ -556,7 +556,7 @@ test('the gloves cup the ball during the lift and carry it through the release',
 test('a central Sharky Shot knocks the keeper down before a supported rise and a live rebound pickup', async () => {
   for (const map of [parkMap, kampungMap]) {
     for (const fps of [20, 60, 120]) {
-      const { keeper, keeperChar, ball, player, shot, tick } = await createMatch(map, 1);
+      const { keeper, keeperChar, ball, player, shot, tick } = await createMatch(map, 1, () => 0.99);
       const label = map.id + ' at ' + fps + ' fps';
       const start = map.field.halfLength - 15;
       player.place(start - 0.6, 0, Math.PI / 2);
@@ -593,7 +593,7 @@ test('a central Sharky Shot knocks the keeper down before a supported rise and a
 });
 
 test('the keeper gives up a blocked rebound claimed by the striker', async () => {
-  const { keeper, ball, player, shot, tick } = await createMatch(parkMap, 1);
+  const { keeper, ball, player, shot, tick } = await createMatch(parkMap, 1, () => 0.99);
   player.place(9.4, 0, Math.PI / 2);
   ball.pos.set(10, ball.R, 0);
   assert.ok(shot.request(true));
@@ -604,4 +604,68 @@ test('the keeper gives up a blocked rebound claimed by the striker', async () =>
   keeper.update(1 / 60, ball, player, shot, ball.pos);
   assert.equal(keeper.followRebound, false);
   assert.equal(keeper.holdingBall, false);
+});
+
+test('Sharky Shot locks the radial chance on activation and resolves one contest per save', async () => {
+  for (const map of [parkMap, kampungMap]) {
+    for (const [ratio, chance] of [[1, 0.5], [0.75, 0.625], [0.5, 0.75], [0.25, 0.875]]) {
+      for (const roll of [chance - 0.001, chance + 0.001]) {
+        let rolls = 0;
+        const { keeper, ball, player, shot, tick } = await createMatch(map, 1, () => {
+          rolls++;
+          return roll;
+        });
+        const x = map.field.halfLength - shot.radius * ratio;
+        player.place(x, 0, Math.PI / 2);
+        ball.pos.set(x + 0.6, ball.R, 0);
+        assert.ok(shot.request(true));
+        assert.equal(shot.breakthroughChance, chance);
+        const through = roll < chance;
+        let launchSpeed = 0;
+        for (let i = 0; i < 60 * 5; i++) {
+          tick();
+          if (shot.stage === 'flight') assert.equal(shot.breakthroughChance, chance);
+          if (!launchSpeed && keeper.state === 'knockback') {
+            launchSpeed = keeper.speed;
+            assert.equal(keeper.stats.goals, 0, 'the contact itself is not a goal');
+            assert.equal(ball.vel.x > 0, through);
+          }
+          if (keeper.state === 'recover') break;
+        }
+        assert.equal(rolls, 1);
+        assert.equal(keeper.stats.ultimateBlocks, Number(!through));
+        assert.equal(keeper.stats.ultimateBreakthroughs, Number(through));
+        assert.equal(keeper.stats.goals, Number(through));
+        if (through) assert.ok(launchSpeed > 4.5 + (1 - ratio) * 2.5);
+        shot.cancel();
+        assert.equal(shot.activationDistance, null);
+      }
+    }
+  }
+});
+
+test('a breakthrough from either wing keeps playing to the net and the keeper retrieves the goal', async () => {
+  for (const map of [parkMap, kampungMap]) {
+    for (const side of [-1, 1]) {
+      const { keeper, ball, player, shot, tick } = await createMatch(map, 1, () => 0.7);
+      const d = shot.radius / 2;
+      const x = map.field.halfLength - d * 0.8;
+      player.place(x, side * d * 0.6, Math.atan2(0.8, -side * 0.6));
+      ball.pos.set(x + 0.48, ball.R, side * (d - 0.6) * 0.6);
+      assert.ok(shot.request(true));
+      assert.equal(shot.breakthroughChance, 0.75);
+      let splashX = null;
+      shot.onSplash = () => { splashX = shot.position.x; };
+      const path = new Set();
+      for (let i = 0; i < 20 * 12 && !keeper.stats.throws; i++) {
+        tick(20);
+        path.add(keeper.state);
+      }
+      assert.equal(keeper.stats.ultimateBreakthroughs, 1);
+      assert.equal(keeper.stats.goals, 1);
+      assert.equal(keeper.stats.saves, 0);
+      assert.ok(splashX > map.field.halfLength);
+      for (const state of ['knockback', 'recover', 'retrieve_goal', 'pickup', 'throw']) assert.ok(path.has(state), state);
+    }
+  }
 });
