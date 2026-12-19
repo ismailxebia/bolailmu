@@ -59,7 +59,7 @@ export function createGrass(shared, quality, opts = {}) {
   });
 
   const uniforms = {
-    ...pickUniforms(shared, [...GROUND_UNIFORM_NAMES, 'uNoGrass', 'uNoGrassCount', 'uTime', 'uWind']),
+    ...pickUniforms(shared, [...GROUND_UNIFORM_NAMES, 'uNoGrass', 'uNoGrassCount', 'uTime', 'uWind', 'uPaint']),
     // width, field height, park height, widen-at-distance
     uBlade: { value: new THREE.Vector4(quality.bladeWidth, bladeH[0], bladeH[1], 1.7) },
     // near, far, min density
@@ -79,6 +79,7 @@ uniform float uTime;
 uniform vec4 uWind;
 uniform vec4 uBlade;
 uniform vec4 uLod;
+uniform float uPaint;
 varying vec3 vGrassColor;
 #define GSAMPLE(t, uv) textureLod(t, uv, 0.0)
 ${GROUND_PARS}
@@ -95,6 +96,9 @@ ${GRASS_MASK_PARS}`
     float wear;
     vec4 pm;
     vec3 albedo = grassAlbedo(root, wear, pm);
+    // watercolour (uPaint): blades gather into clumps (~0.4 m) that lean one
+    // way and share one tint, so the lawn reads as brush strokes, not blades
+    vec4 clump = GSAMPLE(uNoise, root * 0.6 + 0.37);
     float mask = grassMask(root) * smoothstep(0.25, 0.65, pm.a) * step(0.2, riverDist(root));
     float inField = step(abs(root.x), uField.x + 1.2) * step(abs(root.y), uField.y + 1.2);
     // pitch: an even carpet of standing blades; verges: longer wild grass
@@ -113,11 +117,14 @@ ${GRASS_MASK_PARS}`
     vec2 f = vec2(cos(yaw), sin(yaw));
     vec2 wv = vec2(f.y, -f.x);
     // collapse fully when height is ~0 so no flat slivers z-fight the ground
-    float width = uBlade.x * (0.7 + 0.6 * aParams.y) * widen * smoothstep(0.0, 0.03, hgt);
+    float width = uBlade.x * (0.7 + 0.6 * aParams.y) * widen * smoothstep(0.0, 0.03, hgt) * (1.0 + 0.5 * uPaint);
 
     float bAng = hash12(root * 3.17) * 6.2831;
     vec2 bendDir = vec2(cos(bAng), sin(bAng));
     float bend = 0.12 + 0.4 * aParams.z;
+    float cAng = clump.g * 12.566 + clump.a * 3.0;
+    bendDir = normalize(mix(bendDir, vec2(cos(cAng), sin(cAng)), uPaint * 0.85));
+    bend = mix(bend, 0.26 + 0.3 * clump.b + 0.08 * aParams.z, uPaint);
 
     vec2 wdir = uWind.xy;
     float gust = GSAMPLE(uNoise, (root - wdir * uTime * 2.6) * 0.031).r;
@@ -143,13 +150,14 @@ ${GRASS_MASK_PARS}`
     pos.y = hgt * t * mix(1.0, sqrt(1.0 - L * L), t);
     bladeLocal = pos - tileOrigin;
 
-    objectNormal = normalize(vec3(0.0, 1.0, 0.0) + vec3(f.x, 0.0, f.y) * 0.25 + vec3(lean.x, 0.0, lean.y) * 0.35);
+    objectNormal = normalize(vec3(0.0, 1.0, 0.0) + vec3(f.x, 0.0, f.y) * 0.25 * (1.0 - 0.7 * uPaint) + vec3(lean.x, 0.0, lean.y) * 0.35 * (1.0 - 0.6 * uPaint));
 
     float lm = (1.0 - smoothstep(-0.01, 0.025, lineD)) * (1.0 - wear * 0.5) * lineFade(root);
     vec3 col = mix(albedo, uLineColor, lm * mix(0.92, 0.72, density));
-    col *= 0.8 + 0.4 * aParams.w;
+    col *= 0.8 + 0.4 * mix(aParams.w, smoothstep(0.2, 0.8, clump.r), uPaint * 0.85);
     // flattened blades are lit along their whole length: a lighter, silvery path
-    col *= mix(mix(0.42, 1.0, smoothstep(0.0, 0.95, t)), 1.0, press);
+    // (painted: a lighter root, the blades merge into one wash)
+    col *= mix(mix(mix(0.42, 0.74, uPaint), 1.0, smoothstep(0.0, 0.95, t)), 1.0, press);
     col *= mix(vec3(1.0), vec3(1.16, 1.12, 0.86), t2 * (1.0 - lm));
     col *= 1.0 + gust * 0.14 * t * uWind.z;
     col *= mix(vec3(1.0), vec3(1.5, 1.45, 1.14), press);
@@ -164,7 +172,7 @@ ${GRASS_MASK_PARS}`
       .replace('#include <common>', '#include <common>\nvarying vec3 vGrassColor;')
       .replace('#include <color_fragment>', 'diffuseColor.rgb = vGrassColor;');
   };
-  mat.customProgramCacheKey = () => 'park-grass-v8';
+  mat.customProgramCacheKey = () => 'park-grass-v9';
 
   // ---- tiles -------------------------------------------------------------
   const group = new THREE.Group();

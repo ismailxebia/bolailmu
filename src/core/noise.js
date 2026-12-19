@@ -4,16 +4,18 @@ import { mulberry32 } from './random.js';
 // Tileable fBm value noise, baked into an RGBA texture (4 independent fields).
 // Sampled by the ground and grass shaders at several scales — much cheaper
 // than evaluating noise per vertex/fragment.
-function tileableFbm(size, seed) {
+const DEFAULT_OCTAVES = [
+  { cells: 4, amp: 1.0 },
+  { cells: 8, amp: 0.55 },
+  { cells: 16, amp: 0.3 },
+  { cells: 32, amp: 0.16 },
+  { cells: 64, amp: 0.08 },
+];
+
+// returns size*size values in 0..1; octaves: [{ cells, amp }] (cells divide size)
+export function tileableFbm(size, seed, octaves = DEFAULT_OCTAVES) {
   const rand = mulberry32(seed);
   const out = new Float32Array(size * size);
-  const octaves = [
-    { cells: 4, amp: 1.0 },
-    { cells: 8, amp: 0.55 },
-    { cells: 16, amp: 0.3 },
-    { cells: 32, amp: 0.16 },
-    { cells: 64, amp: 0.08 },
-  ];
   const fade = (t) => t * t * t * (t * (t * 6 - 15) + 10);
   for (const { cells, amp } of octaves) {
     const lattice = new Float32Array(cells * cells);

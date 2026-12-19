@@ -10,9 +10,10 @@ import { CameraRig, MODES } from './camera/cameraRig.js';
 import { ShotCamera } from './camera/shotCamera.js';
 import { SharkShot } from './game/sharkShot.js';
 import { createSharkEffect } from './game/sharkEffect.js';
+import { createPuddles } from './game/puddles.js';
 import { createCutIn } from './ui/cutIn.js';
 import { createEnergyMeter } from './ui/energy.js';
-import { createPost } from './post/postfx.js';
+import { createPost, STYLE_NAMES } from './post/postfx.js';
 import { tagScene } from './post/tags.js';
 import { createHud } from './ui/hud.js';
 import { Ambience } from './audio/ambience.js';
@@ -130,6 +131,7 @@ async function init(saved = {}) {
   player.onBallLost = cancelShotForLoss;
   const shotCamera = new ShotCamera();
   const drawShot = createSharkEffect(scene, shared, env.skyUniforms, quality);
+  const puddles = createPuddles(scene, shared, env.skyUniforms, quality, bounds);
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
   const trail = createTrail(renderer, shared, {
     rect: map.trailRect,
@@ -139,7 +141,10 @@ async function init(saved = {}) {
   ambience.setMap?.(map.id);
   shot.onTear = () => ambience.cutIn();
   shot.onLaunch = () => ambience.surge();
-  shot.onSplash = () => ambience.surge(true);
+  shot.onSplash = () => {
+    ambience.surge(true);
+    puddles.spawn(shot);
+  };
   keeper.onImpact = (kind) => ambience.glove(kind);
   keeper.onGoal = () => ambience.goalNet();
   const birds = createBirds({ colliders, bounds, ambience, area: map.birdArea });
@@ -209,13 +214,13 @@ async function init(saved = {}) {
   // looks the same as 4x and costs ~1.5 ms less per frame
   const msaa = params.has('msaa') || pixelRatio < 1.75 ? quality.msaa : Math.min(2, quality.msaa);
   const post = createPost(renderer, scene, camera, { ...quality, msaa });
-  // art style: 'normal' or 'anime' (?style=anime), kept across map switches
+  // art style: 'normal', 'anime' or 'watercolor' (?style=...), kept across map switches
   const startStyle = saved.style || params.get('style');
   const setStyle = (name, instant = false) => {
     env.setStyle(name, instant);
     post.setStyle(name, instant);
   };
-  setStyle(startStyle === 'anime' ? 'anime' : 'normal', true);
+  setStyle(STYLE_NAMES.includes(startStyle) ? startStyle : 'normal', true);
   const glowDir = new THREE.Vector3();
   env.hooks.onApply = (s) => {
     renderer.toneMappingExposure = s.exposure;
@@ -227,6 +232,7 @@ async function init(saved = {}) {
     post.grade.uniforms.uHighTint.value.copy(s.highTint);
     post.grade.uniforms.uLift.value.copy(s.lift);
     post.grade.uniforms.uSaturation.value = s.saturation;
+    post.water.uniforms.uNight.value = s.night;
     world.onEnv?.(s);
   };
 
@@ -359,6 +365,7 @@ async function init(saved = {}) {
     opponentCharacter,
     input,
     shot,
+    puddles,
     trail,
     birds,
     world,
@@ -457,6 +464,7 @@ async function init(saved = {}) {
     duel.endFrame();
     shot.update(realDt, dt);
     drawShot(shot, renderer.domElement.height);
+    puddles.update(realDt, player, ball);
     meter(shot);
     birdCtx.focus = rig.shadowFocus;
     if (worldDt > 0) birds.update(worldDt, birdCtx);
@@ -477,6 +485,7 @@ async function init(saved = {}) {
       const radius = shot.stage === 'flight' ? 0.87 : 0.87 + shot.age * 2.75;
       stamps.push({ x: shot.position.x, z: shot.position.z, radius, strength: 1, outward: 1 });
     }
+    puddles.stamps(stamps);
     birds.stamps(stamps);
     if (worldDt > 0) trail.update(worldDt, stamps);
     shared.uActor.value.set(player.pos.x, player.pos.z, 0.42, 0.3);

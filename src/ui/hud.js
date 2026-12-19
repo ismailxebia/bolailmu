@@ -29,10 +29,12 @@ const TIMES = {
 const STYLES = {
   normal: { label: 'Normal' },
   anime: { label: 'Anime' },
+  watercolor: { label: 'Cat Air' },
 };
+const STYLE_ORDER = ['normal', 'anime', 'watercolor'];
 
 // maps: [{ id, label }], onMap(id) switches the world (rebuilt from scratch)
-// style: 'normal' | 'anime', onStyle(name) switches the art style
+// style: 'normal' | 'anime' | 'watercolor', onStyle(name) switches the art style
 export function createHud({ rig, env, ambience, modes, presetOrder, signal, maps = [], mapId = null, onMap = null, style = 'normal', onStyle = null }) {
   const on = { signal };
   const $ = (id) => document.getElementById(id);
@@ -56,12 +58,12 @@ export function createHud({ rig, env, ambience, modes, presetOrder, signal, maps
   const setStyleLabel = (name) => {
     if (!styleBtn) return;
     styleBtn.innerHTML = `${ICONS.brush}<span>${STYLES[name].label}</span>`;
-    styleBtn.setAttribute('aria-pressed', name === 'anime' ? 'true' : 'false');
+    styleBtn.setAttribute('aria-pressed', name !== 'normal' ? 'true' : 'false');
     styleBtn.hidden = !onStyle;
   };
   const toggleStyle = () => {
     if (!onStyle) return;
-    curStyle = curStyle === 'anime' ? 'normal' : 'anime';
+    curStyle = STYLE_ORDER[(STYLE_ORDER.indexOf(curStyle) + 1) % STYLE_ORDER.length];
     onStyle(curStyle);
     setStyleLabel(curStyle);
   };

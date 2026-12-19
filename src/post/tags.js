@@ -26,7 +26,7 @@ const SOFT = new Set([
 ]);
 // one shared id, so terrain pieces never outline each other
 const TERRAIN = new Set(['ground', 'river-banks', 'dikes', 'paving', 'sidewalk', 'street-ground']);
-const TERRAIN_ID = 1;
+export const TERRAIN_ID = 1;
 
 const PATCHED = new WeakMap(); // material -> tag uniform
 

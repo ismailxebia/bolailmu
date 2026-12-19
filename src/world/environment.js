@@ -124,6 +124,31 @@ export const ANIME_PRESETS = {
   },
 };
 
+// "Cat air" (watercolour) style: lighter, airier washes. Shadows are cool
+// violet glazes instead of dark grey, darks are lifted (paint over paper never
+// reaches black) and the shadow edges are soft, as if painted wet.
+export const WATERCOLOR_PRESETS = {
+  day: {
+    exposure: 1.42,
+    shadowTint: [0.86, 0.88, 1.16],
+    highTint: [1.05, 1.03, 0.96],
+    lift: [0.016, 0.018, 0.03],
+    saturation: 1.08,
+  },
+  golden: {
+    exposure: 1.42,
+    shadowTint: [0.88, 0.84, 1.14],
+    highTint: [1.12, 1.03, 0.88],
+    lift: [0.018, 0.016, 0.03],
+    saturation: 1.1,
+  },
+  night: {
+    shadowTint: [0.8, 0.88, 1.3],
+    lift: [0.02, 0.026, 0.06],
+    saturation: 0.98,
+  },
+};
+
 const SKY_VERT = /* glsl */ `
 varying vec3 vDir;
 void main() {
@@ -233,6 +258,8 @@ export function createEnvironment(scene, quality, shared, overrides = null) {
   // anime style: the map's moods with the anime pushes on top
   const animePresets = {};
   for (const k of Object.keys(presets)) animePresets[k] = { ...presets[k], ...(ANIME_PRESETS[k] || {}) };
+  const waterPresets = {};
+  for (const k of Object.keys(presets)) waterPresets[k] = { ...presets[k], ...(WATERCOLOR_PRESETS[k] || {}) };
   const sun = new THREE.DirectionalLight(0xffffff, 3);
   sun.castShadow = true;
   sun.shadow.mapSize.set(quality.shadowMapSize, quality.shadowMapSize);
@@ -333,16 +360,20 @@ export function createEnvironment(scene, quality, shared, overrides = null) {
 
   function setPreset(name, instant = false) {
     targetName = name;
-    target = (style === 'anime' ? animePresets : presets)[name];
+    target = (style === 'anime' ? animePresets : style === 'watercolor' ? waterPresets : presets)[name];
     if (instant) applyPreset(target, 1);
   }
 
-  // 'normal' | 'anime'
+  // 'normal' | 'anime' | 'watercolor'
   function setStyle(name, instant = false) {
-    style = name === 'anime' ? 'anime' : 'normal';
-    sun.shadow.radius = style === 'anime' ? Math.max(1, quality.shadowRadius * 0.5) : quality.shadowRadius;
+    style = name === 'anime' || name === 'watercolor' ? name : 'normal';
+    sun.shadow.radius =
+      style === 'anime' ? Math.max(1, quality.shadowRadius * 0.5) : style === 'watercolor' ? quality.shadowRadius * 1.3 : quality.shadowRadius;
     setPreset(targetName, instant);
-    if (instant) skyUniforms.uAnime.value = style === 'anime' ? 1 : 0;
+    if (instant) {
+      skyUniforms.uAnime.value = style === 'anime' ? 1 : 0;
+      if (shared.uPaint) shared.uPaint.value = style === 'watercolor' ? 1 : 0;
+    }
   }
   setPreset('day', true);
 
@@ -360,6 +391,11 @@ export function createEnvironment(scene, quality, shared, overrides = null) {
     const ag = style === 'anime' ? 1 : 0;
     const au = skyUniforms.uAnime;
     au.value += Math.sign(ag - au.value) * Math.min(Math.abs(ag - au.value), dt / 0.6);
+    if (shared.uPaint) {
+      const pg = style === 'watercolor' ? 1 : 0;
+      const pu = shared.uPaint;
+      pu.value += Math.sign(pg - pu.value) * Math.min(Math.abs(pg - pu.value), dt / 0.6);
+    }
 
     const d = state.sunDir;
     xAxis.crossVectors(worldUp, d).normalize();

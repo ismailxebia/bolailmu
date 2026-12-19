@@ -446,7 +446,9 @@ export function dressHead(body, skeleton) {
     list.forEach((x) => x.dispose());
     const m = new THREE.Mesh(g, mats[k]);
     m.name = 'player-' + k;
+    // Ears and nose stick out of the head: they must take its shadow too.
     m.castShadow = k === 'skin';
+    m.receiveShadow = true;
     frame.add(m);
     meshes.push(m);
   }
