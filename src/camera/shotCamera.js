@@ -29,6 +29,12 @@ export class ShotCamera {
     const push = smoothstep(shot.holdTime, 0, CUT_IN_TIME) * (1 - smoothstep(shot.travel, 0, 3.6));
     const breakWave = exit ? smoothstep(shot.age, 0, 0.53) : 0;
     const dir = shot.dir;
+    // Push into the gloves while the keeper resists. Pan out over the
+    // knockback instead of snapping three metres to the net in two frames.
+    const clash = shot.clash;
+    const release = shot.releaseAge;
+    const close = clash && clash.releasedAt !== 0
+      ? smoothstep(clash.age, 0, 0.23) * (1 - smoothstep(release, 0, 0.34)) : 0;
     // Truck alongside the shark. For shots into the depth of the pitch,
     // arc to a three-quarter profile so both fins and the ball stay visible.
     const side = dir.x < 0 ? -1 : 1;
@@ -38,15 +44,22 @@ export class ShotCamera {
     const approach = shot.player.strikeSide === side ? 0.5 : -0.4;
     const profile = lerp(approach * (1 - push * 0.56), -0.1, smoothstep(shot.travel, 0, 3.1));
     const arc = lerp(profile, 0.08, smoothstep(shot.travel, 3.1, 6)) - 0.76 * nearNet * Math.abs(dir.x) * chase;
-    const turn = (-side * Math.asin(dir.z) + side * arc) * amount;
-    const pitch = lerp(degToRad(rig.cur.pitch), lerp(0.268 - 0.059 * push, 0.255, chase) + 0.14 * breakWave, amount);
+    // On the near wing the tracking arc can put the eye behind the
+    // near post. Stay pitch-side through the collision and the rebound.
+    const track = -Math.asin(dir.z) + arc;
+    const pitchSide = smoothstep(Math.abs(shot.position.x), goal.halfLength - 6, goal.halfLength - 1.7);
+    const fieldView = lerp(track, Math.min(track, -0.48), pitchSide * chase);
+    const gloves = THREE.MathUtils.clamp(-Math.asin(dir.z) - 0.25, -1.16, -0.18);
+    const turn = side * lerp(fieldView, gloves, close * (1 - smoothstep(release, 0, 0.21))) * amount;
+    const pitch = lerp(degToRad(rig.cur.pitch), lerp(0.268 - 0.059 * push, 0.255, chase) + 0.14 * breakWave - 0.073 * close, amount);
     // Leave room for the orbit on both sides, with a little extra headroom
     // for the strip of artwork on narrow screens.
     this.wide = cam.aspect >= 1.23;
-    const space = amount * (1 - smoothstep(shot.travel, 0, 3.5));
+    const space = amount * (1 - smoothstep(shot.travel, 0, 3.5)) * (1 - close);
     const poseHeight = this.wide ? Math.max(3.02 - 0.22 * push, 3.92 / cam.aspect)
       : Math.max(3.61 - 0.15 * push, (2.78 - 0.23 * push) / cam.aspect);
-    const height = lerp(poseHeight, Math.max(3.7, 6.2 / cam.aspect), chase) + 1.55 * breakWave;
+    const normalHeight = lerp(poseHeight, Math.max(3.7, 6.2 / cam.aspect), chase) + 1.55 * breakWave;
+    const height = lerp(normalHeight, Math.max(2.48, 3.12 / cam.aspect), close);
     // Widen the lens on portrait screens instead of pulling the camera
     // behind the trees around the pitch.
     const fov = Math.max(this.fov, THREE.MathUtils.radToDeg(2 * Math.atan(height / 20)));
@@ -64,6 +77,10 @@ export class ShotCamera {
     const followThrough = 1.4 * smoothstep(shot.travel, 0.65, 4.1) * (1 - smoothstep(shot.travel, 4.1, 8.25));
     this.target.copy(shot.position).addScaledVector(dir, -(lerp(0.44, 1.08, chase) + followThrough) * (1 - 0.85 * breakWave));
     this.target.y += lerp(0.72, 0.33, chase) + 0.23 * breakWave;
+    if (close > 0) {
+      this.target.lerp(clash.point, close).addScaledVector(dir, close * (-0.12 + 0.92 * smoothstep(release, 0, 0.21)));
+      this.target.y += 0.49 * close;
+    }
     this.focus.lerpVectors(rig.shadowFocus, this.target, amount);
     this.eye.set(Math.sin(turn) * Math.cos(pitch), Math.sin(pitch), Math.cos(turn) * Math.cos(pitch));
     cam.position.copy(this.focus).addScaledVector(this.eye, distance);

@@ -19,7 +19,7 @@ export function createSharkEffect(scene, shared, sky, quality) {
     uSunColor: sky.uSunColor, uSunDir: sky.uSunDir,
     uCharge: { value: 0 }, uLaunch: { value: 0 }, uPivot: { value: new THREE.Vector2() },
     uTime: { value: 0 }, uLength: { value: 0 }, uSheetLength: { value: 0 }, uRise: { value: 0 },
-    uBurst: { value: 0 }, uFade: { value: 1 }, uPhase: { value: 0 }, uPixels: { value: 1 },
+    uPressure: { value: 0 }, uRelease: { value: 0 }, uBurst: { value: 0 }, uFade: { value: 1 }, uPhase: { value: 0 }, uPixels: { value: 1 },
   };
   function part(name, geometry, order, paired = false) {
     const dorsal = name === 'fin' || name === 'orbit';
@@ -59,6 +59,9 @@ export function createSharkEffect(scene, shared, sky, quality) {
   const seeds = Float32Array.from({ length: (low ? 340 : 920) * 3 }, rand);
   sprayGeo.setAttribute('position', new THREE.BufferAttribute(seeds, 3));
   const spray = part('spray', sprayGeo, 7);
+  const impact = part('impact', new THREE.PlaneGeometry(1, 1), 8);
+  impact.material.side = THREE.FrontSide;
+  const glovePoint = new THREE.Vector3();
 
   // All geometry and uniforms live for one map. Idle costs zero draw calls.
   return function update(shot, pixels) {
@@ -70,6 +73,18 @@ export function createSharkEffect(scene, shared, sky, quality) {
     group.rotation.y = -Math.atan2(shot.dir.z, shot.dir.x);
     const burst = end ? Math.min(1, shot.age / 0.89) : 0;
     u.uTime.value = wind ? shot.age : shot.windTime + shot.flightTime + (end ? shot.age : 0);
+    // A single small billboard stays at the gloves when the fin breaks free.
+    const clash = shot.clash;
+    const release = shot.releaseAge / 0.21;
+    impact.visible = !!clash && clash.releasedAt !== 0 && release < 1;
+    u.uPressure.value = shot.pressure;
+    u.uRelease.value = release;
+    if (impact.visible) {
+      if (shot.resisting) glovePoint.copy(shot.position);
+      const dx = glovePoint.x - shot.position.x;
+      const dz = glovePoint.z - shot.position.z;
+      impact.position.set(dx * shot.dir.x + dz * shot.dir.z, glovePoint.y, dz * shot.dir.x - dx * shot.dir.z);
+    }
     // Fit the whole dorsal between the ball and the swinging boot. A sprint
     // leaves less room than a standing shot at the same travel distance.
     const runner = shot.player.pos;
@@ -101,6 +116,6 @@ export function createSharkEffect(scene, shared, sky, quality) {
     bow.visible = fin.visible && !launching;
     crown.visible = burst > 0 && burst < 0.88;
     spray.visible = burst < 1;
-    sprayGeo.setDrawRange(0, Math.floor(seeds.length / 3 * (wind ? (charge > 0 ? 0.46 : 0.16) : end ? 1 : 0.56)));
+    sprayGeo.setDrawRange(0, Math.floor(seeds.length / 3 * (wind ? (charge > 0 ? 0.46 : 0.16) : end || shot.resisting ? 1 : 0.56)));
   };
 }

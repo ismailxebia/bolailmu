@@ -3,6 +3,7 @@ import * as THREE from 'three';
 // Leave room beyond the activation radius for the last stride and net depth.
 export const SHARK_RANGE = 24;
 export const SHARK_SPEED = 38; // m/s, ground drive
+const RESIST_TIME = 0.40; // real seconds from glove contact to release
 // Times on the real-time clock. Stop the kick at the top of the backswing
 // before the instep starts travelling toward the ball (animation seconds).
 const POSE_TIME = 0.18;
@@ -32,6 +33,7 @@ export class SharkShot {
     this.windTime = 0;
     this.flightTime = 0;
     this.travel = 0;
+    this.clash = null;
     this.cinematic = false;
   }
 
@@ -103,8 +105,22 @@ export class SharkShot {
     return this.holdTime / CUT_IN_TIME + 0.1 * clamp((kickTime - POSE_TIME) / (KICK_HIT - POSE_TIME), 0, 1);
   }
 
+  // Keep the same flight and real-time shader clock through the save.
+  // Only the ball is constrained. The keeper and the release run at 1x.
+  get resisting() {
+    return this.clash?.releasedAt === null;
+  }
+
+  get pressure() {
+    return this.resisting ? Math.min(1, this.clash.age / RESIST_TIME) : 0;
+  }
+
+  get releaseAge() {
+    return this.clash && !this.resisting ? this.clash.age - this.clash.releasedAt : 0;
+  }
+
   get rate() {
-    if (!this.cinematic) return 1;
+    if (!this.cinematic || this.clash) return 1;
     if (this.stage === 'windup') {
       if (this.holdTime >= CUT_IN_TIME) return 0.48;
       const t = this.player.character.kickTime;
@@ -182,6 +198,7 @@ export class SharkShot {
     if (this.player.kickQueue?.target === this.target) this.player.kickQueue = null;
     this.stage = 'idle';
     this.cinematic = false;
+    this.clash = null;
     this.activationDistance = null;
     this.age = this.flightTime = this.travel = 0;
     this.holdTime = this.windTime = 0;
@@ -203,6 +220,7 @@ export class SharkShot {
       return;
     }
     this.age += realDt;
+    if (this.clash) this.clash.age += realDt;
     if (this.stage === 'windup') {
       this.position.copy(ball.pos);
       this.windTime = this.age;
@@ -215,6 +233,7 @@ export class SharkShot {
       this.flightTime = this.age;
       this.position.copy(ball.impact || ball.pos);
       this.travel = this.position.distanceTo(this.origin);
+      if (this.resisting) return;
       // Leave the splash where the water stopped. The ball keeps rolling.
       if (ball.impact || this.travel >= SHARK_RANGE || ball.vel.dot(this.dir) < 1) {
         if (this.travel > SHARK_RANGE) {

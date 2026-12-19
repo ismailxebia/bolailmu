@@ -2,7 +2,7 @@
 // drive every surface. No screen copy, reflection camera or full-screen pass.
 const common = /* glsl */ `
 uniform sampler2D uNoise;
-uniform float uTime, uLength, uRise, uBurst, uFade;
+uniform float uTime, uLength, uRise, uBurst, uFade, uPressure;
 varying vec3 vLocal, vWorld;
 varying vec2 vUv;
 const float TAU = 6.2831853;
@@ -292,6 +292,11 @@ void main() {
     emerged = smoothstep(0., 0.65, uLength - d);
     p.y *= uRise;
   }
+  // As the gloves resist, the crest bunches up over the nose.
+  float load = uPressure * (0.85 + 0.15 * sin(uTime * 38.));
+  p.x *= 1. - 0.14 * load;
+  p.y *= 1. + 0.13 * load;
+  p.z *= 1. + 0.32 * load;
   // The impact runs from nose to tail. Water folds forward, then tears off.
   float breakAt = smoothstep(d * 0.042, 0.36 + d * 0.042, uBurst);
   p.x += breakAt * (0.5 * d + p.y * 0.52 + wav.g * 0.65);
@@ -316,6 +321,9 @@ void main() {
   float core = (1. - edge) * (1. - waterline);
   c *= mix(1., 0.62, core);
   c += vec3(0.18, 0.93, 1.24) * edge * (0.35 + n.b);
+  // Caustic bands run into the stationary leading edge.
+  float surge = smoothstep(0.52, 1., sin(d * 9. + uTime * 24. + n.g * 3. - vLocal.y * 5.));
+  c += vec3(0.13, 0.88, 1.6) * uPressure * (surge + edge);
   float opacity = smoothstep(0., 0.14, dissolve) * smoothstep(0.035, 0.114, vLocal.y);
   gl_FragColor = vec4(c, opacity * (0.8 + 0.16 * edge) * (vPart == 1. ? 0.72 : 1.));
 }
@@ -383,7 +391,7 @@ void main() {
 // A single buffer of deterministic seeds drives the coil at the boot, the
 // split spray and finally the jets erupting from the collapsing fin.
 export const sprayVertex = current + /* glsl */ `
-uniform float uTime, uPixels, uBurst, uLength, uRise, uLaunch;
+uniform float uTime, uPixels, uBurst, uLength, uRise, uLaunch, uPressure;
 uniform int uPhase;
 varying float vA, vSeed;
 varying vec2 vAxis;
@@ -425,6 +433,15 @@ void main() {
     velocity = vec3(-3., lift * 4.0 * (1. - 2. * life), signZ * 1.7);
     alpha = smoothstep(0., 0.52, uLength - d) * uRise;
     size *= 0.78;
+    if (uPressure > 0. && position.x > 0.56) {
+      // Redirect the extra spray up and back off the keeper's palms.
+      float jet = 0.33 + position.z * 0.95;
+      p.xz = vec2(-0.06 - life * jet, signZ * life * 1.24);
+      p.y = 0.12 + life * (1. - life) * (2.2 + 3.1 * fract(position.y * 9.));
+      velocity = vec3(-jet, 3.6 * (1. - 2. * life), signZ * 1.24);
+      alpha = 0.85 * smoothstep(0., 0.24, uPressure);
+      size *= 0.76;
+    }
     if (uLaunch >= 0.) {
       // Water thrown from the boot, before the dorsal surfaces.
       float t = clamp((uLaunch - position.x * 0.32) * 1.45, 0., 1.);
@@ -464,5 +481,62 @@ void main() {
   vec3 c = mix(vec3(0.004, 0.21, 0.69), vec3(0.97, 1.67, 2.03), fract(vSeed * 7.));
   c += 1.7 * glint + 0.45 * smoothstep(0.3, 0.86, r);
   gl_FragColor = vec4(c, vA * (1. - smoothstep(0.62, 1., r)));
+}
+`;
+
+// Camera-facing ink strokes at the point of resistance. Depth testing and
+// the open centre preserve the silhouette of the ball and both gloves.
+export const impactVertex = /* glsl */ `
+varying vec2 vStroke;
+void main() {
+  vStroke = position.xy * 2.;
+  vec4 eye = modelViewMatrix * vec4(0., 0., 0., 1.);
+  eye.xy += vStroke * 1.28;
+  eye.z += 0.16;
+  gl_Position = projectionMatrix * eye;
+}
+`;
+export const impactFragment = /* glsl */ `
+varying vec2 vStroke;
+uniform float uPressure, uRelease;
+void main() {
+  vec2 q = vStroke;
+  float r = length(q);
+  if (r < 0.084 || r > 1.) discard;
+  float a = atan(q.y, q.x);
+  float load = uPressure;
+  float burst = uRelease;
+  float pulse = sin(14. * load);
+  float angle = a + 0.09 * load + 0.16 * burst;
+  // Tapered, staggered rays, half cool white and half deep blue.
+  float sector = angle * (37. / 6.2831853);
+  float seed = fract(sin(mod(floor(sector), 37.) * 37.7) * 179.13);
+  float lengthRay = 0.21 + seed * seed * (0.43 + 0.21 * load) + 0.31 * burst;
+  float start = 0.11 + 0.09 * seed + 0.24 * burst;
+  float t = (r - start) / max(0.01, lengthRay - start);
+  float width = (0.05 + 0.19 * seed) * (1. - t);
+  float edge = abs(fract(sector + 0.06 * sin(18. * r + a * 4.)) - 0.5);
+  float aa = max(fwidth(edge), 0.012);
+  float rays = (1. - smoothstep(width - aa, width + aa, edge))
+    * smoothstep(0., 0.21, t) * (1. - smoothstep(0.67, 1., t));
+  // A broken crest spirals inward, then tears outward on release.
+  float radius = 0.12 + (1. - load) * 0.11 + 0.6 * burst + 0.012 * pulse;
+  float arc = sin(3. * a - 9. * (load + burst)) + 0.42 * cos(7. * a + 12. * load);
+  float d = abs(r - radius - 0.012 * arc - 0.004 * sin(19. * a + 21. * load));
+  float ring = (1. - smoothstep(0.003, 0.019 + fwidth(r), d)) * smoothstep(-0.72, 0.35, arc);
+  float glow = max(0., 1. - abs(r - radius) * 7.);
+  // A few branching, angular streaks of gold separate the pressure
+  // front from the white foam in bright daylight.
+  float kink = abs(fract(r * 6. + 0.4 * sin(a * 9. + 11. * load)) - 0.5);
+  float line = abs(fract(a * (9. / 6.2831853) + 0.54 * kink + 0.18 * load) - 0.5) * r;
+  float spark = (1. - smoothstep(0.003, 0.011 + fwidth(line), line))
+    * (1. - smoothstep(0.17, 0.52 + 0.15 * sin(5. * a), r))
+    * smoothstep(0.05, 0.5, load);
+  float alpha = max(max(rays, ring), spark) + 0.35 * glow * glow;
+  alpha *= smoothstep(0.084, 0.13, r) * (1. - smoothstep(0.28, 1., burst));
+  vec3 ink = mix(vec3(0.003, 0.24, 0.83), vec3(0.06, 1., 1.64), seed);
+  vec3 col = mix(ink, vec3(1.33, 1.83, 2.), max(ring, rays * (1. - t)));
+  col = mix(col, vec3(2.3, 0.68, 0.025), spark);
+  gl_FragColor = vec4(col, min(1., alpha));
 }
 `;

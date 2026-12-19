@@ -205,7 +205,7 @@ export class Goalkeeper {
   }
 
   get holdingBall() {
-    return this.state === 'gather' || this.state === 'hold' || (this.state === 'throw' && !this.throwReleased) || (this.state === 'pickup' && this.stateTime > 0.22);
+    return this.state === 'resist' || this.state === 'gather' || this.state === 'hold' || (this.state === 'throw' && !this.throwReleased) || (this.state === 'pickup' && this.stateTime > 0.22);
   }
 
   get inGoalZone() {
@@ -591,6 +591,61 @@ export class Goalkeeper {
     }
   }
 
+  _resolveShark(ball, shot) {
+    const { through, sideBias, relSpeed, isFingertipGraze, radius } = shot.clash;
+    shot.clash.releasedAt = shot.clash.age;
+    const contactPos = this._ballSnap.copy(ball.pos);
+    if (through) {
+      const power = (shot.breakthroughChance - 0.5) * 2;
+      // Let it slip off one glove. The keeper rolls the other way,
+      // leaving a lane for the ball instead of clipping through his hips.
+      const dx = this.field.halfLength - contactPos.x;
+      const crossZ = contactPos.z + dx * shot.dir.z / Math.max(shot.dir.x, 0.001);
+      // Leave a shot already headed for a corner on its original line.
+      const room = this.field.goalHalfWidth - Math.abs(crossZ);
+      const slip = (Math.sign(shot.dir.z) || sideBias) * smooth(0.32, 1.2, room);
+      // Restore the full ground drive, keeping its small sideways deflection.
+      ball.kick(shot.dir.x, shot.dir.z + slip * 0.37 * shot.dir.x, SHARK_SPEED, 0.65);
+      this.stats.ultimateBreakthroughs++;
+      this._startKnockback(Math.max(0.6, shot.dir.x), shot.dir.z * 0.52 - slip * 0.26,
+        lerp(4.8, 7.6, power), sideBias, true);
+      this.diveVy = lerp(1.8, 2.35, power);
+      this.drivenBack = true;
+      this.onImpact?.('ultimate_breakthrough', contactPos, relSpeed);
+    } else if (isFingertipGraze) {
+      // Ball blasts past/through stretched fingertips, losing power and deflecting slightly.
+      const sp = Math.hypot(ball.vel.x, ball.vel.z) * 0.62;
+      const baseAngle = Math.atan2(ball.vel.z, ball.vel.x);
+      const deflect = (contactPos.z >= this.pos.z ? 1 : -1) * 0.18;
+      ball.vel.set(Math.cos(baseAngle + deflect) * sp, 1.35, Math.sin(baseAngle + deflect) * sp);
+      ball.pos.copy(contactPos).addScaledVector(shot.dir, ball.R * 0.8);
+      ball.impact = contactPos.clone();
+      this.impactCD = 0.25;
+      this.stats.ultimateGrazes++;
+      this._startKnockback(shot.dir.x * 0.65, shot.dir.z + (contactPos.z >= this.pos.z ? 0.85 : -0.85), 4.2, sideBias, true);
+      this.onImpact?.('ultimate_graze', contactPos, relSpeed);
+    } else {
+      // Absorb most of the impulse in the fall. The ball is still live:
+      // it bounces out in front and either player can get there first.
+      const sideKick = clamp((contactPos.z - this.pos.z) * 1.4, -0.7, 0.7);
+      const parryDirX = -0.82;
+      const parryDirZ = sideKick + (Math.abs(sideKick) < 0.15 ? 0.28 * sideBias : 0);
+      const pl = Math.hypot(parryDirX, parryDirZ);
+      const parrySpeed = clamp(relSpeed * 0.095, 3.1, 3.8);
+      ball.vel.set((parryDirX / pl) * parrySpeed, 1.8, (parryDirZ / pl) * parrySpeed);
+      ball.pos.set(contactPos.x - (ball.R + radius + 0.06), Math.max(ball.R, contactPos.y), contactPos.z);
+      ball.impact = contactPos.clone();
+      this.impactCD = 0.35;
+      this.parryTimer = 0.24;
+      this.parryDir.copy(ball.vel).normalize();
+      this.stats.saves++;
+      this.stats.ultimateBlocks++;
+      this._startKnockback(shot.dir.x, shot.dir.z * 0.6 + sideKick * 0.35, 3.25, sideBias, true);
+      this.followRebound = true;
+      this.onImpact?.('ultimate_block', contactPos, relSpeed);
+    }
+  }
+
   // Swept continuous collision test against every live skeleton bone capsule.
   _collideBall(dt, ball, shot, prevBallPos) {
     if (this.throwCD > 0 || this.impactCD > 0 || this.drivenBack) return false;
@@ -600,7 +655,7 @@ export class Goalkeeper {
 
     const isShark = !!(shot && shot.stage === 'flight');
     // Never replace an existing post or net impact with a keeper roll.
-    if (isShark && ball.impact) return false;
+    if (isShark && (ball.impact || shot.clash)) return false;
     // During a deliberate pickup a trailing boot may sweep through the
     // collision margin as the keeper plants. Only gloves can claim a
     // resting ball. Incoming rollers still collide with shins normally.
@@ -664,60 +719,20 @@ export class Goalkeeper {
       const lateralOffset = Math.abs(contactPos.z - this.pos.z);
       const isFingertipGraze = (bestCap.zone === 'glove' || bestCap.zone === 'arm') && this.state === 'dive' && lateralOffset > 0.58;
       const sideBias = bestCap.side !== 0 ? bestCap.side : (contactPos.z >= this.pos.z ? -1 : 1);
-      // Resolve the contest once. An overwhelmed keeper travels with the
-      // shot, so the fin continues to the net. Only crossing the line counts.
-      const chance = shot.breakthroughChance;
-      if (this.rng() < chance) {
-        const power = (chance - 0.5) * 2;
-        const drive = lerp(6.2, 9.5, power);
-        ball.pos.copy(contactPos);
-        // Let it slip off one glove. The keeper rolls the other way,
-        // leaving a lane for the ball instead of clipping through his hips.
-        const dx = this.field.halfLength - contactPos.x;
-        const crossZ = contactPos.z + dx * shot.dir.z / Math.max(shot.dir.x, 0.001);
-        // Leave a shot already headed for a corner on its original line.
-        const room = this.field.goalHalfWidth - Math.abs(crossZ);
-        const slip = (Math.sign(shot.dir.z) || sideBias) * smooth(0.32, 1.2, room);
-        ball.vel.copy(shot.dir).multiplyScalar(drive);
-        ball.vel.z += slip * drive * 0.37 * shot.dir.x;
-        ball.vel.y = lerp(1.9, 2.6, power);
-        this.stats.ultimateBreakthroughs++;
-        this._startKnockback(Math.max(0.6, shot.dir.x), shot.dir.z * 0.52 - slip * 0.26,
-          lerp(4.8, 7.6, power), sideBias, true);
-        this.diveVy = lerp(1.8, 2.35, power);
-        this.drivenBack = true;
-        this.onImpact?.('ultimate_breakthrough', contactPos, relSpeed);
-      } else if (isFingertipGraze) {
-        // Ball blasts past/through stretched fingertips, losing power and deflecting slightly.
-        const sp = Math.hypot(ball.vel.x, ball.vel.z) * 0.62;
-        const baseAngle = Math.atan2(ball.vel.z, ball.vel.x);
-        const deflect = (contactPos.z >= this.pos.z ? 1 : -1) * 0.18;
-        ball.vel.set(Math.cos(baseAngle + deflect) * sp, 1.35, Math.sin(baseAngle + deflect) * sp);
-        ball.pos.copy(contactPos).addScaledVector(shot.dir, ball.R * 0.8);
-        ball.impact = contactPos.clone();
-        this.impactCD = 0.25;
-        this.stats.ultimateGrazes++;
-        this._startKnockback(shot.dir.x * 0.65, shot.dir.z + (contactPos.z >= this.pos.z ? 0.85 : -0.85), 4.2, sideBias, true);
-        this.onImpact?.('ultimate_graze', contactPos, relSpeed);
+      // One roll per real contact. Only a planted keeper can pin the drive.
+      shot.clash = {
+        point: contactPos.clone(), age: 0, releasedAt: null,
+        through: this.rng() < shot.breakthroughChance,
+        sideBias, relSpeed, isFingertipGraze, radius: bestCap.r,
+      };
+      ball.pos.copy(contactPos);
+      if (this.state === 'dive' || contactPos.y > 0.5 || this.isBallInRightGoal(ball)) {
+        this._resolveShark(ball, shot);
       } else {
-        // Absorb most of the impulse in the fall. The ball is still live:
-        // it bounces out in front and either player can get there first.
-        const sideKick = clamp((contactPos.z - this.pos.z) * 1.4, -0.7, 0.7);
-        const parryDirX = -0.82;
-        const parryDirZ = sideKick + (Math.abs(sideKick) < 0.15 ? 0.28 * sideBias : 0);
-        const pl = Math.hypot(parryDirX, parryDirZ);
-        const parrySpeed = clamp(relSpeed * 0.095, 3.1, 3.8);
-        ball.vel.set((parryDirX / pl) * parrySpeed, 1.8, (parryDirZ / pl) * parrySpeed);
-        ball.pos.set(contactPos.x - (ball.R + bestCap.r + 0.06), Math.max(ball.R, contactPos.y), contactPos.z);
-        ball.impact = contactPos.clone();
-        this.impactCD = 0.35;
-        this.parryTimer = 0.24;
-        this.parryDir.copy(ball.vel).normalize();
-        this.stats.saves++;
-        this.stats.ultimateBlocks++;
-        this._startKnockback(shot.dir.x, shot.dir.z * 0.6 + sideKick * 0.35, 3.25, sideBias, true);
-        this.followRebound = true;
-        this.onImpact?.('ultimate_block', contactPos, relSpeed);
+        this._setState('resist');
+        ball.vel.set(0, 0, 0);
+        this.vel.set(0, 0, 0);
+        this.onImpact?.('ultimate_contact', contactPos, relSpeed);
       }
       return true;
     }
@@ -813,7 +828,16 @@ export class Goalkeeper {
     }
 
     // 1. Check continuous ball <-> keeper contact right away (prevents 38 m/s tunneling).
-    this._collideBall(dt, ball, shot, prevBallPos);
+    if (this.state === 'resist') {
+      if (!shot?.resisting) {
+        this.torsoPitch = this.torsoRoll = 0;
+        this._setState('guard');
+      } else if (shot.pressure >= 1 - 1e-6) {
+        this._resolveShark(ball, shot);
+      }
+    } else {
+      this._collideBall(dt, ball, shot, prevBallPos);
+    }
 
     // 2. Detect goal conceded in the right goal!
     const inRightGoal = this.isBallInRightGoal(ball);
@@ -862,7 +886,29 @@ export class Goalkeeper {
     }
 
     // 3. State machine update.
-    if (this.state === 'dive') {
+    if (this.state === 'resist') {
+      rigMode = 'knee_scoop';
+      scoop = 1;
+      const t = shot.pressure;
+      const { point, sideBias } = shot.clash;
+      // Compress the last few centimetres into both gloves, then yield
+      // under load. Keep the ball on the incoming line and outside the net.
+      const gap = this._tmp.subVectors(this.pos, point).dot(shot.dir);
+      const room = (this.field.halfLength - point.x) / Math.max(0.001, shot.dir.x);
+      const press = Math.min(Math.max(0, room), clamp(gap - 0.43, 0, 0.23) * smooth(0, 0.24, t)
+        + 0.075 * smooth(0.15, 1, t));
+      ball.pos.copy(point).addScaledVector(shot.dir, press);
+      ball.pos.y += 0.075 * smooth(0, 0.3, t) + 0.012 * Math.sin(28 * t);
+      ball.mesh.rotateOnWorldAxis(this._tmp.set(shot.dir.z, 0, -shot.dir.x), dt * (17 + 14 * t));
+      const yaw = Math.atan2(point.x - this.pos.x, point.z - this.pos.z);
+      this.yaw = wrap(this.yaw + clamp(wrap(yaw - this.yaw), -4 * dt, 4 * dt));
+      this.vel.copy(shot.dir).multiplyScalar(0.32 * smooth(0.3, 1, t));
+      this.torsoPitch = 0.13 * Math.sin(t * Math.PI) - 0.12 * t;
+      this.torsoRoll = sideBias * (0.058 * Math.sin(30 * t) + 0.08 * t);
+      this.grip = 0.28 + 0.66 * smooth(0, 0.45, t);
+      this.hasHandTarget = true;
+      handTarget = this.handTarget.copy(ball.pos);
+    } else if (this.state === 'dive') {
       rigMode = 'dive';
       handTarget = this.handTarget;
       // Airborne vertical gravity + grass landing & slide friction.
