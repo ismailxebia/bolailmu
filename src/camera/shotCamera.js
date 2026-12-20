@@ -1,8 +1,11 @@
 import * as THREE from 'three';
 import { CAST_END, STOMP_HIT } from '../game/defense.js';
+import { CELEB_DURATION, CELEB_HERO_START, CELEB_POSE_END } from '../game/celebration.js';
+import { SHIELD_CINEMA, SHIELD_ERUPT } from '../game/waterShield.js';
+import { FIRE_OUTRO } from '../game/fireTornado.js';
 import { CUT_IN_TIME } from '../game/sharkShot.js';
 
-const { smoothstep, lerp, degToRad } = THREE.MathUtils;
+const { smoothstep, lerp, degToRad, clamp } = THREE.MathUtils;
 
 // A temporary dolly over the regular tracking camera. Its pose is restored
 // after rendering, so steering always uses the player's original camera axes.
@@ -118,6 +121,167 @@ export class ShotCamera {
     this.focus.lerpVectors(rig.shadowFocus, this.target, weight);
     cam.position.copy(this.focus).addScaledVector(this.eye, far * Math.pow(distance / far, weight));
     cam.fov = lerp(this.fov, closeFov, weight);
+    cam.updateProjectionMatrix();
+    cam.lookAt(this.focus);
+    cam.updateMatrixWorld();
+    return true;
+  }
+
+  applyGoalCelebration(rig, celebration) {
+    if (!celebration?.active || !celebration.cinematic || rig.mode === 'free' || !rig.follow) return false;
+    const cam = rig.camera;
+    this.base.copy(cam.position);
+    this.rotation.copy(cam.quaternion);
+    this.fov = cam.fov;
+    this.wide = cam.aspect >= 1.23;
+
+    const t = celebration.age;
+    const p = celebration.player;
+    const goal = celebration.field;
+    // Cut between the net, the scorer and kickoff. Interpolating through
+    // the park to the gameplay camera can pass through the tree canopy.
+    const inHero = t >= CELEB_HERO_START;
+    let fx, fy, fz, ex, ey, ez, targetFov, shiftY;
+
+    if (!inHero) {
+      fx = Math.min(goal.halfLength - 1.4, celebration.goalPos.x - 0.8);
+      fy = 0.85;
+      fz = THREE.MathUtils.clamp(celebration.goalPos.z * 0.55, -2.2, 2.2);
+      ex = fx - 6.8;
+      ey = 2.05;
+      ez = fz + (this.wide ? 7.6 : 9.4);
+      targetFov = 36;
+      shiftY = 0;
+    } else {
+      const slideU = celebration.slideProgress;
+      const isKnee = celebration.style === 'knee_slide';
+      const gentleOrbit = (isKnee ? 0.32 : 0.22) * smoothstep(slideU, 0, 0.95);
+      // The scorer finishes the turn before the cut. Keep this axis through the plant.
+      const angle = celebration.camYaw + (isKnee ? -0.34 : 0.20) + gentleOrbit;
+      const close = smoothstep(slideU, 0, 0.45);
+      const pullback = 0.68 * smoothstep(t, CELEB_POSE_END, CELEB_DURATION);
+      const heroDist = (this.wide ? lerp(6.0, 5.15, close) : lerp(6.8, 5.85, close)) + pullback;
+      const heroHeight = lerp(1.42, isKnee ? 0.98 : 1.24, close);
+      const hFocusY = lerp(0.92, isKnee ? 0.58 : 0.88, close);
+      targetFov = this.wide ? 35 : Math.min(50, Math.max(40, 32 / Math.max(cam.aspect, 0.45)));
+
+      fx = p.pos.x;
+      fy = hFocusY;
+      fz = p.pos.z;
+      ex = fx + Math.sin(angle) * heroDist;
+      ey = Math.max(0.65, heroHeight);
+      ez = fz + Math.cos(angle) * heroDist;
+      if (celebration.bounds) {
+        ex = THREE.MathUtils.clamp(ex, celebration.bounds.x0 + 1.5, Math.min(celebration.bounds.x1 - 1.5, goal.halfLength - 0.6));
+        ez = THREE.MathUtils.clamp(ez, celebration.bounds.z0 + 1.8, celebration.bounds.z1 - 1.8);
+      }
+      shiftY = this.wide ? 0.16 : 0.13;
+    }
+
+    this.focus.set(fx, fy, fz);
+    cam.position.set(ex, ey, ez);
+    cam.fov = targetFov;
+    cam.updateProjectionMatrix();
+    cam.projectionMatrix.elements[9] -= shiftY;
+    cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
+    cam.lookAt(this.focus);
+    cam.updateMatrixWorld();
+    return true;
+  }
+
+  applyWaterShield(rig, shield) {
+    if (!shield?.cinemaActive || rig.mode === 'free' || !rig.follow) return false;
+    const cam = rig.camera;
+    this.base.copy(cam.position);
+    this.rotation.copy(cam.quaternion);
+    this.fov = cam.fov;
+    this.wide = cam.aspect >= 1.23;
+
+    const t = shield.cinemaTime;
+    const weight = smoothstep(t, 0, 0.28) * (1 - smoothstep(t, 1.22, SHIELD_CINEMA));
+    const erupt = smoothstep(t, SHIELD_ERUPT - 0.08, SHIELD_ERUPT + 0.34);
+    const out = shield.outDir; // +1 for left goal (camera sits pitch-side in +X)
+
+    // Focus shifts from keeper's crossed gloves onto the towering curved hydro-wall.
+    const k = shield.keeper.pos;
+    const cx = lerp(k.x + out * 0.25, shield.center.x + out * 0.55, erupt);
+    const cy = lerp(1.06, 1.26, erupt);
+    const cz = lerp(k.z, shield.center.z, erupt);
+
+    // Dramatic low 3/4 hero lens pitch-side of the left goal, pulling wider as wall surges up.
+    const sideSign = k.z > 0.6 ? -1 : 1;
+    const distScale = this.wide ? 1 : 1.18;
+    const sweep = smoothstep(t, 0, SHIELD_ERUPT) * 0.55;
+    const ex = cx + out * lerp(3.85, 5.85, erupt) * distScale;
+    const ey = Math.max(0.85, lerp(1.18 - 0.14 * sweep, 1.92, erupt));
+    const ez = cz + sideSign * lerp(2.55 + 0.45 * sweep, 4.15, erupt) * distScale;
+    const targetFov = this.wide ? lerp(32, 36, erupt) : Math.min(52, Math.max(42, 34 / Math.max(cam.aspect, 0.45)));
+
+    this.target.set(cx, cy, cz);
+    this.focus.lerpVectors(rig.shadowFocus, this.target, weight);
+    cam.position.lerpVectors(this.base, this.eye.set(ex, ey, ez), weight);
+    cam.fov = lerp(this.fov, targetFov, weight);
+    cam.updateProjectionMatrix();
+    cam.lookAt(this.focus);
+    cam.updateMatrixWorld();
+    return true;
+  }
+
+  applyFireTornado(rig, fire) {
+    if (!fire?.active || !fire.cinematic || rig.mode === 'free' || !rig.follow) return false;
+    const cam = rig.camera;
+    this.base.copy(cam.position);
+    this.rotation.copy(cam.quaternion);
+    this.fov = cam.fov;
+    this.wide = cam.aspect >= 1.23;
+
+    const windup = fire.stage === 'windup';
+    const exit = fire.stage === 'outro';
+    // Cut across the touchline instead of flying the camera over the
+    // striker and momentarily inverting the screen at the zenith.
+    if (exit && fire.age >= FIRE_OUTRO - 0.14) return false;
+    const lift = windup ? smoothstep(fire.age, 0.31, 1.21) : 1;
+    const chase = exit ? 1 : smoothstep(fire.flightTime, 0, 0.40);
+    const keeper = fire.duel.allyKeeper.pos;
+    const ball = exit ? fire.burstPos : fire.position;
+    const gap = Math.hypot(ball.x - keeper.x, ball.z - keeper.z);
+    const approach = chase * (1 - smoothstep(gap, 9.5, 14));
+    const close = approach * (1 - smoothstep(gap, 1.3, 5));
+    // Keep the ball and both gloves in one shot. Pan into the goal as
+    // the gap closes instead of cutting to a second camera for the wall.
+    const frame = approach * lerp(0.48, 0.30, close);
+    // The ball departs from the right of the body. Its final aim correction
+    // must not move the camera on the frame the boot reaches the ball.
+    const forwardX = Math.sin(fire.targetYaw), forwardZ = Math.cos(fire.targetYaw);
+    this.target.copy(fire.launchPos);
+    this.target.x += forwardX * 0.52;
+    this.target.z += forwardZ * 0.52;
+    this.target.y = lerp(0.93, 1.52, lift);
+    this.target.lerp(ball, chase);
+    this.target.x = lerp(this.target.x, keeper.x, frame);
+    this.target.z = lerp(this.target.z, keeper.z, frame);
+    this.target.y = lerp(this.target.y, 1.04, frame) - approach * (1 - close) * 0.22;
+    this.focus.copy(this.target);
+
+    const profile = Math.atan2(forwardZ, -forwardX);
+    const azimuth = lerp(profile + 0.13 + 0.11 * lift, -0.53 - 0.19 * close, approach);
+    const pitch = lerp(0.18 - 0.10 * lift, 0.25 - 0.10 * close, chase);
+    const fov = this.wide ? 36 : clamp(37 / cam.aspect, 39, 52);
+    // An angled drive brings one end of the shot closer to the lens.
+    // Leave room for the keeper's outstretched glove on the near post.
+    const width = lerp(1.56, 1.24 + Math.min(5.70, gap * 0.50) + 0.36 * Math.abs(forwardZ), approach);
+    const fit = width / (Math.tan(degToRad(fov / 2)) * cam.aspect);
+    const pullBack = windup ? 1 - smoothstep(fire.age, 0, 0.61) : exit ? smoothstep(fire.age, 0.31, FIRE_OUTRO) : 0;
+    const dist = Math.max(lerp(6.30, 6.95 - 1.42 * close, chase), fit) + pullBack * 1.55;
+    // Orbit around the player at tight near-post angles. Clamping just
+    // the eye's X coordinate would crop the foot and head on the wing.
+    const maxAngle = Math.asin(clamp((this.target.x + fire.field.halfLength - 1.25) / (dist * Math.cos(pitch)), -1, 1));
+    const turn = Math.PI + Math.min(azimuth, maxAngle);
+    this.eye.set(Math.sin(turn) * Math.cos(pitch), Math.sin(pitch), Math.cos(turn) * Math.cos(pitch))
+      .multiplyScalar(dist).add(this.target);
+    cam.position.copy(this.eye);
+    cam.position.y = Math.max(0.85, cam.position.y);
+    cam.fov = fov;
     cam.updateProjectionMatrix();
     cam.lookAt(this.focus);
     cam.updateMatrixWorld();

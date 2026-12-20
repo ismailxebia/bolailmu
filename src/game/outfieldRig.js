@@ -21,7 +21,14 @@ export function createOutfieldRig({ root, model, clips }) {
   const head = bone('DEF-head');
   const arms = [1, -1].map((side) => {
     const s = side > 0 ? 'L' : 'R';
-    return { side, upper: bone(`DEF-upper_arm${s}`), fore: bone(`DEF-forearm${s}`), hand: bone(`DEF-hand${s}`) };
+    const fingers = [];
+    for (const finger of ['f_index', 'f_middle', 'f_ring', 'f_pinky', 'thumb']) {
+      for (const index of ['01', '02', '03']) {
+        const joint = model.getObjectByName(`DEF-${finger}${index}${s}`);
+        if (joint) fingers.push({ joint, bind: joint.quaternion.clone(), clip: joint.quaternion.clone() });
+      }
+    }
+    return { side, upper: bone(`DEF-upper_arm${s}`), fore: bone(`DEF-forearm${s}`), hand: bone(`DEF-hand${s}`), fingers };
   });
   const legs = [1, -1].map((side) => {
     const s = side > 0 ? 'L' : 'R';
@@ -100,6 +107,17 @@ export function createOutfieldRig({ root, model, clips }) {
     _q2.premultiply(_parentQ);
     b.quaternion.copy(_q2);
     b.updateMatrixWorld(true);
+  }
+
+  // The mixer skips constant tracks. Restore the underlying hand pose
+  // before sampling the next clip so opening a fist never accumulates.
+  let handsOpen = false;
+  function restoreHands() {
+    if (!handsOpen) return;
+    for (const arm of arms) {
+      for (const finger of arm.fingers) finger.joint.quaternion.copy(finger.clip);
+    }
+    handsOpen = false;
   }
 
   const floorPoints = [hips, spine, neck, head, ...arms.map((A) => A.hand), ...legs.flatMap((L) => [L.shin, L.foot, L.toe])];
@@ -482,6 +500,212 @@ export function createOutfieldRig({ root, model, clips }) {
         rotRootAxis(neck, X, -look * 0.35);
         rotRootAxis(head, X, -look * 0.65);
       }
+    } else if (type === 'celeb_run' || type === 'celeb_roar' || type === 'celeb_knee_slide') {
+      const running = type === 'celeb_run';
+      const slide = running ? a.variant === 'knee_slide' : type === 'celeb_knee_slide';
+      const enter = running ? 0 : clamp(a.enter ?? 1, 0, 1);
+      const pose = running ? 0 : phase;
+      const breath = Math.sin((pose + (a.holdBreath ?? 0) * 0.45) * Math.PI * 2.6);
+      const stride = Math.cos(baseRig.gait.phase * Math.PI * 2);
+      const settle = smooth(pose, 0.56, 1);
+      const land = smooth(enter, 0.18, 0.92);
+      const load = Math.sin(enter * Math.PI);
+      const lift = smooth(pose, 0.12, 0.31) * (1 - smooth(pose, 0.33, 0.53));
+      const pull = smooth(pose, 0.33, 0.51) * (1 - smooth(pose, 0.55, 0.82));
+
+      // Keep the last running stride underneath both landings. The slide
+      // folds the lower legs first, the standing pose plants each boot.
+      if (enter > 0 && slide) {
+        const tuck = smooth(enter, 0, 0.4);
+        const drop = smooth(enter, 0.035, 0.94);
+        const pitch = 0.04 + 0.09 * load - 0.19 * land + 0.055 * settle;
+        const hipY = lerp(pivotY - 0.04, 0.42 + 0.006 * breath, drop);
+        applyBodyPivot(pitch, 0, hipY, smooth(enter, 0, 0.22) * w);
+        const kneeW = smooth(enter, 0, 0.50) * w;
+        for (const L of legs) {
+          _dir.copy(_f).multiplyScalar(lerp(0.16, -0.08, land))
+            .addScaledVector(_l, L.side * lerp(0.16, 0.24, land)).addScaledVector(Y, -0.96);
+          swingTo(L.thigh, L.shin, _dir, kneeW);
+          _dir.copy(_f).multiplyScalar(lerp(-0.78, -0.98, tuck))
+            .addScaledVector(_l, L.side * 0.06).addScaledVector(Y, lerp(-0.42, -0.02, tuck));
+          swingTo(L.shin, L.foot, _dir, tuck * w);
+          // Point down first. A direct forward-to-back slerp can switch
+          // arcs, drive a toe underground and pop the pelvis up for a frame.
+          const fold = smooth(enter, 0.17, 0.53);
+          _dir.copy(_f).multiplyScalar(-fold).addScaledVector(_l, L.side * 0.06)
+            .addScaledVector(Y, lerp(-1, 0.26, fold));
+          swingTo(L.foot, L.toe, _dir, smooth(enter, 0.14, 0.34) * w);
+          // Let the boot roll over its toe on the last push-off, instead
+          // of lifting the whole body to correct a low toe.
+          L.toe.getWorldPosition(_b);
+          if (_b.y < 0.055 && enter < 0.5) {
+            L.foot.getWorldPosition(_a);
+            const length = _b.distanceTo(_a);
+            const dy = clamp(0.055 - _a.y, -length, length);
+            _dir.subVectors(_b, _a).setY(0);
+            if (_dir.lengthSq() < 1e-6) _dir.copy(_f);
+            _dir.setLength(Math.sqrt(Math.max(0, length * length - dy * dy))).setY(dy);
+            swingTo(L.foot, L.toe, _dir, w);
+          }
+        }
+      } else if (enter > 0) {
+        const pitch = 0.13 * load - 0.08 * lift + 0.09 * pull - 0.035 * land;
+        const hipY = pivotY - 0.09 - 0.045 * load + 0.018 * lift - 0.032 * pull + 0.006 * breath;
+        applyBodyPivot(pitch, 0, hipY, smooth(enter, 0, 0.7) * w);
+        baseRig.poseFoot(0, 0.16, 0.29, 0, 0, smooth(enter, 0.04, 0.69) * w);
+        baseRig.poseFoot(1, -0.13, -0.26, 0, 0, smooth(enter, 0.16, 0.98) * w);
+        rotRootAxis(spine, Y, (0.14 * lift - 0.12 * pull) * w);
+      }
+
+      // Drive the arms from the actual gait until the feet commit. Each
+      // gesture uses the same arm targets on both sides of the phase cut.
+      rotRootAxis(spine, X, (-0.085 * (1 - enter) - 0.03 * land * breath) * w);
+      for (const A of arms) {
+        const swing = -A.side * stride;
+        const right = A.side < 0;
+        let upperF, upperL, upperY, foreF, foreL, foreY;
+        if (slide) {
+          // Bank the arms slightly, absorb the drop, then open into a V.
+          const rise = smooth(pose, 0.14, 0.39) - 0.72 * settle;
+          upperF = lerp(-0.16 + 0.30 * swing, 0.01, enter);
+          upperL = 0.88;
+          upperY = lerp(-0.16 + 0.12 * swing, 0.06 + 0.215 * rise + A.side * 0.065, enter) - 0.27 * load;
+          foreF = lerp(0.52 + 0.17 * swing, 0.175 + 0.035 * breath, enter);
+          foreL = 0.94;
+          foreY = lerp(0.12 + 0.18 * swing, 0.16 + 0.255 * rise + 0.05 * breath, enter) - 0.24 * load;
+        } else {
+          // One fist leads, the opposite arm counterbalances the stride.
+          const drive = right ? lift : -0.22 * lift;
+          upperF = lerp(0.08 + 0.55 * swing, 0.07 + 0.24 * drive - 0.4 * pull, enter);
+          upperL = lerp(right ? 0.5 : 0.34, 0.47, enter);
+          upperY = lerp(right ? -0.35 : -0.74, -0.65 + 1.1 * drive - 0.2 * settle, enter);
+          foreF = lerp(right ? 0.46 : 0.83, 0.6 - 0.42 * drive, enter);
+          foreL = -0.15;
+          const restY = right ? 0.12 : -0.32;
+          foreY = lerp((right ? 0.88 : 0.45) + 0.24 * swing, lerp(0.75 + 0.18 * drive, restY, settle), enter);
+        }
+        const armW = lerp(slide ? 0.80 : 0.73, 0.98, enter) * w;
+        _dir.copy(_f).multiplyScalar(upperF).addScaledVector(_l, A.side * upperL).addScaledVector(Y, upperY);
+        swingTo(A.upper, A.fore, _dir, armW);
+        _dir.copy(_f).multiplyScalar(foreF).addScaledVector(_l, A.side * foreL).addScaledVector(Y, foreY);
+        swingTo(A.fore, A.hand, _dir, armW);
+      }
+      const nod = -0.13 + 0.21 * load - 0.10 * lift + 0.14 * pull + 0.07 * settle;
+      rotRootAxis(neck, X, nod * 0.4 * w);
+      rotRootAxis(head, X, nod * 0.6 * w);
+    } else if (type === 'fire_tornado') {
+      // Right instep volley. Gather on the left leg, draw both knees in
+      // during the turn, then lead with the thigh before extending the shin.
+      const t = a.time;
+      const load = smooth(t, 0, 0.23) * (1 - smooth(t, 0.23, 0.45));
+      const drive = smooth(t, 0.22, 0.63) * (1 - smooth(t, 0.63, 1.14));
+      const arc = Math.sin(Math.PI * (t - 0.38) / 2.02);
+      const air = Math.max(0, arc);
+      const tuck = smooth(t, 0.50, 1.05) * (1 - smooth(t, 1.08, 1.66));
+      // Time the scissor around ball contact. The left leg reaches out
+      // first, then sweeps back as the right knee leads the heel.
+      const beat = t - a.hitTime;
+      const reachLeft = smooth(beat, -0.71, -0.34);
+      const drawRight = smooth(beat, -0.69, -0.30);
+      const sweep = smooth(beat, -0.25, 0.052);
+      const driveKnee = smooth(beat, -0.224, 0.033);
+      const follow = 1 - smooth(beat, 0.14, 0.51);
+      const cock = drawRight * (1 - sweep);
+      const strike = sweep * follow;
+      const land = smooth(t, 2.26, 2.49) * (1 - smooth(t, 2.49, 2.65));
+      // Carry vertical velocity through toe-off and first ground contact.
+      const jump = lerp(-0.15 * smooth(t, 0, 0.23), 1.14 * arc, smooth(t, 0.28, 0.38));
+      const lift = lerp(jump, -0.155, smooth(t, 2.40, 2.49));
+      const lean = 0.31 * load - 0.18 * drive + 0.13 * tuck - 0.05 * cock + 0.36 * strike + 0.29 * land;
+      const bank = 0.09 * load - 0.20 * drive + 0.22 * tuck - 0.16 * cock - 0.25 * strike;
+      applyBodyPivot(lean, bank, pivotY + lift, w);
+      // Shoulders initiate the rotation and unwind ahead of the hips.
+      const twist = -0.26 * load + 0.52 * drive - 0.17 * tuck - 0.49 * cock - 0.29 * strike + 0.20 * land;
+      rotRootAxis(spine, Y, twist * w);
+      rotRootAxis(spine, X, (0.08 * tuck + 0.14 * strike) * w);
+
+      // Keep soles planted while loading and absorbing the landing.
+      const airborne = smooth(t, 0.37, 0.61) * (1 - smooth(t, 2.19, 2.42));
+      if (airborne < 1) {
+        const pop = smooth(t, 0.13, 0.34) * (1 - smooth(t, 0.34, 0.58));
+        baseRig.poseFoot(0, 0.04, 0.16, 0, 0, w);
+        const step = smooth(t, 2.14, 2.39) * (1 - smooth(t, 2.39, 2.53));
+        baseRig.poseFoot(1, -0.11 + 0.41 * pop + 0.20 * step, -0.17, 0.15 * pop + 0.095 * step, -0.36 * pop, w);
+      }
+      if (airborne > 0) {
+        // The left knee drives take-off first. Trade leads at the apex
+        // so the two legs never settle into a parallel seated pose.
+        const changeLead = smooth(t, 0.83, 1.20) * (1 - smooth(t, 1.20, 1.59));
+        // Keep the knee bent as the thigh accelerates. The shin passes
+        // through the strike and only finishes straightening afterwards.
+        const whip = smooth(beat, -0.036, 0.180);
+        const heel = smooth(beat, -0.27, -0.09);
+        for (const leg of legs) {
+          const right = leg.side < 0;
+          const weight = (right ? drawRight : reachLeft) * follow;
+          const baseThigh = right
+            ? 0.23 + 0.88 * tuck + 0.24 * changeLead - 0.43 * drive
+            : 0.39 + 0.88 * drive + 0.70 * tuck - 0.41 * changeLead;
+          const baseFlex = right
+            ? 0.81 + 0.84 * tuck + 0.38 * drive
+            : 0.91 + 0.54 * tuck + 0.38 * drive + 0.15 * changeLead;
+          const thigh = lerp(baseThigh, right
+            ? lerp(-0.26, 1.91, driveKnee)
+            : lerp(1.35, -0.32, sweep), weight);
+          const flex = lerp(baseFlex, right
+            ? lerp(1.63 + 0.35 * heel, 0.17, whip)
+            : lerp(0.37, 1.53, sweep), weight);
+          const shin = thigh - flex;
+          // Articulate the ankle relative to the shin as the legs trade
+          // places. The toe joint sits below the ankle even on a flat sole.
+          const toe = right
+            ? lerp(lerp(-0.78, -2.19 + 1.14 * driveKnee + 0.98 * whip, weight),
+              shin - 0.56, smooth(beat, 0, 0.10) * follow)
+            : lerp(-1.20 + 0.36 * tuck, shin - 0.80 - 0.45 * weight * (1 - sweep) + 0.28 * sweep,
+              smooth(t, 1.22, 1.42) * follow);
+          const amount = w * airborne;
+          _dir.copy(_f).multiplyScalar(Math.sin(thigh)).addScaledVector(Y, -Math.cos(thigh))
+            .addScaledVector(_l, leg.side * (0.11 + 0.20 * tuck));
+          swingTo(leg.thigh, leg.shin, _dir, amount);
+          _dir.copy(_f).multiplyScalar(Math.sin(shin)).addScaledVector(Y, -Math.cos(shin))
+            .addScaledVector(_l, leg.side * 0.07);
+          swingTo(leg.shin, leg.foot, _dir, amount);
+          _dir.copy(_f).multiplyScalar(Math.cos(toe)).addScaledVector(Y, Math.sin(toe));
+          if (!right) _dir.addScaledVector(_l, 0.045 * weight * (1 - sweep));
+          swingTo(leg.foot, leg.toe, _dir, amount);
+        }
+      }
+
+      // Fold elbows during the spin, then counter the kicking leg with
+      // the opposite arm. Keep the chin down even when the torso leans back.
+      const open = smooth(t, 1.15, 1.72) * (1 - smooth(t, 2.03, 2.50));
+      const elbow = smooth(t, 0.32, 0.80) * (1 - smooth(t, 0.80, 1.37));
+      const cross = smooth(beat, -0.17, 0.09) * (1 - smooth(beat, 0.13, 0.49));
+      for (const A of arms) {
+        const left = A.side > 0;
+        const reach = A.side * (0.42 * tuck - 0.72 * drive + 0.72 * open + 0.25 * cross);
+        const spread = 0.30 + 0.48 * air + 0.18 * drive - 0.36 * tuck + 0.34 * open + 0.26 * land;
+        const lift = -0.77 + 0.46 * air + (left ? -0.08 : 0.39) * drive
+          + (left ? 0.44 : 0.15) * open + (left ? -0.56 : 1.10) * cross;
+        _dir.copy(_f).multiplyScalar(reach - 0.64 * load - 0.20 * land)
+          .addScaledVector(_l, A.side * spread - (left ? 0.92 * cross : 0)).addScaledVector(Y, lift);
+        swingTo(A.upper, A.fore, _dir, w);
+        _dir.copy(_f).multiplyScalar(0.48 + reach + 0.17 * elbow - 0.62 * load - 0.35 * open)
+          .addScaledVector(_l, A.side * (spread * 0.72 - 0.66 * tuck) - (left ? 1.76 * cross : 0))
+          .addScaledVector(Y, lift + 0.37 + 0.38 * tuck + 0.42 * elbow - 0.41 * open);
+        swingTo(A.fore, A.hand, _dir, w);
+        const relax = 0.36 * drive + 0.20 * elbow + 0.87 * open;
+        if (relax > 0) {
+          handsOpen = true;
+          for (const finger of A.fingers) {
+            finger.clip.copy(finger.joint.quaternion);
+            finger.joint.quaternion.slerp(finger.bind, relax * w);
+          }
+        }
+      }
+      rotRootAxis(neck, Y, (-twist * 0.75 + 0.39 * tuck) * w);
+      rotRootAxis(neck, X, (0.16 * air + 0.14 * cock) * w);
+      rotRootAxis(head, X, (0.20 * air + 0.18 * cock - 0.14 * strike + 0.08 * load) * w);
     }
 
     root.updateMatrixWorld(true);
@@ -498,6 +722,7 @@ export function createOutfieldRig({ root, model, clips }) {
   }
 
   function update(dt, st = {}) {
+    restoreHands();
     model.position.set(0, 0, 0);
     baseRig.update(dt, st);
     if (st.action && (st.action.weight ?? 1) > 0) actionPose(st.action);
@@ -543,6 +768,7 @@ export function createOutfieldRig({ root, model, clips }) {
     kick: baseRig.kick,
     touch: baseRig.touch,
     snapFeet() {
+      restoreHands();
       model.position.set(0, 0, 0);
       baseRig.snapFeet();
     },
@@ -550,6 +776,11 @@ export function createOutfieldRig({ root, model, clips }) {
     api: baseRig.api,
     KICK_HIT: baseRig.KICK_HIT,
     getFootContact,
+    getThighCenter(side, out) {
+      const leg = legs[side > 0 ? 0 : 1];
+      leg.thigh.getWorldPosition(out);
+      return out.lerp(leg.shin.getWorldPosition(_b), 0.5);
+    },
     getCapsules,
     get kicking() {
       return baseRig.kicking;

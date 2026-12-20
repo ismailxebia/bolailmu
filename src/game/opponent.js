@@ -114,6 +114,11 @@ export class Opponent extends TackleController {
         const wideZ = sideSign * Math.min(4.8, this.field.halfWidth * 0.36);
         this.moveX = clamp(passX, 2, this.field.halfLength - 2);
         this.moveZ = clamp(wideZ, -this.field.halfWidth + 2, this.field.halfWidth - 2);
+      } else if (play === 'goal_right') {
+        // Stay calmly out of the player's celebration lane & hero shot.
+        this.throttle = 0.35;
+        this.moveX = clamp(this.field.halfLength * 0.45, 4, this.field.halfLength - 3);
+        this.moveZ = -Math.min(5.2, this.field.halfWidth * 0.38);
       } else {
         this.throttle = 0.5;
         this.moveX = this.field.halfLength * 0.35;
@@ -127,7 +132,9 @@ export class Opponent extends TackleController {
       this.throttle = 0.55;
       const edgeX = this.field.halfLength - Math.min(this.field.penaltyDepth, this.field.goalAreaDepth + 3.2);
       this.moveX = clamp(edgeX, -this.field.halfLength + 1, this.field.halfLength - 1);
-      this.moveZ = clamp(ball.pos.z * 0.65, -this.field.goalAreaHalfWidth, this.field.goalAreaHalfWidth);
+      const covering = duel.keeper?.state === 'rush' || duel.keeper?.state === 'knee_scoop';
+      const lane = covering ? (this.pos.z >= ball.pos.z ? 1.6 : -1.6) : 0;
+      this.moveZ = clamp(ball.pos.z * 0.65 + lane, -this.field.goalAreaHalfWidth, this.field.goalAreaHalfWidth);
       return;
     }
     if (this.hasBall) {
@@ -226,6 +233,8 @@ export class Opponent extends TackleController {
       return;
     }
     this.decisionT -= dt;
+    // Yield on the keeper's first stride, even between AI decisions.
+    if (this.state === 'chase_loose' && duel.inKeeperZone()) this.decisionT = 0;
     if (this.decisionT <= 0) {
       this.decisionT = 0.12;
       this._decide(human, ball, duel);

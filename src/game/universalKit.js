@@ -7,7 +7,7 @@ import { KIT } from './outfit.js';
 const kitShader = /* glsl */ `
 varying vec3 vKit;
 uniform vec3 jersey, navy, shorts, whiteKit, cleats, sole, gloveMain, gloveAccent;
-uniform float isKeeper, isOpponent;
+uniform float isKeeper, isOpponent, uSmile;
 
 float edgeAt(float x, float at) {
   float aa = max(fwidth(x) * .65, .0001);
@@ -51,7 +51,34 @@ float squadNumber(vec2 p) {
 vec3 footballKit(vec3 p, vec3 skin) {
   float x = abs(p.x), y = p.y, z = p.z;
   float sleeveEnd = isKeeper > .5 ? .672 : .355;
-  if (y > 1.56) return skin;
+  if (y > 1.56) {
+    if (uSmile > 0.001 && isKeeper < .5 && isOpponent < .5 && z > 0.092 && abs(p.x) < 0.048 && y > 1.584 && y < 1.635) {
+      // Subtle happy cheek flush during goal celebrations (linear color space).
+      float cheek = smoothstep(0.022, 0.0, length(vec2(abs(p.x) - 0.032, (y - 1.617) * 1.4)));
+      vec3 c = mix(skin, vec3(0.66, 0.16, 0.13), cheek * 0.24 * uSmile);
+      // Erase the neutral flat mouth line with sampled linear lower-face skin tone.
+      float u = p.x / 0.0245;
+      float patchMask = (1.0 - smoothstep(0.85, 1.32, abs(u))) * smoothstep(1.586, 1.592, y) * (1.0 - smoothstep(1.608, 1.613, y));
+      vec3 baseCheek = vec3(0.34, 0.165, 0.082);
+      c = mix(c, mix(skin, baseCheek, 0.72), patchMask * 0.90 * uSmile);
+      // Draw a joyful open D-shaped smile curving upward at the corners.
+      float yTop = 1.6058 + 0.0040 * u * u;
+      float yBot = 1.5930 + 0.0168 * u * u;
+      float inX = 1.0 - smoothstep(0.88, 1.04, abs(u));
+      float inOpen = inX * smoothstep(yBot - 0.0008, yBot + 0.0012, y) * (1.0 - smoothstep(yTop - 0.0010, yTop + 0.0008, y));
+      float inLip = inX * smoothstep(yBot - 0.0028, yBot - 0.0002, y) * (1.0 - smoothstep(yTop + 0.0002, yTop + 0.0024, y));
+      vec3 lipCol = vec3(0.36, 0.095, 0.082);
+      vec3 mouthCol = vec3(0.08, 0.014, 0.018);
+      float tongue = smoothstep(yBot + 0.0048, yBot + 0.0010, y) * (1.0 - smoothstep(0.0, 0.65, abs(u)));
+      mouthCol = mix(mouthCol, vec3(0.50, 0.095, 0.105), tongue * 0.88);
+      float teeth = smoothstep(yTop - 0.0044, yTop - 0.0022, y) * (1.0 - smoothstep(0.72, 0.90, abs(u)));
+      mouthCol = mix(mouthCol, vec3(0.92, 0.90, 0.86), teeth * 0.96);
+      c = mix(c, lipCol, inLip * 0.72 * uSmile);
+      c = mix(c, mouthCol, inOpen * uSmile);
+      return c;
+    }
+    return skin;
+  }
   if (isKeeper > .5 && x > sleeveEnd && y > 1.25 && y < 1.54) {
     // Goalkeeper gloves: wrist strap + bright backhand/palm grip.
     vec3 glove = mix(gloveMain, gloveAccent, edgeAt(p.y, 1.41) * (1. - edgeAt(z, -.02)));
@@ -126,6 +153,19 @@ export const KEEPER_KIT = {
   skin: 0xdfb898,
 };
 
+export const ALLY_KEEPER_KIT = {
+  shirt: '#1484cf',
+  trim: '#0d2642',
+  shorts: '#102540',
+  sock: '#edf8ff',
+  boot: '#152538',
+  sole: '#eaf7ff',
+  gloveMain: '#f2fbff',
+  gloveAccent: '#2cd4f5',
+  hair: 0x3b2c22,
+  skin: 0xe4bfa0,
+};
+
 export const OPPONENT_KIT = {
   shirt: '#a93442',
   trim: '#202c46',
@@ -139,9 +179,10 @@ export const OPPONENT_KIT = {
 };
 
 function applyKitShader(material, role = 'player') {
-  const isKeeper = role === 'keeper';
+  const isAllyKeeper = role === 'ally_keeper';
+  const isKeeper = role === 'keeper' || isAllyKeeper;
   const isOpponent = role === 'opponent';
-  const src = isKeeper ? KEEPER_KIT : isOpponent ? OPPONENT_KIT : KIT;
+  const src = isAllyKeeper ? ALLY_KEEPER_KIT : isKeeper ? KEEPER_KIT : isOpponent ? OPPONENT_KIT : KIT;
   const palette = {
     jersey: src.shirt,
     navy: src.trim,
@@ -152,10 +193,12 @@ function applyKitShader(material, role = 'player') {
     gloveMain: src.gloveMain ?? '#ffffff',
     gloveAccent: src.gloveAccent ?? src.shirt,
   };
+  material.userData.uSmile = { value: 0 };
   material.onBeforeCompile = (shader) => {
     for (const [key, color] of Object.entries(palette)) shader.uniforms[key] = { value: new THREE.Color(color) };
     shader.uniforms.isKeeper = { value: isKeeper ? 1 : 0 };
     shader.uniforms.isOpponent = { value: isOpponent ? 1 : 0 };
+    shader.uniforms.uSmile = material.userData.uSmile;
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vKit;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvKit = position;');
@@ -163,7 +206,7 @@ function applyKitShader(material, role = 'player') {
       .replace('#include <common>', '#include <common>\n' + kitShader)
       .replace('#include <map_fragment>', '#include <map_fragment>\ndiffuseColor.rgb = footballKit(vKit, diffuseColor.rgb);');
   };
-  material.customProgramCacheKey = () => (isKeeper ? 'universal-kit-keeper-v2' : isOpponent ? 'universal-kit-opponent-v1' : 'universal-kit-v2');
+  material.customProgramCacheKey = () => (isAllyKeeper ? 'universal-kit-ally-keeper-v1' : isKeeper ? 'universal-kit-keeper-v2' : isOpponent ? 'universal-kit-opponent-v1' : 'universal-kit-v4');
 }
 
 // The shared mesh ends its short sleeves with a flared hem at |x|=.35.
@@ -197,16 +240,18 @@ function fitLongSleeves(geometry) {
 }
 
 export async function dressUniversal(model, { role = 'player' } = {}) {
-  const isKeeper = role === 'keeper';
+  const isAllyKeeper = role === 'ally_keeper';
+  const isKeeper = role === 'keeper' || isAllyKeeper;
   const isOpponent = role === 'opponent';
+  const keeperKit = isAllyKeeper ? ALLY_KEEPER_KIT : KEEPER_KIT;
   const meshes = [];
   model.traverse((o) => {
     if (o.isSkinnedMesh) meshes.push(o);
   });
   const textures = typeof document === 'undefined' ? null : new THREE.TextureLoader();
   const parts = {
-    'player-kit': [new URL('../assets/universal/skin.jpg', import.meta.url), isKeeper ? KEEPER_KIT.skin : isOpponent ? OPPONENT_KIT.skin : 0xffffff, .72],
-    'player-hair': [new URL('../assets/universal/hair.jpg', import.meta.url), isKeeper ? KEEPER_KIT.hair : isOpponent ? OPPONENT_KIT.hair : 0x594238, .78],
+    'player-kit': [new URL('../assets/universal/skin.jpg', import.meta.url), isKeeper ? keeperKit.skin : isOpponent ? OPPONENT_KIT.skin : 0xffffff, .72],
+    'player-hair': [new URL('../assets/universal/hair.jpg', import.meta.url), isKeeper ? keeperKit.hair : isOpponent ? OPPONENT_KIT.hair : 0x594238, .78],
     'player-eyes': [new URL('../assets/universal/eyes.png', import.meta.url), isOpponent ? OPPONENT_KIT.eyes : 0xffffff, .34],
   };
   await Promise.all(meshes.map(async (mesh) => {

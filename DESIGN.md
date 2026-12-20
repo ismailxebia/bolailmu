@@ -16,6 +16,7 @@ This guide covers the Universal characters, goalkeeper, outfield opponent, ball,
 | Change goalkeeper decisions, catches or throws | [07 · Goalkeeper](#keeper) | [08 · Ultimate saves](#ultimate) |
 | Tune the opponent's appearance, pressing, tackles or falls | [07A · Outfield opponent](#opponent) | [02 · Duplication](#duplication), [06 · Ball ownership](#frame) |
 | Give a new player a different kick or effect | [08 · New shot workflow](#new-shot) | [02 · Duplication](#duplication), [05 · Contact](#movement) |
+| Adjust the opponent’s volley, flames or shield decision | [08 · Fire Tornado](#fire-tornado) | [Fire Tornado tests](tests/fireTornado.test.js) |
 | Change the camera, sound or water | [08 · Sharky Shot](#ultimate) | [09 · Rendering costs](#shader) |
 | Test on another device or track down a regression | [10 · Verification](#verification) | [11 · Troubleshooting](#diagnosis) |
 
@@ -288,7 +289,9 @@ flowchart TD
 
 [ball.js](src/game/ball.js) uses gravity of 9.8 m/s² and rolling deceleration `dv/dt = -0.85v - 0.25`. `rollDistance` predicts distance. `rollSpeedFor` solves the inverse by binary search. `predict(t, out)` assumes a flat rolling surface without airborne bounces or obstacles. When changing friction, update the prediction, integration and sprint tests together.
 
-`Ball.update` divides travel into steps of about 0.095 m, up to 22 substeps. [colliders.js](src/game/colliders.js) handles XZ capsules with height, posts, the sides and back of the net, and map boundaries. `_goalFrame` handles the crossbar and net depth at each height. `_impact` records the first impact of the tick. Narrow angles can still hit the post. A successful random roll must never teleport the ball across the goal line.
+`Ball.update` divides travel into steps of about 0.095 m, up to 22 substeps. [colliders.js](src/game/colliders.js) handles XZ capsules with height, posts, the side nets and map boundaries. Players use the back of the net as a footprint. The ball resolves the crossbar, roof and sloping net in `_goalFrame`. `_impact` records the first impact of the tick. Narrow angles can still hit the post. A successful random roll must never teleport the ball across the goal line.
+
+**Goal detection.** Pass the pre-touch ball position into `Ball.update` so dribble pushes count. On each substep, `_crossing` checks the interpolated height and lateral clearance as the centre crosses the mouth from the field. A partial entry can roll back out. Only when the trailing edge clears the paint (`halfLength + lineHalf + R` for the centre) does `goalSide` latch to −1 or +1. The roof, back and side nets never grant entry. A keeper or shield sweep calls `interceptAt(x)` to discard a later crossing in the same step. Both keepers, the duel and Fire Tornado read the same result. Clear it on reset or on distribution after retrieval. In tests, drive the ball across the line. Placing it behind the posts does not score.
 
 | Map | Pitch | Goal width × height | Goal area / penalty area depth | Net depth at ground | Q radius |
 |---|---:|---:|---:|---:|---:|
@@ -300,7 +303,7 @@ Use `map.field` for pitch dimensions and `map.bounds` for world movement limits.
 ## 07 · Goalkeeper
 <a id="keeper"></a>
 
-[keeper.js](src/game/keeper.js) decides what to do, moves the body, resolves contact and controls possession. [keeperRig.js](src/game/keeperRig.js) builds on the base locomotion rig to pose the feet, torso, arms, wrists and fingers. Log three values together when diagnosing a bug. `keeper.state` is the action, `alertTier` is the level of readiness and `_rigState.mode` is the pose requested from the rig. For example, `rush` should appear as `run`. The current keeper defends +X. A second keeper at the other end also needs mirrored prediction, area checks, throw targets, goal tests and deflection directions.
+[keeper.js](src/game/keeper.js) decides what to do, moves the body, resolves contact and controls possession. [keeperRig.js](src/game/keeperRig.js) builds on the base locomotion rig to pose the feet, torso, arms, wrists and fingers. Log three values together when diagnosing a bug. `keeper.state` is the action, `alertTier` is the level of readiness and `_rigState.mode` is the pose requested from the rig. For example, `rush` should appear as `run`. The enemy keeper defends +X and the ally defends −X. Use `side` to mirror predictions, area checks, throw targets, goal tests and deflections.
 
 ### Decisions and movement
 
@@ -308,9 +311,9 @@ Use `map.field` for pitch dimensions and `map.bounds` for world movement limits.
 |---|---|
 | `guard`, `brace` | `homeX` starts 0.85 m in front of the goal line. In `relaxed`, the feet stay planted while the keeper watches play. Based on ball-to-goal distance, `alert` starts around 17 m and clears beyond 19.5 m. `brace` starts below 10 m and eases beyond 12.2 m. Attacker proximity, incoming speed and ultimate pressure also matter. |
 | Lateral correction | Ignore small changes as the ball moves between the attacker's boots. Begin adjusting when the gap exceeds 0.28 m in `alert` or 0.18 m in `brace`. Continue until only 0.065 m remains. `setFeet` anchors the support foot. |
-| `rush` | Covers the full penalty area, including the space between the two boxes. For a loose ball the keeper must be closer than the attacker. Ball horizontal speed must be below 7.5 m/s, height below 0.6 m and vertical velocity below 1.2 m/s. An attacker controls the ball when `hasBall` is true and the distance is under 1.8 m. Check save, clearance and throw cooldowns and the ultimate stage. A separate goal-area interception can also trigger `rush` or `kick_clear`. |
-| `knee_scoop` | Run toward the ball, brake, bend the knees and lower the hands before collecting it. `isSlowRoll` requires ground contact, speed below 2 m/s and absolute vertical velocity below 0.4 m/s. In `rush` with a grounded ball below 4 m/s, `_canScoop` predicts 0.25 s ahead relative to the braking point and body direction. |
-| `dive` | `_predictGoalCross` estimates where the ball will reach a plane 0.65 m in front of the goal line. The keeper can shuffle if the ball is still reachable on foot. When diving, check the choice of `two_high`, `mid_catch`, `low_collapse` or `full_parry`. For a low central ultimate both hands come down early. |
+| `rush` | Covers the full penalty area, including the space between the two boxes. Compare the keeper and attacker distances to the projected ball 0.32 s ahead. Start closing when a loose roller will enter the area, keeping the collection inside. The normal limits are 7.5 m/s horizontally, 0.6 m in height and 1.2 m/s vertically. A roller below 10.5 m/s that cannot reach the save plane in 1.05 s can also trigger a run. The keeper’s teammate moves out of the lane. An attacker controls the ball when `hasBall` is true and the distance is under 1.8 m. Check save, clearance and throw cooldowns and the ultimate stage. A separate goal-area interception can also trigger `rush` or `kick_clear`. |
+| `knee_scoop` | Run toward the ball, brake, bend the knees and lower the hands before collecting it. `isSlowRoll` requires ground contact, speed below 2 m/s and absolute vertical velocity below 0.4 m/s. In `rush` with a grounded ball below 4 m/s, `_canScoop` predicts 0.25 s ahead relative to the braking point and body direction. Faster ground approaches use a 0.26 s lead while running. Ground the knee and replant the support foot before solving glove positions. Keep the palms on the actual ball through the gather. |
+| `dive` | `_predictGoalCross` estimates where the ball will reach a plane 0.65 m in front of the goal line. For rollers, intersect the lane at the plane, reject shots going wide and solve the arrival time with `rollDistance`. The keeper can shuffle if the ball is still reachable on foot. When diving, check the choice of `two_high`, `mid_catch`, `low_collapse` or `full_parry`. For a low central ultimate both hands come down early. |
 | `gather → hold` | Start at the contact point. For a low catch, close the gloves for 0.14 s and lift over 0.70 s in an arc that clears the knee. The ball settles against the chest at 1.18 m high and 0.235 m forward. A field pickup allows a backstep of up to 0.55 m. |
 | `hold → throw` | Once the keeper faces the target and remains planted below 0.05 m/s for 0.52 s, choose one delivery. See [delivery selection](#deliveries) for the overarm and rolling motions. |
 | After conceding | `slump → retrieve_goal → pickup → hold → throw`. Wait for any contest or fall to end. Retrieve the ball from the net and leave the goal zone before throwing. `goalClaimed` prevents duplicate scoring. |
@@ -318,7 +321,7 @@ Use `map.field` for pitch dimensions and `map.bounds` for world movement limits.
 
 ### Contact and grip
 
-1. `_collideBall` uses `closestSegments` to sweep the path from `prevBallPos` to the current ball position against 13 world-space capsules from `getCapsules`. They cover two torso segments, the head, four arm segments, two gloves and four leg segments. A recorded post or net impact takes priority over an ultimate contest. A single endpoint test can miss a ball moving at 38 m/s.
+1. `_collideBall` uses `closestSegments` to sweep the path from `prevBallPos` to the current ball position against 13 world-space capsules from `getCapsules`. They cover two torso segments, the head, four arm segments, two gloves and four leg segments. Respect a post impact and check for a save before any later goal-line crossing or net contact in the same tick. A single endpoint test can miss a ball moving at 38 m/s.
 2. `getHandPos` samples along the wrist-to-middle-finger line. The usual glove radius is 0.165 m. Ordinary kneeling scoops use a tighter 0.085 m palm radius. A normal shot needs relative speed under 14.5 m/s to be catchable. Below 0.62 m, the keeper must be reaching in `knee_scoop` or `dive`, the glove must make contact and the hand must be less than 0.20 m above the contact point. A shin block deflects the ball.
 3. `cupBall` sets targets on both sides of the ball. `solveArm` controls elbow direction and shoulder reach. `orientGlove` turns the palm toward the ball. Check both hands in world space after posing. On runs, restore the base finger pose after the mixer and damp both grips toward `desiredCurl = 1.04` radians. Open the hands as they reach. Accumulating extra rotations across frames causes finger flicker.
 4. During distribution, derive the ball from the posed throwing glove. A second interpolation makes it lag behind. Inspect the wrist, thigh, chest and turf from the side and behind the goal.
@@ -346,14 +349,14 @@ For a repeatable test, inject `rng` through the `Goalkeeper` constructor. A cons
 ## 07A · Outfield opponent
 <a id="opponent"></a>
 
-The current scene has one controlled player, one outfield [Opponent](src/game/opponent.js), one shared `Ball` and one goalkeeper. [DuelSystem](src/game/duel.js) coordinates possession, play state and body contacts. [outfieldRig.js](src/game/outfieldRig.js) wraps the base locomotion rig for both outfield characters; its zero-action path preserves the normal clips, dribble timing and kick contact.
+The current scene has one controlled player, one outfield [Opponent](src/game/opponent.js), one shared `Ball` and two goalkeepers. [DuelSystem](src/game/duel.js) coordinates possession, play state and body contacts. [outfieldRig.js](src/game/outfieldRig.js) wraps the base locomotion rig for both outfield characters; its zero-action path preserves the normal clips, dribble timing and kick contact.
 
 ### Appearance and ownership
 
 - `createOpponentCharacter` loads a fresh Universal body and `opponent-head.gltf.json`. It hides the default parted hair and attaches locally fitted long hair, regular eyebrows and a beard to `head-frame`. The hair cap was adjusted against the fitted scalp with a small outward margin; it uses `opponent-hair.png` and `opponent-hair-normal.png` with a dark tint. The opponent has independent materials, a darker skin tint, different eyes, a maroon kit and number 4. Do not share its skeleton, mixer or mutable materials with another actor.
-- `Opponent` composes its own `Player` for camera-relative locomotion, dribbling and normal kicks. Its AI writes movement input, not ball position. It defends +X and attacks −X after gaining control. Only the controlled player owns a `SharkShot` meter.
+- `Opponent` composes its own `Player` for camera-relative locomotion, dribbling and normal kicks. Its AI writes movement input, not ball position. It defends +X and attacks −X after gaining control. The controlled player owns `SharkShot`. The opponent charges [Fire Tornado](#fire-tornado).
 - `DuelSystem.beginFrame` reads play state, then preserves the current owner or selects one eligible loose-ball candidate from distance, facing and relative speed. `endFrame` accepts one resulting owner and clears accidental duplicate possession. `releaseBall` makes the ball loose and applies control locks. Keeper possession has priority. An outfielder in a tackle or recovery cannot reserve a loose ball. The keeper treats a nearby dribbling teammate as friendly and cancels a rush or scoop when that teammate gains control. Always pass the human player as the striker to `keeper.update`. At boot contact, check `canStrike` again in case the keeper collected the ball during the swing.
-- `playState` is `live`, `keeper_ball`, `goal_left`, `goal_right` or `out_of_play`. A left goal holds for 1.2 s and returns `kickoff`; `main.js` then resets the player, opponent, ball and keeper. A right goal keeps the existing goalkeeper retrieve–throw flow. The opponent covers instead of chasing either goal or keeper possession.
+- `playState` is `live`, `keeper_ball`, `ally_keeper_ball`, `goal_left`, `goal_right` or `out_of_play`. A left goal holds for 1.2 s before kickoff resets both outfielders, keepers and the ball. A right goal triggers the player celebration.
 - The controlled player's normal kick and ultimate requests are rejected while the opponent owns the ball. A reaction or possession loss before Sharky Shot contact cancels its queue/windup without spending energy. A launched shot continues normally.
 
 ### Decisions and starting distances
@@ -442,10 +445,28 @@ A slide enters at 6.2–7.2 m/s, including existing momentum, and decelerates at
 
 [Ambience](src/audio/ambience.js) receives `onTear → cutIn()`, `onLaunch → surge()`, `onSplash → surge(true)`, `keeper.onImpact → glove(kind)` and `keeper.onGoal → goalNet()`. Time `sound-kick.mp3` to boot contact. Check the synthesized fallback and audio activation after the first user interaction. Listen for one sound per event, including on repeated renders.
 
+### Fire Tornado and the keeper's response
+<a id="fire-tornado"></a>
+
+[FireTornado](src/game/fireTornado.js) owns the opponent's airborne shot at the left goal. [WaterShield](src/game/waterShield.js) belongs to the allied keeper. In [main.js](src/main.js), keep their clocks and collision order together.
+
+| Phase | Ownership and timing |
+|---|---|
+| Approach | Carrying a grounded ball for 8.5 m earns one full charge from empty. The opponent needs control, live play, a full meter, range and a clear 16 s cooldown. The AI leaves at least 4.45 m to the goal line for the stride, leap and wall. A normal finish remains available closer in. |
+| Cast | [outfieldRig.js](src/game/outfieldRig.js) extends the left leg with a soft knee and a near-level sole while the right heel draws back. Pose the ankle relative to the shin, accounting for the toe joint below the ankle. After loft, track the right thigh in XZ alone. The ball eases from 1.36 m to 1.26 m, clears the left shin and settles on the right at `FIRE_SETTLE` (1.63 s). Hold its centre at `volleyMark` in field coordinates while its panels spin. The left leg sweeps back as the right knee leads. The right boot reaches the stationary ball at `FIRE_HIT` (1.90 s). Keep that frame free of integration, camera travel and directional flame trails. The shin finishes extending after release. The launch speed is 32 m/s and the landing finishes at 2.65 s. |
+| Flight | `stepDefense` runs once before physics. After the ball clears the follow-through by at least 0.50 m of travel and approaches the keeper, offer three real seconds if the shield is available. Use the full elapsed frame time for the countdown. Slow the moving ball according to the remaining distance to the curved wall. The shot owns mesh spin in flight, so pass `false` for rolling spin in `Ball.update`. |
+| Decision | **Z** or **Perisai Air** requests a shield. The fire camera keeps control while the keeper raises both hands. The wall erupts at 0.68 s and rises for 0.34 s. **Space**, **Tepis biasa**, timeout or an unavailable shield uses the normal save attempt. Early presses do not queue, and ordinary shots retain their separate automatic shield rules. |
+| Contact | Sweep against the curved wall first. Pose the keeper, then sweep against the current body and gloves if the wall missed. A steam clash spins the ball for 0.40 s before one deflection. Ordinary saves resolve on contact and can still be beaten. Free camera and reduced motion keep the same decision window. |
+| Grass | The burn starts at the take-off point. Count five seconds of dying flames from release, then five seconds of scorch with gradual recovery. A goal restart preserves this clock. Manual reset clears it. |
+
+[fireTornadoEffect.js](src/game/fireTornadoEffect.js) lights the actual ball material and nearby kits. [The shaders](src/shaders/fireTornado.js) use a soft halo, torn rotating flame strips and one point cloud for sparks. Keep the ball panels visible during slow motion. The grass and ground share `uScorch` with the same irregular edge. Its first two components hold world X and Z, followed by char strength and remaining heat. The grass reuses the char factor to curl the blades. Once heat is gone the pitch can finish recovering with the fire group hidden.
+
+Run `node --test tests/fireTornado.test.js tests/waterShield.test.js` and check the camera on the wing in portrait and landscape. In free camera, watch the take-off point after a goal and confirm both colour and grass height recover.
+
 ### Add a new player with a different shot
 <a id="new-shot"></a>
 
-**Current implementation.** The game has one controlled `Player`, one AI `Opponent`, one shared `Ball` and a single `new SharkShot(player, ball, saved.energy)` in [main.js](src/main.js). The opponent uses normal kicks and has no ultimate meter. Creating a character gives it a visual rig. The controller and match initialization supply its kick and skill. There is no player roster, automatic skill registry or effect loader. The steps below describe how to extend the current implementation.
+**Current implementation.** The game has one controlled `Player`, one AI `Opponent`, one shared `Ball` and a single `new SharkShot(player, ball, saved.energy)` in [main.js](src/main.js). The opponent uses normal kicks and a separate `FireTornado` controller. Creating a character gives it a visual rig. The controller and match initialization supply its kick and skill. There is no player roster, automatic skill registry or effect loader. The steps below describe how to extend the current implementation.
 
 #### Trace an existing kick first
 
@@ -588,8 +609,10 @@ npm run preview
 |---|---|
 | [character.test.js](tests/character.test.js) · 2 | Bind pose, weights and equivalent bone transforms for classic and Universal models. |
 | [football.test.js](tests/football.test.js) · 21 | Control, sprinting, dribbling, boot contact, physics and skills. |
+| [goal.test.js](tests/goal.test.js) | Directed crossings, net misses, woodwork, partial entries and saves on the scoring frame. |
 | [keeper.test.js](tests/keeper.test.js) · 30 | Positioning, readiness, reach, collisions, hands, collection, delivery selection, release and ultimate contests on both maps. |
 | [opponent.test.js](tests/opponent.test.js) · 28 | Independent appearance and rig, engagement hysteresis, single ownership, standing/sliding contact at 20 and 60 fps, clean versus body-first outcomes, reactions, recovery, attacking, ultimate cancellation, goal/keeper coverage, kickoff, swept capsules, synchronized contact substeps and get-up motion. |
+| [fireTornado.test.js](tests/fireTornado.test.js) and [waterShield.test.js](tests/waterShield.test.js) | Thigh orbit, right foot contact, ball rotation, shield timing, manual and timed decisions, ordinary parries, steam, camera and scorch recovery. |
 | [rendering.test.js](tests/rendering.test.js) · 6 | Desktop budgeting, perspective snap compensation, camera restoration, renderer disposal, stale imports and default style. |
 | Vite and browser | The build checks module and asset resolution. Use a browser to check GLSL compilation, visuals, sound, multitouch and GPU cost. |
 

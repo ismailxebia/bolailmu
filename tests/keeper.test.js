@@ -425,9 +425,9 @@ for (const map of [parkMap, kampungMap]) {
     const { keeper, ball, player, tick } = await createMatch(map, 0, () => 0.5);
     const { halfLength, goalHalfWidth } = map.field;
     player.place(0, 0, Math.PI / 2);
-    // Place ball deep inside a corner of the right goal net, past the goalkeeper.
-    ball.pos.set(halfLength + 0.85, ball.R, goalHalfWidth - 0.35);
-    ball.vel.set(0, 0, 0);
+    // Cross the line inside the far post, past the goalkeeper.
+    ball.pos.set(halfLength - 0.08, ball.R, goalHalfWidth - 0.35);
+    ball.vel.set(6, 0, 0);
 
     const seen = new Set();
     let maxThrowX = Infinity;

@@ -54,12 +54,13 @@ ${GROUND_PARS}`
     lm *= 1.0 - wear * 0.45;
     lm *= lineFade(p);
     alb = mix(alb, uLineColor * (0.9 + 0.1 * det), lm * 0.9);
-    diffuseColor.rgb = alb * mix(vec3(1.), vec3(0.36, 0.54, 0.71), tr.a);
+    alb *= mix(vec3(1.), vec3(0.36, 0.54, 0.71), tr.a);
+    diffuseColor.rgb = scorchTurf(alb, p, 0.0, tr.a);
   }
 `
       );
   };
-  mat.customProgramCacheKey = () => 'park-ground-v7';
+  mat.customProgramCacheKey = () => 'park-ground-v8';
 
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;

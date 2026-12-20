@@ -443,6 +443,7 @@ export function createKeeperRig({ root, model, clips }) {
   let holdW = 0;
   let pickupW = 0;
   let throwW = 0;
+  let shieldW = 0;
   let dropCur = 0;
   let leanCur = 0;
   let bankCur = 0;
@@ -474,7 +475,7 @@ export function createKeeperRig({ root, model, clips }) {
     const speed = st.speed ?? 0;
     // Keep the cradle stance through the wind-up so the back foot stays put.
     const base = st.mode === 'throw' ? 1 - smooth(0.78, 1, st.throwPhase) : holdW;
-    const half = 0.115 + 0.052 * alertW + 0.117 * braceW + 0.10 * kneeW + 0.052 * base;
+    const half = 0.115 + 0.052 * alertW + 0.117 * braceW + 0.10 * kneeW + 0.052 * base + 0.135 * shieldW;
     const stride = smooth(0.06, 1.65, speed);
     const phase = st.throwPhase ?? -1;
     const roll = st.throwStyle === 'roll';
@@ -567,7 +568,7 @@ export function createKeeperRig({ root, model, clips }) {
   function snapFeet() {
     lastMode = '';
     releaseTime = 1;
-    relaxedW = alertW = braceW = kneeW = diveW = recoilW = slumpW = holdW = pickupW = throwW = 0;
+    relaxedW = alertW = braceW = kneeW = diveW = recoilW = slumpW = holdW = pickupW = throwW = shieldW = 0;
     dropCur = leanCur = bankCur = pitchCur = rollCur = liftCur = 0;
     torsoYaw = torsoPitch = torsoRoll = standUpBend = 0;
     lookYaw = lookPitch = 0;
@@ -629,7 +630,7 @@ export function createKeeperRig({ root, model, clips }) {
     const drive = smooth(0.37, 0.69, throwPhase) * (1 - smooth(0.76, 1, throwPhase));
     const bend = rolling ? smooth(0.08, 0.62, throwPhase) * (1 - smooth(0.70, 1, throwPhase)) : 0;
     const setMode = throwing || st.backstep || (mode === 'hold' && rawSpeed < 0.08)
-      || onBack || isGuardMode || mode === 'relaxed' || kneeling || mode === 'gather';
+      || onBack || isGuardMode || mode === 'relaxed' || kneeling || mode === 'gather' || mode === 'water_shield';
     // The keeper handles all set-position footwork, including small forward
     // and diagonal corrections. Only a genuine run uses the locomotion clips.
     // Keep the last walking step alive under the kneel. Switching to
@@ -686,6 +687,9 @@ export function createKeeperRig({ root, model, clips }) {
     holdW = damp(holdW, mode === 'hold' || mode === 'gather' ? 1 : 0, 14, dt);
     pickupW = damp(pickupW, mode === 'pickup' ? 1 : 0, 14, dt);
     throwW = damp(throwW, mode === 'throw' ? 1 : 0, 16, dt);
+    shieldW = damp(shieldW, mode === 'water_shield' ? 1 : 0, 14, dt);
+    const shieldPhase = clamp(st.shieldPhase ?? 0, 0, 1);
+    const shieldPush = smooth(0.48, 0.68, shieldPhase);
 
     // Subtle athletic spring-bounce on the balls of the feet only when tense (brace & planted).
     const time = st.time ?? 0;
@@ -697,7 +701,8 @@ export function createKeeperRig({ root, model, clips }) {
         + alertW * 0.045 * (1 - shufW * 0.3)
         + braceW * 0.135 * (1 - shufW * 0.25)
         + braceBounce
-        + slumpW * 0.04;
+        + slumpW * 0.04
+        + shieldW * lerp(0.19, 0.12, shieldPush);
     dropCur = damp(dropCur, Math.max(0, targetDrop), kneeling ? 23 : 12, dt);
 
     const targetLean = kicking
@@ -705,7 +710,8 @@ export function createKeeperRig({ root, model, clips }) {
       : kneeW * 0.86
         + alertW * 0.04
         + braceW * 0.115
-        + slumpW * 0.18;
+        + slumpW * 0.18
+        + shieldW * lerp(-0.08, 0.15 * (1 - smooth(0.72, 1, shieldPhase)) + 0.05, shieldPush);
     leanCur = damp(leanCur, targetLean, kneeling ? 23 : 10, dt);
 
     const targetBank = st.bank ?? 0;
@@ -833,6 +839,15 @@ export function createKeeperRig({ root, model, clips }) {
         if (kneeW > 0.001) {
           const kneelingLeg = legs[st.kneeSide === 1 ? 0 : 1];
           poseLegFK(kneelingLeg, 0.14, 1.66, 0.76, 0.20, kneeW);
+          // Ground the knee before solving the palms in world space. A
+          // late floor correction used to lift both gloves above rollers.
+          const lift = 0.085 - kneelingLeg.shin.getWorldPosition(_va).y;
+          if (lift > 0) {
+            model.position.y += lift;
+            model.updateMatrixWorld(true);
+            const support = st.kneeSide === 1 ? 1 : 0;
+            solveLeg(legs[support], _footPos[support], _footQ[support]);
+          }
         }
       } else {
         for (let i = 0; i < 2; i++) {
@@ -920,9 +935,9 @@ export function createKeeperRig({ root, model, clips }) {
 
       // 1. Alert / Brace guard arms: relaxed Idle_Loop handles far idle naturally with zero arm popping.
       const readyBlend = clamp(alertW + braceW, 0, 1);
-      if (readyBlend > 0.005 && diveW < 0.5 && holdW < 0.5 && pickupW < 0.5 && throwW < 0.5 && recoilW < 0.4 && slumpW < 0.6) {
+      if (readyBlend > 0.005 && diveW < 0.5 && holdW < 0.5 && pickupW < 0.5 && throwW < 0.5 && recoilW < 0.4 && slumpW < 0.6 && shieldW < 0.5) {
         const tense = clamp(braceW / Math.max(readyBlend, 1e-4), 0, 1);
-        const w = readyBlend * (1 - clamp(diveW * 1.4 + holdW + pickupW + throwW + recoilW * 1.2 + slumpW, 0, 1));
+        const w = readyBlend * (1 - clamp(diveW * 1.4 + holdW + pickupW + throwW + recoilW * 1.2 + slumpW + shieldW, 0, 1));
         const spread = lerp(0.32, 0.39, tense);
         const fwd = lerp(0.25, 0.33, tense);
         const height = lerp(-0.29, -0.17, tense);
@@ -933,8 +948,20 @@ export function createKeeperRig({ root, model, clips }) {
             .addScaledVector(_lt, A.side * spread)
             .addScaledVector(_f, fwd)
             .addScaledVector(_up, height + breath * A.side * 0.5);
+          if (st.gloveReach && ballTarget) {
+            const lane = clamp((ballTarget.z - root.position.z) * _lt.z, -0.33, 0.33);
+            _pole.copy(chestC).addScaledVector(_lt, lane + A.side * 0.135)
+              .addScaledVector(_f, 0.46);
+            _pole.y = ballTarget.y - 0.06;
+            t.lerp(_pole, st.gloveReach);
+          }
           _pole.copy(_lt).multiplyScalar(A.side * 0.9).addScaledVector(_f, -0.25).addScaledVector(_up, -0.58);
           solveArm(A, t, _pole, w * lerp(0.68, 1.0, tense), false);
+          if (st.gloveReach) {
+            dorsal.copy(_f).negate();
+            fingersDir.copy(_up).addScaledVector(_lt, A.side * 0.22).normalize();
+            orientGlove(A, w * st.gloveReach);
+          }
         }
         desiredCurl = lerp(desiredCurl, lerp(0.24, 0.08, tense), w);
       } else if (relaxedW > 0.5 && alertW < 0.1 && braceW < 0.1) {
@@ -1150,6 +1177,35 @@ export function createKeeperRig({ root, model, clips }) {
           solveArm(A, t, _pole, recoilW * 0.85, false);
         }
         desiredCurl = -0.22;
+      }
+
+      // 7. Water Shield cast: gather with crossed gloved forearms over the chest,
+      // then thrust both open palms forward/wide to erect the curved water wall!
+      if (shieldW > 0.01 && diveW < 0.4 && recoilW < 0.4) {
+        const w = shieldW;
+        const gather = smooth(0, 0.44, shieldPhase);
+        const burst = smooth(0.48, 0.70, shieldPhase);
+        const settle = smooth(0.72, 1.0, shieldPhase);
+        for (const A of arms) {
+          const t = A.side > 0 ? _targetL : _targetR;
+          // Crossed X-guard during gather -> commanding wide double-palm thrust at burst!
+          const lat = lerp(A.side * 0.24, lerp(-A.side * 0.045, A.side * lerp(0.46, 0.40, settle), burst), gather);
+          const fwd = lerp(0.24, lerp(0.25 + A.side * 0.035, lerp(0.54, 0.44, settle), burst), gather);
+          const upOff = lerp(-0.18, lerp(0.02 + A.side * 0.03, lerp(0.09, 0.03, settle), burst), gather);
+          t.copy(chestC)
+            .addScaledVector(_lt, lat)
+            .addScaledVector(_f, fwd)
+            .addScaledVector(_up, upOff);
+          _pole.copy(_lt).multiplyScalar(A.side * lerp(0.85, 0.96, burst))
+            .addScaledVector(_f, lerp(-0.35, -0.42, burst))
+            .addScaledVector(_up, lerp(-0.62, -0.34, burst));
+          solveArm(A, t, _pole, w, burst > 0.2);
+          // Turn open palms directly forward (+_f) on burst like bending a wall of water!
+          dorsal.copy(_f).multiplyScalar(-1).addScaledVector(_lt, A.side * 0.14).normalize();
+          fingersDir.copy(_up).addScaledVector(_lt, A.side * 0.22).normalize();
+          orientGlove(A, w * burst);
+        }
+        desiredCurl = lerp(0.42, -0.28, burst);
       }
 
       if (mode === 'run') desiredCurl = 1.04;

@@ -1,5 +1,7 @@
 import { DEFAULT_STYLE, STYLE_LABELS, STYLE_NAMES } from '../core/styles.js';
 
+import { FIRE_REACTION_TIME } from '../game/fireTornado.js';
+
 // Minimal HUD: camera mode, time of day, sound, fullscreen, a kick button on
 // touch screens + a fading hint.
 const ICONS = {
@@ -145,7 +147,17 @@ export function createHud({ rig, env, ambience, modes, presetOrder, signal, maps
 
   const slideBtn = $('btn-slide');
   const trapBtn = $('btn-trap');
+  const shieldBtn = $('btn-shield');
+  const choice = $('fire-choice');
+  const counter = $('fire-shield');
+  const ordinary = $('fire-ordinary');
+  const countdown = $('fire-time');
+  const progress = $('fire-progress');
+  let lastTenths = -1;
+  choice.hidden = ordinary.disabled = counter.disabled = true;
+  hud.classList.remove('choosing-save');
   const status = (button, label) => {
+    if (!button) return () => {};
     const text = button.querySelector('span');
     let previous;
     return (enabled, cooldown) => {
@@ -161,14 +173,15 @@ export function createHud({ rig, env, ambience, modes, presetOrder, signal, maps
   };
   const slide = status(slideBtn, 'Tekel');
   const trap = status(trapBtn, 'Pusaran');
+  const shield = status(shieldBtn, 'Perisai');
   const kickBtn = $('btn-kick');
   if (kickBtn) kickBtn.innerHTML = ICONS.ball;
   const hint = $('hint');
   const touch = window.matchMedia('(any-pointer: coarse)').matches || navigator.maxTouchPoints > 0;
   document.body.classList.toggle('touch', touch);
   hint.textContent = touch
-    ? 'Ketuk bola untuk oper, tahan untuk menembak · Tanpa bola, pilih Tekel atau Pusaran'
-    : 'WASD untuk lari · Shift sprint · Spasi oper, tahan untuk menembak · Q Hiu Air · X tekel · E pusaran · R reset';
+    ? 'Ketuk bola untuk oper, tahan untuk menembak · Tanpa bola, pilih Tekel, Pusaran, atau Perisai Air'
+    : 'WASD lari · Shift sprint · Spasi tendang · Q Hiu Air · X tekel · E pusaran · Z Perisai Air kiper · R reset';
   hint.classList.remove('fade');
   const fadeT = setTimeout(() => hint.classList.add('fade'), 9000);
   signal?.addEventListener('abort', () => clearTimeout(fadeT));
@@ -178,6 +191,20 @@ export function createHud({ rig, env, ambience, modes, presetOrder, signal, maps
       const available = actions.available;
       slide(available, actions.slideCD);
       trap(available, actions.trapCD);
+    },
+    waterShield(ws, fire) {
+      shield(ws.available && !fire.active, ws.cd);
+      if (choice.hidden === fire.choosing) {
+        choice.hidden = ordinary.disabled = counter.disabled = !fire.choosing;
+        hud.classList.toggle('choosing-save', fire.choosing);
+      }
+      if (!fire.choosing) return;
+      const tenths = Math.ceil(fire.remaining * 10);
+      if (lastTenths !== tenths) {
+        countdown.textContent = (tenths / 10).toFixed(1).replace('.', ',');
+        lastTenths = tenths;
+      }
+      progress.style.transform = 'scaleX(' + fire.remaining / FIRE_REACTION_TIME + ')';
     },
     restoreStyle(requested, active) {
       if (curStyle !== requested) return;

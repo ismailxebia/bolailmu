@@ -216,9 +216,15 @@ export function createPuddles(scene, shared, sky, quality, bounds) {
     return out;
   }
 
+  // Spawn wet puddles around an arbitrary world point (used by Water Shield).
+  function spawnAt(x, z, dirX = 1, dirZ = 0, travel = 2.6) {
+    spawn({ position: { x, z }, dir: { x: dirX, z: dirZ }, travel });
+  }
+
   return {
     mesh,
     spawn,
+    spawnAt,
     update,
     stamps,
     depthAt,

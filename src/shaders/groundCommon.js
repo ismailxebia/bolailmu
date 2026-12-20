@@ -18,6 +18,7 @@ uniform vec3 uDirt;
 uniform vec3 uLineColor;
 uniform sampler2D uTrail;
 uniform vec4 uTrailRect;  // x0, z0, 1/width, 1/depth of the trampling field
+uniform vec4 uScorch;    // Fire Tornado xz, char, heat
 uniform vec4 uActor;      // player x, z, radius, strength (soft contact shade)
 uniform vec4 uRiver;      // river centre line: z, meander amplitude, wave number, phase
 uniform vec4 uRiver2;     // water half width, cut half width (no ground / grass), enabled, -
@@ -71,6 +72,30 @@ float lineFade(vec2 p) {
 
 vec4 parkSample(vec2 p) {
   return GSAMPLE(uParkMap, (p - uParkRect.xy) * uParkRect.zw);
+}
+
+// The same broken burn edge runs through the turf and the blade roots.
+// Sample only in the small active footprint, after line paint and wetness.
+vec3 scorchTurf(vec3 base, vec2 p, float tip, float wetness, out float burn) {
+  burn = 0.0;
+  if (uScorch.z <= 0.0) return base;
+  vec2 d = p - uScorch.xy;
+  float r2 = dot(d,d);
+  if (r2 > 5.29) return base;
+  vec3 ash = GSAMPLE(uNoise, p * 0.79).rgb;
+  float r = sqrt(r2) + 0.66 * (ash.r - 0.5) + 0.24 * (ash.g - 0.5);
+  burn = (1.0 - smoothstep(1.07, 1.87, r)) * uScorch.z;
+  float fire = smoothstep(0.34,0.94,r) * (1.0 - smoothstep(1.12,1.79,r));
+  float hot = fire * uScorch.w * (1.0 - wetness * 0.83);
+  vec3 charred = mix(vec3(0.022,0.011,0.009), vec3(0.14,0.055,0.014), ash.g);
+  vec3 c = mix(base, charred, burn * 0.95);
+  float ember = smoothstep(0.51,0.82,ash.b + tip * 0.20) * hot;
+  return c + vec3(0.35,0.050,0.002) * hot + vec3(1.18,0.20,0.009) * ember;
+}
+
+vec3 scorchTurf(vec3 base, vec2 p, float tip, float wetness) {
+  float burn;
+  return scorchTurf(base, p, tip, wetness, burn);
 }
 
 // Painterly grass albedo: noise patches + worn dirt + baked AO. Sunlit grass

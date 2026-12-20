@@ -259,6 +259,13 @@ test('opponent reset clears action, reaction, and cooldowns', async () => {
 });
 
 
+function score(ball, side) {
+  ball.reset();
+  ball.pos.set(side * (ball.goal.halfLength - 0.08), ball.R, 0);
+  ball.vel.set(side * 10, 0, 0);
+  ball.update(0.05);
+}
+
 test('goal, keeper possession and penalty coverage stop loose-ball pursuit', async () => {
   const { player, opponent, ball, duel } = await createMatch();
   const camera = new PerspectiveCamera();
@@ -267,10 +274,12 @@ test('goal, keeper possession and penalty coverage stop loose-ball pursuit', asy
     opponent.player.place(18, 0, -Math.PI / 2);
     opponent.action = null;
     opponent.decisionT = 0;
-    ball.pos.set(x, BALL_R, 0);
+    if (expected === 'goal') score(ball, Math.sign(x));
+    else ball.pos.set(x, BALL_R, 0);
     opponent.update(1 / 60, player, ball, camera, duel, ball.pos);
     assert.equal(opponent.state, expected);
   }
+  ball.reset();
   duel.keeper = { holdingBall: true };
   ball.pos.set(18, BALL_R, 0);
   opponent.decisionT = 0;
@@ -281,7 +290,7 @@ test('goal, keeper possession and penalty coverage stop loose-ball pursuit', asy
 
 test('left goal produces one kickoff and then returns to live play', async () => {
   const { ball, duel } = await createMatch();
-  ball.pos.set(-25.4, BALL_R, 0);
+  score(ball, -1);
   assert.equal(duel.beginFrame(0.6), 'goal_left');
   assert.equal(duel.beginFrame(0.6), 'kickoff');
   ball.reset();
@@ -630,7 +639,7 @@ test('recovery cannot reserve a loose ball and goals block new kick requests', a
   opponent.action = { type: 'slide_recover' };
   duel.beginFrame(1 / 60);
   assert.equal(duel.candidate, player);
-  ball.pos.x = ball.goal.halfLength + 0.4;
+  score(ball, 1);
   assert.equal(duel.beginFrame(1 / 60), 'goal_right');
   assert.equal(duel.canPlayBall(player), false);
   assert.equal(duel.candidate, null);

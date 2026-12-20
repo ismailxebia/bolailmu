@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { dressBody, dressHead } from './outfit.js';
-import { dressUniversal, KEEPER_KIT, OPPONENT_KIT } from './universalKit.js';
+import { dressUniversal, KEEPER_KIT, ALLY_KEEPER_KIT, OPPONENT_KIT } from './universalKit.js';
 import { createOutfieldRig } from './outfieldRig.js';
 import { createKeeperRig } from './keeperRig.js';
 
@@ -28,22 +28,22 @@ const KEEPER_SCALE = 0.95;
 // Subtle padded cuff + palm shells locked in bind space to DEF-handL / DEF-handR
 // so the goalkeeper's hands read clearly from the broadcast camera without
 // altering the shared Quaternius glTF geometry.
-function attachKeeperGloves(body) {
+function attachKeeperGloves(body, kit = KEEPER_KIT) {
   const { bones, boneInverses } = body.skeleton;
   const gloveMat = new THREE.MeshStandardMaterial({
-    color: KEEPER_KIT.gloveMain,
+    color: kit.gloveMain,
     roughness: 0.56,
     metalness: 0.04,
   });
   gloveMat.name = 'keeper-glove';
   const cuffMat = new THREE.MeshStandardMaterial({
-    color: KEEPER_KIT.trim,
+    color: kit.trim,
     roughness: 0.65,
     metalness: 0,
   });
   cuffMat.name = 'keeper-glove-cuff';
   const accentMat = new THREE.MeshStandardMaterial({
-    color: KEEPER_KIT.gloveAccent,
+    color: kit.gloveAccent,
     roughness: 0.5,
     metalness: 0.05,
   });
@@ -163,6 +163,7 @@ export async function createCharacter(
     snapFeet: () => rig.snapFeet(),
     getCapsules: (out) => rig.getCapsules(out),
     getFootContact: (side, out) => rig.getFootContact(side, out),
+    getThighCenter: (side, out) => rig.getThighCenter(side, out),
     KICK_HIT: rig.KICK_HIT,
     set onFootDown(fn) {
       rig.api.onFootDown = fn;
@@ -186,47 +187,53 @@ export async function createOpponentCharacter(loader = new GLTFLoader()) {
   return createCharacter(loader, 'opponent');
 }
 
-export async function createGoalkeeperCharacter(loader = new GLTFLoader()) {
+export async function createGoalkeeperCharacter(loader = new GLTFLoader(), variant = 'enemy') {
+  const ally = variant === 'ally';
+  const kit = ally ? ALLY_KEEPER_KIT : KEEPER_KIT;
   const [gltf, hairGltf] = await Promise.all([
     loader.loadAsync(universalUrl),
     loader.loadAsync(keeperHairUrl),
   ]);
   const model = gltf.scene;
-  model.name = 'keeper-model';
+  model.name = ally ? 'ally-keeper-model' : 'keeper-model';
   model.scale.setScalar(KEEPER_SCALE);
 
-  const { meshes, material } = await dressUniversal(model, { role: 'keeper' });
+  const { meshes, material } = await dressUniversal(model, { role: ally ? 'ally_keeper' : 'keeper' });
   const body = model.getObjectByName('player-body');
   const defaultHair = model.getObjectByName('player-hair');
   const headFrame = model.getObjectByName('head-frame');
 
-  // Replace default parted hair with Quaternius buzz cut, sculpted beard and brows.
-  let keeperHair = null;
-  hairGltf.scene.traverse((o) => {
-    if (o.isMesh && !keeperHair) keeperHair = o;
-  });
-  const activeMeshes = meshes.filter((m) => m !== defaultHair);
-  if (defaultHair) defaultHair.visible = false;
-  if (keeperHair && headFrame) {
-    keeperHair.name = 'keeper-hair';
-    const hairMat = new THREE.MeshStandardMaterial({
-      color: KEEPER_KIT.hair,
-      roughness: 0.8,
-      metalness: 0,
-      side: THREE.DoubleSide,
+  // Enemy keeper wears the sculpted buzz-cut + beard; ally keeper wears the clean
+  // athletic swept hairstyle in deep chestnut so the two keepers read instantly apart.
+  let activeMeshes = [...meshes];
+  if (!ally) {
+    let keeperHair = null;
+    hairGltf.scene.traverse((o) => {
+      if (o.isMesh && !keeperHair) keeperHair = o;
     });
-    if (defaultHair?.material?.map) hairMat.map = defaultHair.material.map;
-    hairMat.name = 'keeper-hair-mat';
-    keeperHair.material = hairMat;
-    keeperHair.castShadow = true;
-    keeperHair.receiveShadow = true;
-    headFrame.add(keeperHair);
-    activeMeshes.push(keeperHair);
+    activeMeshes = meshes.filter((m) => m !== defaultHair);
+    if (defaultHair) defaultHair.visible = false;
+    if (keeperHair && headFrame) {
+      keeperHair.name = 'keeper-hair';
+      const hairMat = new THREE.MeshStandardMaterial({
+        color: kit.hair,
+        roughness: 0.8,
+        metalness: 0,
+        side: THREE.DoubleSide,
+      });
+      if (defaultHair?.material?.map) hairMat.map = defaultHair.material.map;
+      hairMat.name = 'keeper-hair-mat';
+      keeperHair.material = hairMat;
+      keeperHair.castShadow = true;
+      keeperHair.receiveShadow = true;
+      headFrame.add(keeperHair);
+      activeMeshes.push(keeperHair);
+    }
   }
-  const gloveMeshes = attachKeeperGloves(body);
+  const gloveMeshes = attachKeeperGloves(body, kit);
 
   const root = new THREE.Group();
-  root.name = 'keeper';
+  root.name = ally ? 'ally-keeper' : 'keeper';
   root.add(model);
   root.updateMatrixWorld(true);
 

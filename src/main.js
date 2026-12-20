@@ -12,8 +12,13 @@ import { SharkShot } from './game/sharkShot.js';
 import { createSharkEffect } from './game/sharkEffect.js';
 import { Defense, STOMP_HIT } from './game/defense.js';
 import { createWhirlpool } from './game/whirlpool.js';
+import { WaterShield, SHIELD_ERUPT } from './game/waterShield.js';
+import { createWaterShieldEffect } from './game/waterShieldEffect.js';
+import { FireTornado } from './game/fireTornado.js';
+import { createFireTornadoEffect } from './game/fireTornadoEffect.js';
 import { createPuddles } from './game/puddles.js';
 import { createCutIn } from './ui/cutIn.js';
+import { createGoalBanner } from './ui/goalBanner.js';
 import { createEnergyMeter } from './ui/energy.js';
 import { createPost } from './post/postfx.js';
 import { tagScene } from './post/tags.js';
@@ -25,6 +30,7 @@ import { Player } from './game/player.js';
 import { Opponent } from './game/opponent.js';
 import { DuelSystem } from './game/duel.js';
 import { Goalkeeper } from './game/keeper.js';
+import { GoalCelebration } from './game/celebration.js';
 import { Ball } from './game/ball.js';
 import { createInput } from './game/input.js';
 import { inReach, planKick, requestNormalKick } from './game/shooting.js';
@@ -103,6 +109,10 @@ async function init(saved = {}) {
     console.warn('[init] Sharky Shot art unavailable, skipping the cut-in', error);
     return null;
   });
+  const goalBannerReady = createGoalBanner(renderer).catch((error) => {
+    console.warn('[init] GOOOAL banner unavailable, skipping 3D banner', error);
+    return null;
+  });
   const data = map.prepare(tex);
   const lampMap = createLampLightMap({ lamps: data.lamps });
   const shared = createSharedUniforms({ noiseTex: tex.noise, parkMap: data.parkMap, lampMap, ...map.ground });
@@ -124,10 +134,20 @@ async function init(saved = {}) {
   const keeperCharacter = await createGoalkeeperCharacter();
   scene.add(keeperCharacter.root);
   const keeper = new Goalkeeper(keeperCharacter, colliders, bounds, map.field);
+  const allyKeeperCharacter = await createGoalkeeperCharacter(undefined, 'ally');
+  scene.add(allyKeeperCharacter.root);
+  const allyKeeper = new Goalkeeper(allyKeeperCharacter, colliders, bounds, map.field, { side: -1 });
   const opponentCharacter = await createOpponentCharacter();
   scene.add(opponentCharacter.root);
   const opponent = new Opponent(opponentCharacter, colliders, bounds, map.field);
-  const duel = new DuelSystem(player, opponent, ball, keeper);
+  const duel = new DuelSystem(player, opponent, ball, keeper, allyKeeper);
+  const celebration = new GoalCelebration(player, map.field, bounds, colliders);
+  const waterShield = new WaterShield(allyKeeper, duel, map.field);
+  const drawWaterShield = createWaterShieldEffect(scene, shared, env.skyUniforms, quality);
+  const fireTornado = new FireTornado(opponent, ball, duel, map.field);
+  const drawFireTornado = createFireTornadoEffect(scene, shared, env.skyUniforms, quality, [
+    ...opponentCharacter.meshes, ...allyKeeperCharacter.meshes, ball.mesh,
+  ]);
   const shot = new SharkShot(player, ball, saved.energy);
   const cancelShotForLoss = () => {
     if (shot.stage === 'windup' || shot.stage === 'idle') shot.cancel();
@@ -158,6 +178,25 @@ async function init(saved = {}) {
   defense.onImpact = () => ambience.surge(true);
   keeper.onImpact = (kind) => ambience.glove(kind);
   keeper.onGoal = () => ambience.goalNet();
+  allyKeeper.onImpact = (kind) => ambience.glove(kind);
+  allyKeeper.onGoal = () => ambience.goalNet();
+  waterShield.onCast = () => ambience.waterShieldCast(SHIELD_ERUPT);
+  waterShield.onErupt = (pos) => {
+    ambience.surge(true);
+    puddles.spawnAt(pos.x + waterShield.outDir * 0.65, pos.z, waterShield.outDir, 0, 2.8);
+  };
+  waterShield.onBlock = (pos) => {
+    ambience.waterShieldHit();
+    puddles.spawnAt(pos.x + waterShield.outDir * 0.45, pos.z, waterShield.outDir, 0, 2.2);
+  };
+  waterShield.onCollapse = (pos) => puddles.spawnAt(pos.x + waterShield.outDir * 0.55, pos.z, waterShield.outDir, 0, 3.0);
+  fireTornado.onWindup = () => ambience.fireTornadoWindup();
+  fireTornado.onStrike = () => ambience.fireTornadoStrike();
+  fireTornado.onClash = (kind) => ambience.glove(kind === 'steam' ? 'ultimate_block' : 'ultimate_contact');
+  fireTornado.onImpact = (kind, pos) => {
+    ambience.fireTornadoImpact(kind);
+    if (kind === 'steam') puddles.spawnAt(pos.x + waterShield.outDir * 0.65, pos.z, waterShield.outDir, 0, 3.2);
+  };
   const birds = createBirds({ colliders, bounds, ambience, area: map.birdArea });
   scene.add(birds.group);
 
@@ -196,6 +235,9 @@ async function init(saved = {}) {
     kickBtn: $('btn-kick'),
     slideBtn: $('btn-slide'),
     trapBtn: $('btn-trap'),
+    shieldBtn: $('btn-shield'),
+    counterBtn: $('fire-shield'),
+    ordinaryBtn: $('fire-ordinary'),
     ultimateBtn: $('btn-ultimate'),
     isFreeCamera: () => rig.mode === 'free',
     signal,
@@ -355,6 +397,7 @@ async function init(saved = {}) {
   // supports it) so the first frames don't stall the main thread
   await step('Menyiapkan shader…');
   const cutIn = await cutInReady;
+  const goalBanner = await goalBannerReady;
   world.grass?.update(camera);
   try {
     // bind the active HDR target: programs compiled for the screen would
@@ -362,7 +405,7 @@ async function init(saved = {}) {
     renderer.setRenderTarget(post.target);
     const ready = renderer.compileAsync(scene, camera);
     renderer.setRenderTarget(null);
-    await Promise.all([ready, cutIn?.compile()]);
+    await Promise.all([ready, cutIn?.compile(), goalBanner?.compile()]);
   } catch (e) {
     renderer.setRenderTarget(null);
     console.warn('[init] shader precompile skipped:', e);
@@ -383,15 +426,20 @@ async function init(saved = {}) {
     camera,
     player,
     keeper,
+    allyKeeper,
     opponent,
     duel,
     ball,
     character,
     keeperCharacter,
+    allyKeeperCharacter,
     opponentCharacter,
     input,
     shot,
     defense,
+    waterShield,
+    fireTornado,
+    celebration,
     puddles,
     trail,
     birds,
@@ -421,94 +469,149 @@ async function init(saved = {}) {
 
     // player, ball, birds and the grass they press down
     const inp = input.poll();
-    if (input.consume('reset')) {
+    const doKickoff = (keepScorch = false) => {
       defense.reset();
-      inp.slide = inp.trap = inp.ultimate = false;
-      shot.cancel();
-      player.kickQueue = null;
-      player.hasBall = false;
-      player.touchPlan = null;
-      player.controlLock = 0;
-      if (character.kicking || player.reaction) character.snapFeet();
-      player.reaction = null;
-      opponent.reset();
-      duel.owner = null;
-      duel.goalTime = 0;
-      input.cancelCharge();
-      ball.reset();
-      keeper.reset();
-    }
-    const playState = duel.beginFrame(realDt);
-    if (playState === 'kickoff') {
-      defense.reset();
-      inp.slide = inp.trap = inp.ultimate = false;
+      waterShield.reset();
+      fireTornado.reset(0.65, keepScorch);
+      celebration.reset();
+      inp.slide = inp.trap = inp.ultimate = inp.shield = inp.ordinary = false;
       shot.cancel();
       player.place(map.start.x, map.start.z, map.start.yaw);
       opponent.reset();
       keeper.reset();
+      allyKeeper.reset();
       ball.reset();
       duel.owner = null;
+      duel.goalTime = 0;
       input.cancelCharge();
+      if (character.material?.userData?.uSmile) character.material.userData.uSmile.value = 0;
+      ambience.stopCheer(0.6);
+    };
+    if (input.consume('reset')) {
+      doKickoff();
+    }
+    const playState = duel.beginFrame(realDt);
+    const allowCinema = !reduced.matches && rig.mode !== 'free' && !!rig.follow;
+    if (playState === 'goal_right' && !celebration.active && celebration.trigger(ball.pos, allowCinema)) {
+      defense.reset();
+      input.cancelCharge();
+      ambience.goalCheer();
+    }
+    if (playState === 'kickoff') {
+      doKickoff(true);
     }
     // A low catch stays on the turf for several frames. It is already
     // in the keeper's hands, so neither outfielder can queue a kick from it.
-    if (keeper.holdingBall) {
+    const anyKeeperHolding = keeper.holdingBall || allyKeeper.holdingBall;
+    if (anyKeeperHolding) {
       player.touchCD = Math.max(player.touchCD, 0.12);
       input.cancelCharge();
     }
-    defense.tick(realDt);
-    const allowCinema = !reduced.matches && rig.mode !== 'free' && !!rig.follow;
-    if (input.consume('ultimate') && duel.canPlayBall(player) && shot.request(!!cutIn && allowCinema)) {
+    const celebrating = celebration.active;
+    if (celebrating) {
+      const wantSkip = input.consume('kick') || input.consume('ultimate');
+      input.consume('trap');
+      input.consume('slide');
+      input.consume('shield');
       input.cancelCharge();
+      if (wantSkip && celebration.age > 0.85) doKickoff();
+    } else {
+      defense.tick(realDt);
+      waterShield.tick(realDt);
+      const shieldPressed = input.consume('shield');
+      const ordinary = input.consume('ordinary');
+      if (input.consume('ultimate') && !fireTornado.attacking && duel.canPlayBall(player) && !waterShield.casting && shot.request(!!cutIn && allowCinema)) {
+        input.cancelCharge();
+      }
+      if (input.consume('trap') && !fireTornado.attacking && !waterShield.casting) defense.requestTrap(allowCinema);
+      if (input.consume('slide') && !fireTornado.attacking) defense.requestSlide(inp, camera);
+      if (shot.stage === 'idle' && !defense.casting) {
+        if (!waterShield.casting) fireTornado.maybeTrigger(allowCinema);
+        if (fireTornado.active) {
+          fireTornado.stepDefense(frameDt, waterShield, shieldPressed, ordinary);
+        } else if (shieldPressed) {
+          waterShield.request(allowCinema, false);
+        } else {
+          waterShield.maybeAutoTrigger(ball, allowCinema);
+        }
+      }
+      if (fireTornado.attacking) player.controlAllowed = false;
+      if (defense.busy || shot.stage === 'windup' || waterShield.casting || fireTornado.attacking) input.cancelCharge();
     }
-    if (input.consume('trap')) defense.requestTrap(allowCinema);
-    if (input.consume('slide')) defense.requestSlide(inp, camera);
-    if (defense.busy || shot.stage === 'windup') input.cancelCharge();
-    const dt = shot.stepTime(realDt) * defense.rate;
-    const worldDt = realDt * shot.worldRate * defense.rate;
+    const shieldRate = waterShield.rate;
+    const fireRate = fireTornado.rate;
+    const dt = celebration.active ? realDt : shot.stepTime(realDt) * defense.rate * shieldRate * fireRate;
+    const worldDt = celebration.active ? realDt : realDt * shot.worldRate * defense.rate * shieldRate * fireTornado.worldRate;
     shared.uTime.value += worldDt;
-    if (input.consume('kick')) {
+    if (!celebration.active && input.consume('kick')) {
       gauge.release(inp.kickPower);
       if (duel.canPlayBall(player)) requestNormalKick(player, ball, opponent, camera, inp.kickInput, inp.kickPower);
     }
-    const preview = inp.charging && shot.stage === 'idle' && duel.canPlayBall(player) && inReach(player, ball)
+    const preview = !celebration.active && inp.charging && shot.stage === 'idle' && duel.canPlayBall(player) && inReach(player, ball)
       ? planKick(player, ball, opponent, camera, input.aim, input.charge)
       : null;
     // Hold only the boot and ball. Wind, birds, traffic and grass keep
     // moving in slow motion until the player releases the kick.
     prevBallPos.copy(ball.pos);
+    let celebEnd = null;
     if (dt > 0) {
-      if (defense.casting) defense.castStep(realDt);
+      if (celebration.active) celebEnd = celebration.update(dt, ball);
+      else if (defense.casting) defense.castStep(realDt);
       else if (!defense.action) player.update(dt, inp, camera, ball, preview?.holdLane);
-      // Sample a tackle against the target's current and previous poses.
-      opponent.update(dt, player, ball, camera, duel, prevBallPos, defense.pace);
-      if (defense.action) defense.slideStep(dt, prevBallPos);
-      duel.resolveBodies();
+      // Sample a tackle against the target's current and previous poses (skip while airborne in Fire Tornado).
+      if (!fireTornado.animating) opponent.update(dt, player, ball, camera, duel, prevBallPos, defense.pace);
+      if (!celebration.active && defense.action) defense.slideStep(dt, prevBallPos);
+      if (!celebration.active && !fireTornado.animating) duel.resolveBodies();
     }
+    // Keep the exact contact pose on screen for one frame. Sweeps must
+    // begin at the instep, never at the previous frame's airborne ball.
+    const fireHoldsBall = fireTornado.stage === 'windup' || fireTornado.resisting;
+    if (fireTornado.animating) fireTornado.castStep(realDt);
+    if (celebEnd === 'kickoff') doKickoff();
+    if (character.material?.userData?.uSmile) character.material.userData.uSmile.value = celebration.smile;
     _head.set(player.pos.x, 1.9, player.pos.z).project(camera);
-    gauge.update(dt, input.charge, input.chargeHeld, (_head.x * 0.5 + 0.5) * innerWidth, (-_head.y * 0.5 + 0.5) * innerHeight);
-    if (dt > 0 && !keeper.holdingBall) {
-      if (player.ballRadius > 0) ball.pushFrom(player.pos.x, player.pos.z, player.vel.x, player.vel.z, player.ballRadius);
-      if (opponent.ballRadius > 0) ball.pushFrom(opponent.pos.x, opponent.pos.z, opponent.vel.x, opponent.vel.z, opponent.ballRadius);
+    gauge.update(dt, celebration.active ? 0 : input.charge, !celebration.active && input.chargeHeld, (_head.x * 0.5 + 0.5) * innerWidth, (-_head.y * 0.5 + 0.5) * innerHeight);
+    if (dt > 0 && !anyKeeperHolding && !fireHoldsBall) {
+      if (!celebration.active && player.ballRadius > 0) ball.pushFrom(player.pos.x, player.pos.z, player.vel.x, player.vel.z, player.ballRadius);
+      if (opponent.ballRadius > 0 && !fireTornado.animating) ball.pushFrom(opponent.pos.x, opponent.pos.z, opponent.vel.x, opponent.vel.z, opponent.ballRadius);
     }
     // Show one frame of boot/ball contact even at low frame rates.
-    if (dt > 0 && !player.struck && !opponent.struck && !keeper.holdingBall) ball.update(dt);
-    // Swept CCD + reactive physics goalkeeper runs before shot.update so a block triggers splash at the gloves.
+    if (dt > 0 && !player.struck && !opponent.struck && !anyKeeperHolding && !fireHoldsBall) {
+      ball.update(dt, fireTornado.stage !== 'flight', prevBallPos);
+    }
+    if (dt > 0 && !fireHoldsBall) {
+      if (fireTornado.stage === 'flight') fireTornado.collideWaterShield(waterShield, prevBallPos);
+      else waterShield.collideBall(ball, prevBallPos, opponent.player);
+    }
     if (dt > 0) keeper.update(dt, ball, player, shot, prevBallPos);
+    if (waterShield.casting) waterShield.castStep(realDt, ball);
+    else if (dt > 0) allyKeeper.update(dt, ball, opponent.player, null, prevBallPos, fireTornado);
+    // Test the current posed gloves, after the wall and before scoring.
+    if (dt > 0 && !fireHoldsBall && fireTornado.stage === 'flight') {
+      fireTornado.collideKeeper(allyKeeper, prevBallPos);
+    }
     duel.endFrame();
     shot.update(realDt, dt);
+    fireTornado.update(realDt, dt, frameDt);
     drawShot(shot, post.target.height);
     drawWhirlpool(defense, post.target.height);
+    drawWaterShield(waterShield, realDt, post.target.height);
+    drawFireTornado(fireTornado, realDt, post.target.height);
     hud.defense(defense);
+    hud.waterShield(waterShield, fireTornado);
     drawGuide(showGuide && preview && duel.canPlayBall(player) && inReach(player, ball) ? preview : null, ball, post.style);
     puddles.update(realDt, player, ball);
     meter(shot);
     birdCtx.focus = rig.shadowFocus;
     if (worldDt > 0) birds.update(worldDt, birdCtx);
     stamps.length = 0;
+    celebration.stamps(stamps);
     defense.stamps(stamps);
     opponent.stamps(stamps);
     keeper.stamps(stamps);
+    allyKeeper.stamps(stamps);
+    waterShield.stamps(stamps);
+    fireTornado.stamps(stamps);
     const bs = ball.speed;
     if (ball.onGround && bs > 0.4) {
       stamps.push({ x: ball.pos.x, z: ball.pos.z, radius: 0.28, strength: Math.min(0.75, bs * 0.15), dx: ball.vel.x / bs, dz: ball.vel.z / bs, outward: 0.5 });
@@ -528,8 +631,11 @@ async function init(saved = {}) {
     shared.uActor.value.set(player.pos.x, player.pos.z, 0.42, 0.3);
 
     rig.update(worldDt);
-    const tracking = shotCamera.applyStomp(rig, defense) || shotCamera.apply(rig, shot);
-    cinema(tracking && (shot.stage !== 'outro' || shot.age < 0.63));
+    const celebCam = shotCamera.applyGoalCelebration(rig, celebration);
+    const shieldCam = !celebCam && shotCamera.applyWaterShield(rig, waterShield);
+    const fireCam = !celebCam && !shieldCam && shotCamera.applyFireTornado(rig, fireTornado);
+    const tracking = celebCam || shieldCam || fireCam || shotCamera.applyStomp(rig, defense) || shotCamera.apply(rig, shot);
+    cinema(celebCam || shieldCam || fireCam || (tracking && (shot.stage !== 'outro' || shot.age < 0.63)));
     const focus = tracking ? shotCamera.focus : rig.shadowFocus;
     env.update(worldDt, focus, camera);
     world.grass?.update(camera);
@@ -540,6 +646,7 @@ async function init(saved = {}) {
     particles.update(focus, pixelRatio / post.scale);
     post.render(worldDt, focus);
     cutIn?.render(shot.cutIn, shot.dir.x < 0, shotCamera.wide);
+    goalBanner?.render(celebration.bannerProgress, shared.uTime.value);
     if (tracking) shotCamera.restore(camera);
     if (api.ready) adapt(frameDt);
     if (firstFrames < 3 && ++firstFrames === 3) {
@@ -553,8 +660,10 @@ async function init(saved = {}) {
   function destroy() {
     renderer.setAnimationLoop(null);
     ambience.stopCast();
+    ambience.stopCheer(0.1);
     cinema(false);
     cutIn?.dispose();
+    goalBanner?.dispose();
     ac.abort();
     rig.controls.dispose();
     timer.dispose();

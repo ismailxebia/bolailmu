@@ -43,6 +43,7 @@ export function createSharedUniforms({
     uNoGrass: { value: noGrassVec },
     uNoGrassCount: { value: Math.min(rects.length, 8) },
     // trampling field (set up by trail.js) and the player's contact shade
+    uScorch: { value: new THREE.Vector4() }, // launch xz, charring, live heat
     uFlood: { value: new THREE.Vector4() }, // centre xz, water radius, drainage
     uTrail: { value: null },
     uTrailRect: { value: new THREE.Vector4(0, 0, 0, 0) },
@@ -86,6 +87,7 @@ export const GROUND_UNIFORM_NAMES = [
   'uTrail',
   'uTrailRect',
   'uActor',
+  'uScorch',
   'uRiver',
   'uRiver2',
   'uLineStyle',

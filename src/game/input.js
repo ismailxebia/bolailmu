@@ -12,7 +12,7 @@ export function pitchInput(input, camera, out) {
 // Player input: keyboard (WASD / arrows, Shift = sprint, Space = kick: hold
 // it for more power, R = reset). Touch uses a dedicated stick so another
 // finger can orbit or zoom on the canvas, including in free-camera mode.
-export function createInput(canvas, { joyEl, knobEl, kickBtn, ultimateBtn, slideBtn, trapBtn, isFreeCamera, signal, rng = Math.random }) {
+export function createInput(canvas, { joyEl, knobEl, kickBtn, ultimateBtn, slideBtn, trapBtn, shieldBtn, counterBtn, ordinaryBtn, isFreeCamera, signal, rng = Math.random }) {
   const on = { signal };
   const keys = new Set();
   const state = {
@@ -25,6 +25,8 @@ export function createInput(canvas, { joyEl, knobEl, kickBtn, ultimateBtn, slide
     ultimate: false,
     slide: false,
     trap: false,
+    shield: false,
+    ordinary: false,
     charging: false,
     kickPower: 0, // ... with this much power (0..1, from how long it was held)
     reset: false,
@@ -69,11 +71,15 @@ export function createInput(canvas, { joyEl, knobEl, kickBtn, ultimateBtn, slide
     const k = e.key.toLowerCase();
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (MOVE_KEYS.includes(k)) e.preventDefault();
-    if (k === ' ' && !e.repeat) startCharge();
+    if (k === ' ' && !e.repeat) {
+      if (ordinaryBtn && !ordinaryBtn.disabled) state.ordinary = true;
+      else startCharge();
+    }
     if (k === 'r' && !e.repeat) state.reset = true;
     if (k === 'q' && !e.repeat) state.ultimate = true;
     if (k === 'x' && !e.repeat) state.slide = true;
     if (k === 'e' && !e.repeat) state.trap = true;
+    if (k === 'z' && !e.repeat) state.shield = true;
     if (DIRECTIONS.includes(k) && !e.repeat) aimUntil = -1;
     keys.add(k);
   }, on);
@@ -88,7 +94,7 @@ export function createInput(canvas, { joyEl, knobEl, kickBtn, ultimateBtn, slide
     pointers.clear();
     release();
     chargeAt = -1;
-    state.kick = state.ultimate = state.slide = state.trap = false;
+    state.kick = state.ultimate = state.slide = state.trap = state.shield = state.ordinary = false;
   }, on);
 
   const RADIUS = 56;
@@ -193,7 +199,8 @@ export function createInput(canvas, { joyEl, knobEl, kickBtn, ultimateBtn, slide
   }
 
   // Each action owns its pointer independently of the stick and camera.
-  for (const [button, name] of [[ultimateBtn, 'ultimate'], [slideBtn, 'slide'], [trapBtn, 'trap']]) {
+  for (const [button, name] of [[ultimateBtn, 'ultimate'], [slideBtn, 'slide'], [trapBtn, 'trap'], [shieldBtn, 'shield'],
+    [counterBtn, 'shield'], [ordinaryBtn, 'ordinary']]) {
     button?.addEventListener('pointerdown', (e) => {
       e.stopPropagation();
       e.preventDefault();

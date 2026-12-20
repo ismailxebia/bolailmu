@@ -40,7 +40,8 @@ export function goalColliders(list, F, postR = 0.07) {
       list.push({ ax: gx, az: z, bx: gx, bz: z, r: postR, h: F.goalHeight });
       list.push({ ax: gx, az: z, bx, bz: z, r: 0.03, h: F.goalHeight, e: 0.05 });
     }
-    list.push({ ax: bx, az: -gw, bx, bz: gw, r: 0.03, h: F.goalHeight, e: 0.05 });
+    // Players use the footprint. The ball resolves the sloping back in 3D.
+    list.push({ ax: bx, az: -gw, bx, bz: gw, r: 0.03, h: F.goalHeight, e: 0.05, netBack: true });
   }
   return list;
 }

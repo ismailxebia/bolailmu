@@ -200,7 +200,12 @@ ${GRASS_MASK_PARS}`
     col *= mix(vec3(1.), vec3(0.32, 0.49, 0.66), tr.a);
     col += vec3(0.04, 0.11, 0.14) * (tr.a * t2 * aParams.w);
     col *= actorShade(root);
-    vGrassColor = col;
+    float burn;
+    vGrassColor = scorchTurf(col, root, t, tr.a, burn);
+    // Scorched blades curl and lose height. Use the colour mask so the
+    // grass rises again with the same ragged edge, without a second fetch.
+    bladeLocal.y -= pos.y * burn * (0.48 + 0.32 * aParams.w);
+    bladeLocal.xz += bendDir * (hgt * t2 * burn * 0.25);
   }
 `
       )
@@ -226,7 +231,7 @@ ${GRASS_MASK_PARS}`
         #endif
         diffuseColor.rgb = vGrassColor;`);
   };
-  mat.customProgramCacheKey = () => 'park-grass-v12';
+  mat.customProgramCacheKey = () => 'park-grass-v13';
 
   // Keep one set of buffers and only change the submitted prefix and
   // triangle range. Other styles compile without the cutout/discard.

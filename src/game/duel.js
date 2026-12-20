@@ -3,12 +3,14 @@ import * as THREE from 'three';
 const _n = new THREE.Vector3();
 
 export class DuelSystem {
-  constructor(player, opponent, ball, keeper = null) {
+  constructor(player, opponent, ball, keeper = null, allyKeeper = null) {
     this.player = player;
     this.opponent = opponent;
     this.ball = ball;
     this.keeper = keeper;
+    this.allyKeeper = allyKeeper;
     if (keeper) keeper.teammate = opponent;
+    if (allyKeeper) allyKeeper.teammate = player;
     this.actors = [player, opponent.player];
     // Check again at boot contact. A low scoop can finish mid-swing.
     for (const actor of this.actors) actor.canStrike = () => this.canPlayBall(actor);
@@ -18,13 +20,7 @@ export class DuelSystem {
   }
 
   ballInGoal(side) {
-    const f = this.ball.goal;
-    const p = this.ball.pos;
-    const x = p.x * side;
-    return x > f.halfLength + this.ball.R * 0.25
-      && x < f.halfLength + f.goalDepthBottom + 0.35
-      && Math.abs(p.z) < f.goalHalfWidth
-      && p.y < f.goalHeight + this.ball.R;
+    return this.ball.goalSide === side;
   }
 
   inKeeperZone(pos = this.ball.pos) {
@@ -45,6 +41,11 @@ export class DuelSystem {
       && pos.x <= f.halfLength + f.goalDepthBottom
       && Math.abs(pos.z) <= f.penaltyHalfWidth;
     if (keeperClaiming && inPenaltyBox) return true;
+    if (kState === 'rush' && pos === this.ball.pos && this.ball.onGround) {
+      const next = this.ball.predict(0.32, _n);
+      if (next.x >= f.halfLength - f.penaltyDepth && next.x <= f.halfLength
+        && Math.abs(next.z) <= f.penaltyHalfWidth) return true;
+    }
     return pos.x >= f.halfLength - f.goalAreaDepth - 0.5
       && pos.x <= f.halfLength + f.goalDepthBottom
       && Math.abs(pos.z) <= f.goalAreaHalfWidth + 0.5;
@@ -52,11 +53,12 @@ export class DuelSystem {
 
   get playState() {
     if (this.keeper?.holdingBall) return 'keeper_ball';
+    if (this.allyKeeper?.holdingBall) return 'ally_keeper_ball';
     if (this.ballInGoal(-1)) return 'goal_left';
     if (this.ballInGoal(1)) return 'goal_right';
     const f = this.ball.goal;
     const p = this.ball.pos;
-    if (Math.abs(p.z) > f.halfWidth + 0.5 || Math.abs(p.x) > f.halfLength + f.goalDepthBottom + 0.5) return 'out_of_play';
+    if (Math.abs(p.z) > f.halfWidth + 0.5 || Math.abs(p.x) >= this.ball.goalLine) return 'out_of_play';
     return 'live';
   }
 
@@ -79,7 +81,7 @@ export class DuelSystem {
       }
     } else this.goalTime = 0;
     if (play !== 'live') {
-      this.owner = play === 'keeper_ball' ? 'keeper' : null;
+      this.owner = play === 'keeper_ball' || play === 'ally_keeper_ball' ? 'keeper' : null;
       for (const a of this.actors) {
         a.controlAllowed = false;
         a.hasBall = false;
@@ -99,6 +101,10 @@ export class DuelSystem {
     for (const a of this.actors) {
       if (a.defending || a.reaction || a.controlLock > 0 || a.touchCD > dt || a.character.kicking) continue;
       if (a === this.opponent.player && this.opponent.action) continue;
+      // A low scoop is still a live contest for the attacker. Keep the
+      // keeper's teammate from taking the same ball mid-gather.
+      const ownKeeper = a === this.player ? this.allyKeeper : this.keeper;
+      if (ownKeeper?.state === 'knee_scoop' && ownKeeper.pos.distanceToSquared(this.ball.pos) < 2.25) continue;
       const dx = this.ball.pos.x - a.pos.x;
       const dz = this.ball.pos.z - a.pos.z;
       const r = Math.hypot(dx, dz);
@@ -118,7 +124,7 @@ export class DuelSystem {
   }
 
   endFrame() {
-    if (this.keeper?.holdingBall) {
+    if (this.keeper?.holdingBall || this.allyKeeper?.holdingBall) {
       for (const actor of this.actors) {
         if (actor.hasBall || actor.kickQueue) this.releaseBall(actor);
       }
@@ -155,10 +161,12 @@ export class DuelSystem {
   resolveBodies() {
     const actors = [this.player, this.opponent];
     if (this.keeper) actors.push(this.keeper);
+    if (this.allyKeeper) actors.push(this.allyKeeper);
     for (let i = 0; i < actors.length; i++) {
       for (let j = i + 1; j < actors.length; j++) {
         const a = actors[i], b = actors[j];
-        if ((a === this.keeper && a.diveLift >= 0.35) || (b === this.keeper && b.diveLift >= 0.35)) continue;
+        if (((a === this.keeper || a === this.allyKeeper) && a.diveLift >= 0.35)
+          || ((b === this.keeper || b === this.allyKeeper) && b.diveLift >= 0.35)) continue;
         _n.set(b.pos.x - a.pos.x, 0, b.pos.z - a.pos.z);
         const minD = a.radius + b.radius;
         const d2 = _n.lengthSq();

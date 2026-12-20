@@ -41,7 +41,8 @@ export class Ball {
     this.R = BALL_R;
     this.pos = mesh.position;
     this.vel = new THREE.Vector3();
-    this.colliders = colliders;
+    this.colliders = colliders.filter(c => !c.netBack);
+    this.clearGoal();
     this.bounds = bounds;
     this.home = mesh.position.clone();
     this.impact = null;
@@ -56,7 +57,28 @@ export class Ball {
     return this.pos.y <= this.R + 0.02;
   }
 
+  clearGoal() {
+    this.goalSide = 0;
+    this._mouthSide = 0;
+    this._scoredThisStep = false;
+  }
+
+  // Keeper and shield sweeps run after integration. An earlier contact
+  // replaces the rest of this step, never a goal from a previous frame.
+  interceptAt(x) {
+    if (this.goalSide && (!this._scoredThisStep || x * this.goalSide >= this.goalLine)) return false;
+    if (this._mouthSide && x * this._mouthSide <= this.goal.halfLength) this._mouthSide = 0;
+    this.goalSide = 0;
+    this._scoredThisStep = false;
+    return true;
+  }
+
+  get goalLine() {
+    return this.goal.halfLength + (this.goal.lineHalf ?? 0) + this.R;
+  }
+
   reset() {
+    this.clearGoal();
     this.impact = null;
     this.pos.copy(this.home);
     this.vel.set(0, 0, 0);
@@ -115,7 +137,33 @@ export class Ball {
     if (!this.impact) this.impact = this._point.copy(this.pos);
   }
 
-  _goalFrame(dt) {
+  // A goal starts at a directed crossing of the mouth. Keep the entry
+  // across substeps until the trailing edge clears the painted line.
+  _crossing(x, y, z) {
+    const p = this.pos;
+    const F = this.goal;
+    const side = Math.sign(p.x);
+    const depth = Math.abs(p.x) - F.halfLength;
+    if (depth <= 0) {
+      this._mouthSide = 0;
+      return;
+    }
+    const from = side * x - F.halfLength;
+    if (from <= 0) {
+      const t = -from / (depth - from);
+      const height = y + t * (p.y - y);
+      const lateral = z + t * (p.z - z);
+      const inside = height + this.R <= F.goalHeight - (F.barR ?? 0.065) + 1e-6
+        && Math.abs(lateral) + this.R <= F.goalHalfWidth - (F.barR ?? 0.07) + 1e-6;
+      this._mouthSide = inside ? side : 0;
+    }
+    if (this._mouthSide === side && !this.goalSide && Math.abs(p.x) >= this.goalLine) {
+      this.goalSide = side;
+      this._scoredThisStep = true;
+    }
+  }
+
+  _goalFrame(dt, x, y, z) {
     const R = this.R;
     const G = this.goal;
     const hl = G.halfLength;
@@ -145,29 +193,64 @@ export class Ball {
           }
         }
       }
-      // inside the goal: the net soaks up the ball's speed
-      const inX = side * (p.x - side * hl);
-      if (inX > 0 && inX < G.goalDepthBottom + R && Math.abs(p.z) < gw && p.y < gh + R) {
-        const back = G.goalDepthBottom - (G.goalDepthBottom - G.goalDepthTop) * THREE.MathUtils.clamp(p.y / gh, 0, 1);
-        if (inX > back - R) {
-          p.x = side * (hl + back - R);
+    }
+    this._crossing(x, y, z);
+    const side = Math.sign(p.x);
+    const inX = Math.abs(p.x) - hl;
+    if (inX <= 0 || inX > G.goalDepthBottom + R || Math.abs(p.z) > gw) return;
+
+    const slope = (G.goalDepthBottom - G.goalDepthTop) / gh;
+    const back = G.goalDepthBottom - slope * Math.min(p.y, gh);
+    if (this._mouthSide !== side) {
+      // A miss lands on the outside. Shed it over the roof and down
+      // the back instead of clamping it underneath the crossbar.
+      if (inX <= G.goalDepthTop) {
+        if (p.y >= gh && p.y < gh + R) {
+          p.y = gh + R;
+          if (v.y < 0) v.y *= -0.18;
+          if (Math.abs(v.x) < 0.4) v.x = side * 0.4;
           this._impact();
-          if (side * v.x > 0) v.x = -v.x * (G.netRebound ?? 0.12);
-          v.z *= 0.6;
-          v.y = Math.min(v.y, 0.5);
         }
-        if (p.y > gh - R && p.y < gh + R && inX > 0.12) {
-          p.y = gh - R;
-          if (v.y > 0) v.y = -v.y * 0.1;
+      } else if (p.y < gh + R) {
+        const len = Math.hypot(1, slope);
+        const d = (inX - back) / len;
+        if (d < R && d >= -R) {
+          p.x += side * (R - d) / len;
+          p.y += slope * (R - d) / len;
+          const vn = (v.x * side + v.y * slope) / len;
+          if (vn < 0) {
+            v.x -= side * 1.15 * vn / len;
+            v.y -= slope * 1.15 * vn / len;
+            this._impact();
+          }
         }
-        const k = Math.exp(-dt * 2.2);
-        v.x *= k;
-        v.z *= k;
       }
+      return;
+    }
+
+    // Only an entry from the field can stretch the inside of the net.
+    const limit = Math.max(back - R, this.goalLine - hl + 0.02);
+    if (inX > limit) {
+      p.x = side * (hl + limit);
+      this._impact();
+      if (side * v.x > 0) v.x = -v.x * (G.netRebound ?? 0.12);
+      v.z *= 0.6;
+      v.y = Math.min(v.y, 0.5);
+    }
+    if (p.y > gh - R) {
+      p.y = gh - R;
+      if (v.y > 0) v.y = -v.y * 0.1;
+    }
+    if (this.goalSide) {
+      const k = Math.exp(-dt * 2.2);
+      v.x *= k;
+      v.z *= k;
     }
   }
 
-  update(dt) {
+  update(dt, rollSpin = true, beforeTouch = null) {
+    this._scoredThisStep = false;
+    if (beforeTouch) this._crossing(beforeTouch.x, beforeTouch.y, beforeTouch.z);
     const R = this.R;
     const p = this.pos;
     const v = this.vel;
@@ -176,6 +259,7 @@ export class Ball {
     const steps = Math.min(22, Math.max(1, Math.ceil((Math.hypot(v.x, v.y, v.z) * dt) / 0.095)));
     const h = dt / steps;
     for (let i = 0; i < steps; i++) {
+      const x = p.x, y = p.y, z = p.z;
       if (p.y > R + 1e-4 || v.y > 0) v.y -= G * h;
       p.addScaledVector(v, h);
       if (p.y < R) {
@@ -208,13 +292,13 @@ export class Ball {
         v.z *= k;
       }
       if (resolveCollisions(p, R, this.colliders, v, 0.55, p.y - R)) this._impact();
-      this._goalFrame(h);
+      this._goalFrame(h, x, y, z);
       if (clampToBounds(p, R, this.bounds, v, this.bounds.bounce ?? 0.45)) this._impact();
     }
 
     // spin to match the roll (or keep spinning a little in the air)
     const sp = Math.hypot(v.x, v.z);
-    if (sp > 1e-3) {
+    if (rollSpin && sp > 1e-3) {
       _axis.set(v.z, 0, -v.x).normalize();
       _q.setFromAxisAngle(_axis, (sp * dt) / R);
       this.mesh.quaternion.premultiply(_q);

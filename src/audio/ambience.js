@@ -1,5 +1,6 @@
 const kickUrl = new URL('../assets/sound-kick.mp3', import.meta.url).href;
 const castUrl = new URL('../assets/cast-skill.wav', import.meta.url).href;
+const applauseUrl = new URL('../assets/applause.mp3', import.meta.url).href;
 const CAST_TRANSIENT = 1.87; // first sharp crack in the supplied recording
 
 // Procedural park ambience and shot effects share one volume control.
@@ -13,6 +14,8 @@ export class Ambience {
     this.night = false;
     this.noise = null;
     this.kick = null;
+    this.applause = null;
+    this.applauseVoice = null;
     this.castReady = null;
     this.castVoice = null;
     this.map = 'park';
@@ -50,6 +53,7 @@ export class Ambience {
     master.connect(ctx.destination);
     this.master = master;
     this._loadKick(ctx);
+    this._loadApplause(ctx);
     this.castReady = this._loadCast(ctx);
 
     // pink-ish noise loop
@@ -315,6 +319,28 @@ export class Ambience {
     }
   }
 
+  async _loadApplause(ctx) {
+    try {
+      const response = await fetch(applauseUrl);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const buffer = await ctx.decodeAudioData(await response.arrayBuffer());
+      this.applause = buffer;
+    } catch (error) {
+      console.warn('Goal applause audio unavailable, using synthesized cheer', error);
+    }
+  }
+
+  stopCheer(fade = 0.5) {
+    const voice = this.applauseVoice;
+    this.applauseVoice = null;
+    if (!voice?.source || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    voice.gain.gain.cancelScheduledValues(now);
+    voice.gain.gain.setValueAtTime(voice.gain.gain.value, now);
+    voice.gain.gain.linearRampToValueAtTime(0, now + fade);
+    voice.source.stop(now + fade + 0.05);
+  }
+
   async _loadCast(ctx) {
     try {
       const response = await fetch(castUrl);
@@ -435,6 +461,7 @@ export class Ambience {
       this._loop();
     } else {
       this.stopCast();
+      this.stopCheer(0.15);
       this.master.gain.linearRampToValueAtTime(0, now + 0.5);
       clearTimeout(this.timer);
     }
@@ -470,6 +497,173 @@ export class Ambience {
     slap.stop(t + (heavy ? 0.3 : 0.09));
   }
 
+  waterShieldCast(eruptDelay = 0.68) {
+    if (!this.on || !this.ctx || !this.noise) return;
+    const ctx = this.ctx;
+    const t = ctx.currentTime;
+    // Rising crystalline water swell during crossed-arms gather, culminating in a hydro-wall boom.
+    const gather = ctx.createBufferSource();
+    gather.buffer = this.noise;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(340, t);
+    bp.frequency.exponentialRampToValueAtTime(1650, t + eruptDelay);
+    bp.Q.value = 1.6;
+    const gg = ctx.createGain();
+    gg.gain.setValueAtTime(0.001, t);
+    gg.gain.linearRampToValueAtTime(0.28, t + eruptDelay * 0.88);
+    gg.gain.exponentialRampToValueAtTime(0.001, t + eruptDelay + 0.14);
+    gather.connect(bp).connect(gg).connect(this.master);
+    gather.start(t, Math.random() * 2);
+    gather.stop(t + eruptDelay + 0.18);
+
+    // Subtle glassy harmonic chime as water gathers into a barrier.
+    const tone = ctx.createOscillator();
+    tone.type = 'sine';
+    tone.frequency.setValueAtTime(240, t);
+    tone.frequency.exponentialRampToValueAtTime(520, t + eruptDelay);
+    const tg = ctx.createGain();
+    tg.gain.setValueAtTime(0.001, t);
+    tg.gain.linearRampToValueAtTime(0.075, t + eruptDelay * 0.85);
+    tg.gain.exponentialRampToValueAtTime(0.001, t + eruptDelay + 0.25);
+    tone.connect(tg).connect(this.master);
+    tone.start(t);
+    tone.stop(t + eruptDelay + 0.28);
+  }
+
+  waterShieldHit() {
+    if (!this.on || !this.ctx || !this.noise) return;
+    const ctx = this.ctx;
+    const t = ctx.currentTime;
+    // Deep elastic hydro-wall thump + bright liquid splash spray.
+    const thump = ctx.createOscillator();
+    thump.type = 'sine';
+    thump.frequency.setValueAtTime(195, t);
+    thump.frequency.exponentialRampToValueAtTime(56, t + 0.22);
+    const tg = ctx.createGain();
+    tg.gain.setValueAtTime(0.36, t);
+    tg.gain.exponentialRampToValueAtTime(0.001, t + 0.26);
+    thump.connect(tg).connect(this.master);
+    thump.start(t);
+    thump.stop(t + 0.28);
+
+    const splash = ctx.createBufferSource();
+    splash.buffer = this.noise;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(1950, t);
+    bp.frequency.exponentialRampToValueAtTime(580, t + 0.42);
+    bp.Q.value = 0.75;
+    const sg = ctx.createGain();
+    sg.gain.setValueAtTime(0.001, t);
+    sg.gain.linearRampToValueAtTime(0.55, t + 0.015);
+    sg.gain.exponentialRampToValueAtTime(0.001, t + 0.45);
+    splash.connect(bp).connect(sg).connect(this.master);
+    splash.start(t, Math.random() * 2);
+    splash.stop(t + 0.48);
+  }
+
+  fireTornadoWindup() {
+    if (!this.on || !this.ctx || !this.noise) return;
+    const ctx = this.ctx;
+    const t = ctx.currentTime;
+    // Roaring vortex furnace whoosh rising smoothly across the 1.95s aerial leap & spin.
+    const roar = ctx.createBufferSource();
+    roar.buffer = this.noise;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(180, t);
+    bp.frequency.exponentialRampToValueAtTime(1180, t + 1.85);
+    bp.Q.value = 1.4;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.001, t);
+    g.gain.linearRampToValueAtTime(0.40, t + 0.85);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 2.02);
+    roar.connect(bp).connect(g).connect(this.master);
+    roar.start(t, Math.random() * 2);
+    roar.stop(t + 2.08);
+
+    // Deep sub-furnace turbine rumble.
+    const sub = ctx.createOscillator();
+    sub.type = 'sawtooth';
+    sub.frequency.setValueAtTime(64, t);
+    sub.frequency.exponentialRampToValueAtTime(142, t + 1.88);
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 260;
+    const sg = ctx.createGain();
+    sg.gain.setValueAtTime(0.001, t);
+    sg.gain.linearRampToValueAtTime(0.15, t + 0.72);
+    sg.gain.exponentialRampToValueAtTime(0.001, t + 1.96);
+    sub.connect(lp).connect(sg).connect(this.master);
+    sub.start(t);
+    sub.stop(t + 2.00);
+  }
+
+  fireTornadoStrike() {
+    if (!this.on || !this.ctx || !this.noise) return;
+    const ctx = this.ctx;
+    const t = ctx.currentTime;
+    // Volcanic ignition kick boom + blazing jet-flame streak!
+    const boom = ctx.createOscillator();
+    boom.frequency.setValueAtTime(185, t);
+    boom.frequency.exponentialRampToValueAtTime(36, t + 0.28);
+    const bg = ctx.createGain();
+    bg.gain.setValueAtTime(0.48, t);
+    bg.gain.exponentialRampToValueAtTime(0.001, t + 0.32);
+    boom.connect(bg).connect(this.master);
+    boom.start(t);
+    boom.stop(t + 0.34);
+
+    const jet = ctx.createBufferSource();
+    jet.buffer = this.noise;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(1450, t);
+    bp.frequency.exponentialRampToValueAtTime(340, t + 0.62);
+    bp.Q.value = 0.7;
+    const jg = ctx.createGain();
+    jg.gain.setValueAtTime(0.001, t);
+    jg.gain.linearRampToValueAtTime(0.54, t + 0.02);
+    jg.gain.exponentialRampToValueAtTime(0.001, t + 0.68);
+    jet.connect(bp).connect(jg).connect(this.master);
+    jet.start(t, Math.random() * 2);
+    jet.stop(t + 0.72);
+  }
+
+  fireTornadoImpact(kind = 'net') {
+    if (!this.on || !this.ctx || !this.noise) return;
+    const ctx = this.ctx;
+    const t = ctx.currentTime;
+    const isSteam = kind === 'steam';
+    // Bass shockwave thud.
+    const osc = ctx.createOscillator();
+    osc.frequency.setValueAtTime(isSteam ? 145 : 130, t);
+    osc.frequency.exponentialRampToValueAtTime(32, t + 0.34);
+    const og = ctx.createGain();
+    og.gain.setValueAtTime(isSteam ? 0.42 : 0.50, t);
+    og.gain.exponentialRampToValueAtTime(0.001, t + 0.38);
+    osc.connect(og).connect(this.master);
+    osc.start(t);
+    osc.stop(t + 0.40);
+
+    // High-pressure boiling steam hiss (on Water Shield clash) OR roaring fire blast/crackle!
+    const blast = ctx.createBufferSource();
+    blast.buffer = this.noise;
+    const flt = ctx.createBiquadFilter();
+    flt.type = isSteam ? 'highpass' : 'bandpass';
+    flt.frequency.setValueAtTime(isSteam ? 2100 : 1200, t);
+    flt.frequency.exponentialRampToValueAtTime(isSteam ? 880 : 280, t + (isSteam ? 0.85 : 0.55));
+    if (!isSteam) flt.Q.value = 0.65;
+    const bg = ctx.createGain();
+    bg.gain.setValueAtTime(0.001, t);
+    bg.gain.linearRampToValueAtTime(isSteam ? 0.52 : 0.58, t + 0.02);
+    bg.gain.exponentialRampToValueAtTime(0.001, t + (isSteam ? 0.92 : 0.62));
+    blast.connect(flt).connect(bg).connect(this.master);
+    blast.start(t, Math.random() * 2);
+    blast.stop(t + (isSteam ? 0.96 : 0.65));
+  }
+
   goalNet() {
     if (!this.on || !this.ctx || !this.noise) return;
     const ctx = this.ctx;
@@ -487,6 +681,65 @@ export class Ambience {
     rustle.connect(lp).connect(g).connect(this.master);
     rustle.start(t, Math.random() * 2);
     rustle.stop(t + 0.38);
+  }
+
+  goalCheer() {
+    if (!this.on || !this.ctx) return;
+    this.stopCheer(0.12);
+    const ctx = this.ctx;
+    const t = ctx.currentTime;
+    if (this.applause) {
+      const source = ctx.createBufferSource();
+      const gain = ctx.createGain();
+      source.buffer = this.applause;
+      gain.gain.setValueAtTime(0.001, t);
+      gain.gain.linearRampToValueAtTime(0.9, t + 0.12);
+      // Gentle tail fade so the 8 s clip finishes cleanly past the celebration.
+      const end = t + Math.min(this.applause.duration, 7.6);
+      gain.gain.setValueAtTime(0.9, Math.max(t + 0.15, end - 1.0));
+      gain.gain.linearRampToValueAtTime(0.001, end);
+      source.connect(gain).connect(this.master);
+      const voice = { source, gain };
+      this.applauseVoice = voice;
+      source.onended = () => {
+        if (this.applauseVoice === voice) this.applauseVoice = null;
+      };
+      source.start(t);
+      source.stop(end + 0.05);
+      return;
+    }
+    if (!this.noise) return;
+    // Fallback while the clip decodes or if unavailable.
+    const crowd = ctx.createBufferSource();
+    crowd.buffer = this.noise;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(680, t);
+    bp.frequency.linearRampToValueAtTime(1180, t + 0.55);
+    bp.frequency.exponentialRampToValueAtTime(520, t + 2.6);
+    bp.Q.value = 0.65;
+    const cg = ctx.createGain();
+    cg.gain.setValueAtTime(0.001, t);
+    cg.gain.linearRampToValueAtTime(0.42, t + 0.25);
+    cg.gain.exponentialRampToValueAtTime(0.001, t + 2.8);
+    crowd.connect(bp).connect(cg).connect(this.master);
+    crowd.start(t, Math.random() * 1.5);
+    crowd.stop(t + 2.85);
+
+    const notes = [523.25, 659.25, 783.99];
+    notes.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      const at = t + idx * 0.065;
+      osc.frequency.setValueAtTime(freq, at);
+      const og = ctx.createGain();
+      og.gain.setValueAtTime(0.001, at);
+      og.gain.linearRampToValueAtTime(0.09, at + 0.025);
+      og.gain.exponentialRampToValueAtTime(0.001, at + 0.95);
+      osc.connect(og).connect(this.master);
+      osc.start(at);
+      osc.stop(at + 1.0);
+    });
   }
 
   toggle() {

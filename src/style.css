@@ -286,6 +286,7 @@ body {
 }
 #cinema.active::after, #cinema.active::before { transform: translateY(0); }
 .hud-controls, .defense, .ultimate { transition: opacity .22s ease, transform .2s ease; }
+.hud.choosing-save :is(.hud-controls, .defense, .ultimate, .hint, .kick, .joy, .power),
 .hud.cinematic :is(.hud-controls, .defense, .ultimate, .hint, .kick, .joy, .power) {
   opacity: 0;
   pointer-events: none;
@@ -295,6 +296,69 @@ body {
 @media (prefers-reduced-motion: reduce) {
   .ultimate:enabled #energy-fill, .touch .ultimate:enabled::after { animation: none; }
   #cinema { display: none; }
+}
+
+/* A single thumb-sized choice row above the cinematic bars. */
+#fire-choice {
+  position: fixed;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: max(calc(7% + 12px), env(safe-area-inset-bottom));
+  width: min(374px, 95vw);
+  padding: 10px;
+  color: white;
+  border-radius: 20px;
+  background: linear-gradient(130deg, #0a2436f7, #071522f7);
+  box-shadow: inset 0 0 0 1px #ace3ff57, 0 5px 21px #05152762;
+  font: 700 12px/1.2 system-ui, sans-serif;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.save-timer, .save-actions, .save-actions button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+.save-timer { padding: 0 5px 9px; color: #d1e7f1; font-variant-numeric: tabular-nums; }
+#fire-time { color: #fff; }
+.save-track { flex: 1; height: 5px; border-radius: 5px; background: #ffffff29; overflow: hidden; }
+#fire-progress {
+  display: block;
+  height: 100%;
+  background: linear-gradient(to right, #ff872f, #ffea7c);
+  transform-origin: left;
+}
+.save-actions button {
+  flex: 1;
+  justify-content: center;
+  height: 48px;
+  background: #20394c;
+  border: 1px solid #aacbda59;
+  border-radius: 12px;
+  color: inherit;
+  font: 750 14px/1 system-ui, sans-serif;
+  touch-action: none;
+  cursor: pointer;
+}
+#fire-shield {
+  flex: 1.2;
+  color: #052540;
+  background: linear-gradient(170deg, #bbffff, #3ae2ff 65%, #0ec3f1);
+  border-color: #ecffffb3;
+  box-shadow: inset 0 -3px 0 #00699d50, 0 0 14px #13c3f940;
+}
+#fire-shield svg { width: 24px; height: 26px; color: #eaffff; }
+.save-actions kbd { font: 800 12px/1 system-ui; border: 1px solid currentColor; border-radius: 5px; padding: 4px 5px; }
+.save-actions button:active { transform: scale(.97); }
+.touch .save-actions kbd { display: none; }
+@media (max-width: 355px) {
+  .save-actions kbd { display: none; }
+}
+@media (max-height: 440px) {
+  #fire-choice { bottom: max(calc(7% + 4px), env(safe-area-inset-bottom)); padding: 6px; }
+  .save-timer { padding-bottom: 4px; }
+  .save-actions button { height: 44px; }
 }
 
 /* ---- kick power bar (over the player while the kick is held) --------------- */
@@ -355,6 +419,11 @@ body {
   left: calc(max(14px, env(safe-area-inset-left)) + 113px);
   background: linear-gradient(145deg, #087fa8, #103e71);
 }
+.defense.shield {
+  left: calc(max(14px, env(safe-area-inset-left)) + 236px);
+  background: linear-gradient(145deg, #1094c7, #0b4a87);
+  border-color: #a9f4ffcf;
+}
 .defense:disabled { opacity: 0.62; cursor: default; filter: saturate(.52); }
 .defense:enabled:active { transform: scale(.92); }
 .touch .defense {
@@ -377,6 +446,12 @@ body {
   right: calc(var(--action-right) + 84 * var(--unit));
   width: calc(61 * var(--unit));
   height: calc(61 * var(--unit));
+}
+.touch .defense.shield {
+  bottom: calc(var(--action-bottom) + 135 * var(--unit));
+  right: calc(var(--action-right) + 74 * var(--unit));
+  width: calc(58 * var(--unit));
+  height: calc(58 * var(--unit));
 }
 .touch .defense kbd { display: none; }
 @media (max-width: 515px) {
