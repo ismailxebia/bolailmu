@@ -605,7 +605,7 @@ export function createOutfieldRig({ root, model, clips }) {
       // Time the scissor around ball contact. The left leg reaches out
       // first, then sweeps back as the right knee leads the heel.
       const beat = t - a.hitTime;
-      const reachLeft = smooth(beat, -0.71, -0.34);
+      const reachLeft = smooth(beat, -0.82, -0.40);
       const drawRight = smooth(beat, -0.69, -0.30);
       const sweep = smooth(beat, -0.25, 0.052);
       const driveKnee = smooth(beat, -0.224, 0.033);
@@ -640,40 +640,42 @@ export function createOutfieldRig({ root, model, clips }) {
         // through the strike and only finishes straightening afterwards.
         const whip = smooth(beat, -0.036, 0.180);
         const heel = smooth(beat, -0.27, -0.09);
-        for (const leg of legs) {
-          const right = leg.side < 0;
-          const weight = (right ? drawRight : reachLeft) * follow;
-          const baseThigh = right
-            ? 0.23 + 0.88 * tuck + 0.24 * changeLead - 0.43 * drive
-            : 0.39 + 0.88 * drive + 0.70 * tuck - 0.41 * changeLead;
-          const baseFlex = right
-            ? 0.81 + 0.84 * tuck + 0.38 * drive
-            : 0.91 + 0.54 * tuck + 0.38 * drive + 0.15 * changeLead;
-          const thigh = lerp(baseThigh, right
-            ? lerp(-0.26, 1.91, driveKnee)
-            : lerp(1.35, -0.32, sweep), weight);
-          const flex = lerp(baseFlex, right
-            ? lerp(1.63 + 0.35 * heel, 0.17, whip)
-            : lerp(0.37, 1.53, sweep), weight);
-          const shin = thigh - flex;
-          // Articulate the ankle relative to the shin as the legs trade
-          // places. The toe joint sits below the ankle even on a flat sole.
-          const toe = right
-            ? lerp(lerp(-0.78, -2.19 + 1.14 * driveKnee + 0.98 * whip, weight),
-              shin - 0.56, smooth(beat, 0, 0.10) * follow)
-            : lerp(-1.20 + 0.36 * tuck, shin - 0.80 - 0.45 * weight * (1 - sweep) + 0.28 * sweep,
-              smooth(t, 1.22, 1.42) * follow);
-          const amount = w * airborne;
-          _dir.copy(_f).multiplyScalar(Math.sin(thigh)).addScaledVector(Y, -Math.cos(thigh))
-            .addScaledVector(_l, leg.side * (0.11 + 0.20 * tuck));
-          swingTo(leg.thigh, leg.shin, _dir, amount);
-          _dir.copy(_f).multiplyScalar(Math.sin(shin)).addScaledVector(Y, -Math.cos(shin))
-            .addScaledVector(_l, leg.side * 0.07);
-          swingTo(leg.shin, leg.foot, _dir, amount);
-          _dir.copy(_f).multiplyScalar(Math.cos(toe)).addScaledVector(Y, Math.sin(toe));
-          if (!right) _dir.addScaledVector(_l, 0.045 * weight * (1 - sweep));
-          swingTo(leg.foot, leg.toe, _dir, amount);
-        }
+        const amount = w * airborne;
+
+        // Open the left hip ahead of the torso. Carry the knee and the
+        // sole through the turn together, then let the leg fold back.
+        const openHip = 0.70 * smooth(beat, -0.84, -0.56) * (1 - smooth(beat, -0.53, -0.18));
+        const extension = reachLeft * follow;
+        const leftThigh = lerp(0.39 + 0.88 * drive + 0.70 * tuck - 0.41 * changeLead,
+          lerp(1.35, -0.32, sweep), extension);
+        const leftBend = lerp(0.91 + 0.54 * tuck + 0.38 * drive + 0.15 * changeLead,
+          lerp(0.37, 1.53, sweep), extension);
+        const liftToe = smooth(beat, -0.80, -0.56) * follow;
+        // Keep the toe up until the knee starts its return. Limit how far
+        // the ankle can flex toward the shin while the leg is tucked.
+        const toeReturn = smooth(beat, -0.22, 0.05);
+        const solePitch = lerp(-0.64 + 0.19 * tuck, 0.17 - 0.06 * tuck - 2 * toeReturn, liftToe);
+        baseRig.poseAirLeg(0, openHip, 0.12 + 0.15 * tuck, leftThigh, leftBend,
+          Math.min(solePitch, leftThigh - leftBend + 0.20), amount);
+
+        // Preserve the right instep's calibrated contact path.
+        const leg = legs[1];
+        const weight = drawRight * follow;
+        const thigh = lerp(0.23 + 0.88 * tuck + 0.24 * changeLead - 0.43 * drive,
+          lerp(-0.26, 1.91, driveKnee), weight);
+        const flex = lerp(0.81 + 0.84 * tuck + 0.38 * drive,
+          lerp(1.63 + 0.35 * heel, 0.17, whip), weight);
+        const shin = thigh - flex;
+        const toe = lerp(lerp(-0.78, -2.19 + 1.14 * driveKnee + 0.98 * whip, weight),
+          shin - 0.56, smooth(beat, 0, 0.10) * follow);
+        _dir.copy(_f).multiplyScalar(Math.sin(thigh)).addScaledVector(Y, -Math.cos(thigh))
+          .addScaledVector(_l, -(0.11 + 0.20 * tuck));
+        swingTo(leg.thigh, leg.shin, _dir, amount);
+        _dir.copy(_f).multiplyScalar(Math.sin(shin)).addScaledVector(Y, -Math.cos(shin))
+          .addScaledVector(_l, -0.07);
+        swingTo(leg.shin, leg.foot, _dir, amount);
+        _dir.copy(_f).multiplyScalar(Math.cos(toe)).addScaledVector(Y, Math.sin(toe));
+        swingTo(leg.foot, leg.toe, _dir, amount);
       }
 
       // Fold elbows during the spin, then counter the kicking leg with

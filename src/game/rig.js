@@ -826,6 +826,21 @@ export function createRig({ root, model, clips }) {
     if (kick && ku >= KICK_END) kick = null;
   }
 
+  // Use the same bind axes as the grounded kick. A direction from ankle
+  // to toe alone leaves the boot free to roll about that line.
+  function poseAirLeg(index, yaw, spread, thigh, bend, solePitch, weight) {
+    const L = legs[index];
+    const pose = poseNow;
+    pose.G.setFromAxisAngle(Y, root.rotation.y + yaw);
+    pose.F.copy(pose.G).multiply(_qa.setFromAxisAngle(X, -solePitch)).multiply(L.qF0);
+    pose.G.multiply(_qa.setFromAxisAngle(Z, L.side * spread));
+    pose.T.copy(pose.G).multiply(_qa.setFromAxisAngle(X, -thigh)).multiply(L.qT0);
+    pose.S.copy(pose.G).multiply(_qa.setFromAxisAngle(X, bend - thigh)).multiply(L.qS0);
+    setWorldQ(L.thigh, L.thigh.getWorldQuaternion(_qa).slerp(pose.T, weight));
+    setWorldQ(L.shin, L.shin.getWorldQuaternion(_qa).slerp(pose.S, weight));
+    setWorldQ(L.foot, L.foot.getWorldQuaternion(_qa).slerp(pose.F, weight));
+  }
+
   // Overlay an authored ankle mark on the current stride. Reuse the
   // calibrated limb lengths and boot orientation of the locomotion rig.
   function poseFoot(index, forward, left, lift, pitch, weight) {
@@ -857,6 +872,7 @@ export function createRig({ root, model, clips }) {
   return {
     update,
     poseFoot,
+    poseAirLeg,
     kick: startKick,
     touch,
     snapFeet,

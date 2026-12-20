@@ -219,7 +219,7 @@ test('ShotCamera.applyFireTornado frames windup and flight safely across viewpor
 
 // Sample the dressed, skinned boot. The midpoint of ankle and toe bones
 // is inside the shoe and cannot detect a ball clipping the toe box.
-function makeBootGapSampler(character, ball, side) {
+function bootVertices(character, side) {
   const body = character.meshes.find(mesh => mesh.name === 'player-body');
   const { skinIndex, skinWeight } = body.geometry.attributes;
   const ids = ['foot', 'toe'].map(name => body.skeleton.bones.findIndex(b => b.name === 'DEF-' + name + side));
@@ -233,6 +233,11 @@ function makeBootGapSampler(character, ball, side) {
     }
   }
   assert.ok(vertices.length > 0);
+  return { body, vertices };
+}
+
+function makeBootGapSampler(character, ball, side) {
+  const { body, vertices } = bootVertices(character, side);
   const p = new Vector3();
   return () => {
     let nearest = Infinity;
@@ -284,6 +289,58 @@ test('the orbit stays level through the turn and meets the right instep at strik
   assert.ok(mark.y > 1, 'strike happens in mid-air');
 });
 
+test('the leading boot opens toward goal without tipping down or rolling during the turn', async () => {
+  const { opponent, ball, fire } = await makeMatch(parkMap, () => 0.5);
+  const { body, vertices } = bootVertices(opponent.character, 'L');
+  // Select patches of the sole in bind space. Ankle-to-toe points down
+  // even on a level boot and cannot measure twist around the foot.
+  const bind = body.geometry.attributes.position;
+  const sole = vertices.filter(i => bind.getY(i) < 0.04);
+  const front = sole.filter(i => bind.getZ(i) > 0.167);
+  const heel = sole.filter(i => bind.getZ(i) < -0.062);
+  const wide = sole.filter(i => bind.getZ(i) > 0.04 && bind.getZ(i) < 0.12);
+  const inside = wide.filter(i => bind.getX(i) < 0.05);
+  const outside = wide.filter(i => bind.getX(i) > 0.132);
+  const point = new Vector3();
+  function centre(ids) {
+    assert.ok(ids.length > 0);
+    const sum = new Vector3();
+    for (const i of ids) sum.add(body.getVertexPosition(i, point));
+    return sum.divideScalar(ids.length).applyMatrix4(body.matrixWorld);
+  }
+  const cam = new ShotCamera();
+  for (const [fps, x, z, aspect] of [[20, -10, 5, 9 / 19], [60, -10, 0, 16 / 9], [120, -17, -5, 16 / 9]]) {
+    const player = opponent.player;
+    const camera = new PerspectiveCamera(34, aspect, 0.5, 1400);
+    const rig = { camera, mode: 'side', follow: player };
+    fire.reset(1);
+    player.place(x, z, -Math.PI / 2);
+    opponent.vel.set(-4, 0, 0);
+    ball.pos.set(x - 0.5, ball.R, z);
+    player.hasBall = true;
+    assert.ok(fire.maybeTrigger());
+    let checked = 0;
+    for (let i = 1; i <= 1.7 * fps; i++) {
+      fire.castStep(1 / fps);
+      fire.update(1 / fps, 1 / fps);
+      if (i / fps < 1.33) continue;
+      const label = fps + ' fps at ' + fire.animTime.toFixed(3);
+      const toe = centre(front), back = centre(heel);
+      const axis = toe.clone().sub(back).normalize();
+      assert.ok(axis.y > 0.04 && axis.y < 0.27, 'slight toe lift ' + label);
+      assert.ok(axis.dot(fire.dir) > 0.75, 'boot leads toward goal ' + label);
+      assert.ok(Math.abs(centre(outside).sub(centre(inside)).normalize().y) < 0.14, 'level across sole ' + label);
+      assert.ok(cam.applyFireTornado(rig, fire));
+      const delta = toe.project(camera).sub(back.project(camera));
+      const screenPitch = Math.atan2(delta.y, delta.x * aspect);
+      assert.ok(screenPitch > 0 && screenPitch < 0.3, 'visible toe lift ' + label);
+      cam.restore(camera);
+      checked++;
+    }
+    assert.ok(checked >= fps * 0.35);
+  }
+});
+
 test('the scissor holds the ball still on screen until the right boot arrives, including a close sprint', async () => {
   const { opponent, ball, fire, shield } = await makeMatch(parkMap, () => 0.5);
   const player = opponent.player;
@@ -318,8 +375,6 @@ test('the scissor holds the ball still on screen until the right boot arrives, i
         const shin = joint('footL').sub(joint('shinL'));
         const kneeFlex = shin.angleTo(joint('shinL').sub(joint('thighL')));
         assert.ok(kneeFlex > 0.25 && kneeFlex < 0.49, 'flexed lead knee');
-        const toe = joint('toeL').sub(joint('footL')).normalize();
-        assert.ok(toe.y > -0.32 && toe.y < -0.08, 'ankle-to-toe offset keeps the left sole nearly level');
         assert.ok(joint('footL').sub(hips).dot(forward) > 0.45, 'left foot leads');
         assert.ok(joint('footR').sub(hips).dot(forward) < -0.35, 'right heel loads behind the hips');
       }
