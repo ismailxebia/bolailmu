@@ -565,6 +565,11 @@ export const kampungMap = {
     lineStyle: [0.13, 0.75],
   },
   presets: {
+    anime: {
+      day: { highTint: [1.07, 1.03, 0.94], saturation: 1.14 },
+      golden: { highTint: [1.18, 1.025, 0.84], fogColor: '#ffd6b5' },
+      night: { shadowTint: [0.84, 0.98, 1.26], fillColor: '#90bbfa' },
+    },
     day: {
       sunColor: '#ffe9c6',
       hemiSky: '#86b6ee',

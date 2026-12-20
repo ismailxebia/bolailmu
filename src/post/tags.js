@@ -35,7 +35,7 @@ export const TERRAIN_ID = 1;
 // can protect them from wet edges without another mask texture or draw.
 export const ACTOR_ID = 48;
 export const BALL_ID = 63;
-const ACTORS = new Set(['player', 'opponent', 'keeper']);
+const ACTORS = new Set(['player', 'opponent', 'keeper', 'ally-keeper']);
 
 const PATCHED = new WeakMap(); // material -> tag uniform
 

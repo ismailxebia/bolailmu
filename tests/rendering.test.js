@@ -4,7 +4,9 @@ import * as THREE from 'three';
 import { displayLimits } from '../src/core/quality.js';
 import { pixelGrid, snapView } from '../src/post/pixel.js';
 import { createPost } from '../src/post/postfx.js';
-import { STYLE_NAMES } from '../src/core/styles.js';
+import { MATCH_STYLES, matchStyle, STYLE_NAMES } from '../src/core/styles.js';
+import { createSharedUniforms } from '../src/world/shared.js';
+import { createAnimeLighting } from '../src/world/animeLighting.js';
 import { MAP_LIST, MAPS } from '../src/maps/index.js';
 import { createSharkEffect } from '../src/game/sharkEffect.js';
 import { createWaterShieldEffect } from '../src/game/waterShieldEffect.js';
@@ -13,6 +15,58 @@ import { createWhirlpool } from '../src/game/whirlpool.js';
 test('Kampung opens first and the other map IDs are still selectable', () => {
   assert.equal(MAP_LIST[0], MAPS.kampung);
   assert.deepEqual(MAP_LIST.map(map => map.id), ['kampung', 'park', 'makam']);
+});
+
+test('match controls expose only Anime and Normal and old URLs fall back to Anime', () => {
+  assert.deepEqual(MATCH_STYLES, ['anime', 'normal']);
+  for (const style of MATCH_STYLES) assert.equal(matchStyle(style), style);
+  for (const style of [undefined, null, 'pixel', 'watercolor', 'unknown']) assert.equal(matchStyle(style), 'anime');
+});
+
+test('anime contacts follow the posed boots and ball, and local light expires with its source', () => {
+  const shared = createSharedUniforms({ parkMap: {}, lampMap: {} });
+  const actors = Array.from({ length: 4 }, (_, i) => {
+    const root = new THREE.Group();
+    root.position.x = i * 2;
+    for (const name of ['footL', 'toeL', 'footR', 'toeR']) {
+      const bone = new THREE.Bone();
+      bone.name = 'DEF-' + name;
+      root.add(bone);
+    }
+    return { root, meshes: [] };
+  });
+  const ball = { pos: new THREE.Vector3(0, 0.13, 3), R: 0.13, mesh: new THREE.Mesh() };
+  const update = createAnimeLighting(shared, {}, actors, ball);
+  const shot = { stage: 'idle' }, shield = { visible: false };
+  const opponent = { pos: actors[1].root.position, charge: null };
+  const contacts = shared.uContacts.value;
+  const cool = shared.uCoolBounce.value, warm = shared.uWarmBounce.value;
+  update(shot, shield, opponent);
+  assert.equal(contacts.length, 9);
+  assert.equal(contacts[6].x, 6);
+  assert.ok(contacts.every(s => s.w > 0));
+  assert.equal(cool.w + warm.w, 0);
+  ball.pos.y = 2;
+  actors[2].root.position.y = 1;
+  shared.uFlood.value.set(5, 2, 3, 0);
+  opponent.charge = { load: 1, brake: 0 };
+  update(shot, shield, opponent);
+  assert.equal(contacts[4].w + contacts[5].w + contacts[8].w, 0);
+  assert.ok(contacts[0].w > 0);
+  assert.ok(cool.w > 0 && warm.w > 0);
+  assert.equal(cool.x, 5);
+  assert.equal(warm.x, opponent.pos.x);
+  opponent.charge = null;
+  shared.uFlood.value.z = 0;
+  shared.uFireGlow.value.set(-3, 1, 1, 1);
+  Object.assign(shot, { stage: 'flight', position: new THREE.Vector3(4, 0.13, -1) });
+  update(shot, shield, opponent);
+  assert.equal(cool.x, 4);
+  assert.equal(warm.x, -3);
+  shared.uFireGlow.value.w = 0;
+  shot.stage = 'idle';
+  update(shot, shield, opponent);
+  assert.equal(cool.w + warm.w, 0);
 });
 
 test('water skills retain desktop shaders, geometry and spray budgets on mobile', () => {
@@ -96,7 +150,8 @@ async function fixture(initial) {
     setRenderTarget(t) { this.target = t; },
     render() {},
   };
-  const post = await createPost(renderer, scene, camera, { tier: 'high', msaa: 2, shadowType: 'vsm' }, env, {}, initial);
+  const shared = createSharedUniforms({ parkMap: {}, lampMap: {} });
+  const post = await createPost(renderer, scene, camera, { tier: 'high', msaa: 2, shadowType: 'vsm' }, env, shared, initial);
   return { post, camera, env, size, renderer };
 }
 

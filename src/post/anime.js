@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
-import { BALL_ID, TAG_STEP } from './tags.js';
+import { ACTOR_ID, BALL_ID, TERRAIN_ID, TAG_STEP } from './tags.js';
 
 // "Anime" art style: one cheap full-screen pass on the HDR scene image,
 // before bloom and the colour grade.
@@ -35,6 +35,12 @@ uniform vec3 uSunView;  // towards the sun, view space
 uniform vec2 uTan;      // tan of the half field of view (x, y)
 uniform vec3 uSunColor;
 uniform float uMix;
+uniform float uNight;
+uniform mat4 uViewToWorld;
+uniform vec4 uContacts[9]; // xy ground position, inverse radius, contact weight
+uniform vec4 uCoolBounce, uWarmBounce;
+uniform sampler2D uCloudNoise;
+uniform float uTime;
 varying vec2 vUv;
 
 #define STEPS ${TAG_STEP}.0
@@ -43,7 +49,9 @@ float linZ(vec2 uv) {
   return -perspectiveDepthToViewZ(texture2D(tDepth, uv).x, uNear, uFar);
 }
 bool isSolid(float t) {
-  return t > 0.25 && t < 0.995;
+  // The smallest solid ID is the ground. Values below it are coverage
+  // blends, e.g. blades over dirt. Don't draw black flecks around those.
+  return t >= ${0.5 + (TERRAIN_ID - 0.4) / TAG_STEP} && t < 0.995;
 }
 // 1 for a clean tag, 0 for a blend of two tags (antialiased edge pixels)
 float purity(float t) {
@@ -64,6 +72,19 @@ float edgeTo(float tag, float tn, float rel, float relOpp) {
   // the same material folding away (a roof edge over its own wall)
   float fold = (1.0 - diff) * smoothstep(0.05, 0.12, rel) * (1.0 - smoothstep(0.012, 0.03, abs(relOpp)));
   return max(max(objBorder, contact), fold);
+}
+
+// Evaluate light on the visible surface once, not on every overlapping
+// grass blade. Terrain and grass have different alpha tags.
+float contact(vec2 p, vec4 stamp) {
+  vec2 d = (p - stamp.xy) * stamp.z;
+  float f = max(0., 1. - dot(d, d));
+  return stamp.w * f * f;
+}
+float bounce(vec3 p, vec4 source) {
+  vec3 d = source.xyz - p;
+  float falloff = max(0., 1. - dot(d, d) * 0.21);
+  return source.w * falloff * falloff;
 }
 
 void main() {
@@ -98,32 +119,57 @@ void main() {
     if (abs(tag - ${0.5 + BALL_ID / TAG_STEP}) < 0.4 / STEPS && same < 3.5)
       col = mix(col, vec3(0.016, 0.022, 0.047), 0.84);
   }
-  col = mix(col, col * vec3(0.26, 0.22, 0.3), line * uLine);
+  bool actor = tag >= ${0.5 + (ACTOR_ID - 0.4) / TAG_STEP} && isSolid(tag);
+  // Leave a little light inside the ink stroke on the lit silhouette.
+  float litEdge = actor ? smoothstep(0.18, 1.1, max(max(col.r, col.g), col.b)) : 0.;
+  col = mix(col, col * vec3(0.26, 0.22, 0.3), line * uLine * (1. - 0.48 * litEdge));
+
+  vec3 viewRay = vec3((vUv * 2.0 - 1.0) * uTan, -1.0);
+  vec3 world = (uViewToWorld * vec4(viewRay * zc, 1.)).xyz;
+  float day = 1. - smoothstep(0.12, 0.86, uNight);
+  if (world.y < 0.45 && tag < ${0.5 + (TERRAIN_ID + 0.4) / TAG_STEP}) {
+    float shade = contact(world.xz, uContacts[8]);
+    for (int i = 0; i < 8; ++i) shade = max(shade, contact(world.xz, uContacts[i]));
+    col *= 1. - shade * vec3(1., 0.94, 0.78);
+    // Slow, world-anchored breaks in the cloud cover. Keep white chalk
+    // and the bare centre spot legible even in the darkest band.
+    vec2 uv = world.xz * vec2(0.015, 0.024) + uTime * vec2(-0.0024, 0.0012);
+    float opening = smoothstep(0.36, 0.63, texture2D(uCloudNoise, uv).g);
+    col *= mix(vec3(1.), mix(vec3(0.79, 0.855, 1.025), vec3(1.115, 1.065, 1.01), opening), day);
+    // Preserve the blade texture and the shadows at the soles.
+    vec3 reflectance = min(col * 1.25 + 0.42, 1.3) * (1. - shade);
+    if (uWarmBounce.w > 0.) col += reflectance * vec3(0.64, 0.135, 0.022) * bounce(world, uWarmBounce);
+    if (uCoolBounce.w > 0.) col += reflectance * vec3(0.02, 0.22, 0.43) * bounce(world, uCoolBounce);
+  }
 
   // ---- sun haze and god rays --------------------------------------------------------
-  vec3 ray = normalize(vec3((vUv * 2.0 - 1.0) * uTan, -1.0));
+  vec3 ray = normalize(viewRay);
   float sv = max(dot(ray, uSunView), 0.0);
   float far = smoothstep(20.0, 200.0, zc);
   float haze = (pow(sv, 3.0) * 0.2 + pow(sv, 14.0) * 0.32) * uSun.w;
-  col += uSunColor * haze * (0.45 + 0.55 * far);
-#if RAYS
-  if (uSun.z > 0.5 && uSun.w > 0.01) {
+  // Reduce veiling glare in front of the players and soften distant scenery.
+  float distanceFog = smoothstep(9., 42., zc) * (1. - smoothstep(75., 220., zc));
+  vec3 air = mix(vec3(0.255, 0.425, 0.66), uSunColor * 0.54, smoothstep(0.18, 0.86, sv));
+  float horizon = 1. - smoothstep(0.02, 0.38, -ray.y);
+  if (!actor) col = mix(col, air, 0.115 * distanceFog * horizon * day);
+  col += uSunColor * haze * (0.15 + 0.6 * far) * day * (actor ? 0.35 : 1.);
+  if (uSun.z > 0.5 && sv > 0.2 && uSun.w * day > 0.01) {
     float aspect = uRes.x / uRes.y;
     vec2 toSun = (uSun.xy - vUv) * vec2(aspect, 1.0);
     float len = length(toSun);
-    vec2 delta = toSun / max(len, 1e-4) * min(len, 0.5) / vec2(aspect, 1.0) / 16.0;
+    vec2 delta = toSun / max(len, 1e-4) * min(len, 0.5) / vec2(aspect, 1.0) / float(RAY_STEPS);
     float jit = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
     vec2 p = vUv + delta * jit;
     float acc = 0.0;
     float decay = 1.0;
-    for (int i = 0; i < 16; i++) {
+    for (int i = 0; i < RAY_STEPS; i++) {
       acc += step(0.99999, texture2D(tDepth, clamp(p, 0.0, 1.0)).x) * decay;
-      decay *= 0.92;
+      decay *= RAY_FALLOFF;
       p += delta;
     }
-    col += uSunColor * (acc / 16.0) * uSun.w * 0.55 * pow(sv, 2.0) * (1.0 - 0.6 * far);
+    float shafts = (acc / float(RAY_STEPS)) * uSun.w * day * 0.92 * smoothstep(0.2, 0.93, sv);
+    col += uSunColor * shafts * (1. - 0.75 * far) * smoothstep(1., 8., zc);
   }
-#endif
 
   gl_FragColor = vec4(mix(c0.rgb, col, uMix), 1.0);
 #ifdef DEBUG_TAGS
@@ -134,7 +180,7 @@ void main() {
 `;
 
 export class AnimePass extends Pass {
-  constructor(camera, quality) {
+  constructor(camera, quality, shared) {
     super();
     this.camera = camera;
     this.needsSwap = true;
@@ -150,13 +196,23 @@ export class AnimePass extends Pass {
       uTan: { value: new THREE.Vector2(1, 1) },
       uSunColor: { value: new THREE.Color(1, 0.8, 0.6) },
       uMix: { value: 1 },
+      uNight: shared.uNight,
+      uViewToWorld: { value: new THREE.Matrix4() },
+      uContacts: shared.uContacts,
+      uWarmBounce: shared.uWarmBounce,
+      uCoolBounce: shared.uCoolBounce,
+      uCloudNoise: shared.uNoise,
+      uTime: shared.uTime,
     };
     this.material = new THREE.ShaderMaterial({
       name: 'AnimeStyleShader',
       uniforms: this.uniforms,
       vertexShader: VERT,
       fragmentShader: FRAG,
-      defines: { RAYS: quality.tier === 'low' ? 0 : 1 },
+      defines: {
+        RAY_STEPS: quality.tier === 'low' ? 6 : 12,
+        RAY_FALLOFF: quality.tier === 'low' ? 0.80 : 0.895,
+      },
       depthTest: false,
       depthWrite: false,
     });
@@ -185,6 +241,7 @@ export class AnimePass extends Pass {
     // the sun in view space, and where it is on screen (it may be off-screen:
     // rays still stream in from that side while it is in front)
     const cam = this.camera;
+    u.uViewToWorld.value.copy(cam.matrixWorld);
     u.uSunView.value.copy(this.sunDir).transformDirection(cam.matrixWorldInverse);
     const ty = Math.tan(THREE.MathUtils.degToRad(cam.fov) / 2) / (cam.zoom || 1);
     u.uTan.value.set(ty * cam.aspect, ty);

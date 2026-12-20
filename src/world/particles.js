@@ -27,6 +27,7 @@ export function createParticles(count, dotTex, shared) {
     uColor: { value: new THREE.Color('#fff2c8') },
     uOpacity: { value: 0.55 },
     uNight: shared.uNight,
+    uAnime: shared.uAnime,
   };
   const mat = new THREE.ShaderMaterial({
     uniforms,
@@ -63,13 +64,18 @@ export function createParticles(count, dotTex, shared) {
       uniform sampler2D uTex;
       uniform vec3 uColor;
       uniform float uOpacity;
+      uniform float uAnime;
       uniform float uNight;
       varying float vAlpha;
       void main() {
         float fly = smoothstep(0.45, 1.0, uNight);
         float a = texture2D(uTex, gl_PointCoord).a * vAlpha * mix(uOpacity, 1.0, fly);
         vec3 col = mix(uColor, vec3(0.85, 1.0, 0.42) * 2.2, fly);
-        gl_FragColor = vec4(col * a, a);
+        // Additive blending already weights by alpha. Let a few flecks
+        // catch the key light in Anime without brightening the fireflies.
+        float pollen = uAnime * (1.0 - fly);
+        col *= mix(vec3(1.), vec3(1.65, 1.36, 1.12), pollen);
+        gl_FragColor = vec4(col * mix(a, 1., pollen * 0.76), a);
       }
     `,
     transparent: true,

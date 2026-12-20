@@ -124,7 +124,7 @@ export async function createPost(renderer, scene, camera, quality, env, shared, 
     if (id !== generation) return false;
     const next = style === 'pixel'
       ? effect.createPixelRenderer(renderer, scene, camera, quality, env, shared, type)
-      : createComposer(renderer, scene, camera, quality, style, type, effect, glow);
+      : createComposer(renderer, scene, camera, quality, style, type, effect, glow, shared);
     active?.dispose();
     active = next;
     env.setStyle(style);
@@ -149,7 +149,7 @@ export async function createPost(renderer, scene, camera, quality, env, shared, 
   };
 }
 
-function createComposer(renderer, scene, camera, quality, style, type, effect, glow) {
+function createComposer(renderer, scene, camera, quality, style, type, effect, glow, shared) {
   const size = renderer.getDrawingBufferSize(new THREE.Vector2());
   const ink = style === 'anime';
   const paint = style === 'watercolor';
@@ -161,7 +161,7 @@ function createComposer(renderer, scene, camera, quality, style, type, effect, g
   // Use the actual integer drawing buffer size even at fractional DPR.
   composer.setPixelRatio(1);
   composer.addPass(new RenderPass(scene, camera));
-  const anime = ink ? new effect.AnimePass(camera, quality) : null;
+  const anime = ink ? new effect.AnimePass(camera, quality, shared) : null;
   const glowDir = new THREE.Vector3();
   if (anime) {
     anime.uniforms.uMix.value = 1;

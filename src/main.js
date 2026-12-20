@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { detectQuality, displayLimits } from './core/quality.js';
+import { matchStyle } from './core/styles.js';
+import { createAnimeLighting } from './world/animeLighting.js';
 import { createNoiseTexture } from './core/noise.js';
 import * as T from './core/textures.js';
 import { createSharedUniforms } from './world/shared.js';
@@ -225,7 +227,9 @@ async function init(saved = {}) {
   addLampLightToScene(scene, shared);
   // map-wide material hooks that must reach the players too (e.g. ground mist)
   world.prepareScene?.(scene);
-  // object tags for the anime line art (alpha channel; see post/tags.js)
+  // Apply lighting before assigning the alpha tags used for anime outlines.
+  const lightMatch = createAnimeLighting(shared, env.skyUniforms,
+    [character, opponentCharacter, keeperCharacter, allyKeeperCharacter], ball);
   tagScene(scene);
 
   // ---- camera, post, ui ----------------------------------------------------
@@ -291,7 +295,7 @@ async function init(saved = {}) {
   }));
 
   // Choose samples at startup. Keep them stable across adaptive resizes.
-  const startStyle = saved.style || params.get('style');
+  const startStyle = matchStyle(saved.style || params.get('style'));
   const post = await createPost(renderer, scene, camera, { ...quality, msaa }, env, shared, startStyle);
   env.hooks.onApply = (s) => {
     renderer.toneMappingExposure = s.exposure;
@@ -329,7 +333,7 @@ async function init(saved = {}) {
 
   async function setStyle(name) {
     try {
-      if (!await post.setStyle(name)) return;
+      if (!await post.setStyle(matchStyle(name))) return;
     } catch (error) {
       console.warn('[post] Could not load style', name, error);
       if (!signal.aborted) hud.restoreStyle(name, post.style);
@@ -662,7 +666,9 @@ async function init(saved = {}) {
     puddles.stamps(stamps);
     birds.stamps(stamps);
     if (worldDt > 0) trail.update(worldDt, stamps, realDt);
-    shared.uActor.value.set(player.pos.x, player.pos.z, 0.42, 0.3);
+    const anime = post.style === 'anime';
+    shared.uActor.value.set(player.pos.x, player.pos.z, 0.42, anime ? 0.12 : 0.3);
+    if (anime) lightMatch(shot, waterShield, opponent);
 
     rig.update(worldDt);
     const celebCam = shotCamera.applyGoalCelebration(rig, celebration);

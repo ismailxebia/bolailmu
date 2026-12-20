@@ -26,8 +26,7 @@ export function createEmberGeometry(trailCount, blastCount, charge = false) {
 
 // Illuminate only the two characters and the real ball. Preserve kit
 // shading and leave the scene light count unchanged through the cast.
-function addFireLight(meshes) {
-  const glow = { value: new THREE.Vector4(0, 0, 0, 0) };
+function addFireLight(meshes, glow = { value: new THREE.Vector4(0, 0, 0, 0) }) {
   const ball = meshes.find(mesh => mesh.name === 'ball');
   for (const mat of new Set(meshes.map(mesh => mesh.material))) {
     if (!mat.isMeshStandardMaterial) continue;
@@ -108,7 +107,7 @@ export function createFireMaterials(shared, sky) {
 }
 
 export function createFireTornadoEffect(scene, shared, sky, quality, litMeshes = []) {
-  const glow = addFireLight(litMeshes);
+  const glow = addFireLight(litMeshes, shared.uFireGlow);
   const low = quality.tier === 'low';
   const group = new THREE.Group();
   group.name = 'fire-tornado';

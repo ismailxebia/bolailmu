@@ -87,17 +87,19 @@ export const PRESET_ORDER = ['day', 'golden', 'night'];
 // long shadows across the pitch.
 export const ANIME_PRESETS = {
   day: {
-    sunColor: '#fff0cf',
-    sunIntensity: 5.0,
-    hemiSky: '#8dc2f6',
-    hemiIntensity: 0.74,
+    sunColor: '#fff1d9',
+    sunIntensity: 4.85,
+    hemiSky: '#8bcffa',
+    hemiIntensity: 0.87,
+    fillColor: '#b5d6ff',
+    fillIntensity: 0.39,
     zenith: '#3b82d6',
     horizon: '#d8ecef',
     exposure: 1.2,
-    shadowTint: [0.74, 0.88, 1.3],
-    highTint: [1.06, 1.04, 0.94],
-    lift: [0.004, 0.012, 0.045],
-    saturation: 1.17,
+    shadowTint: [0.76, 0.98, 1.24],
+    highTint: [1.045, 1.03, 0.98],
+    lift: [0.006, 0.016, 0.036],
+    saturation: 1.105,
   },
   golden: {
     sunDir: new THREE.Vector3(-0.86, 0.33, 0.4).normalize(),
@@ -111,15 +113,17 @@ export const ANIME_PRESETS = {
     zenith: '#4f7fd0',
     horizon: '#ffd2a0',
     exposure: 1.28,
-    shadowTint: [0.75, 0.87, 1.24],
-    highTint: [1.16, 1.02, 0.82],
-    lift: [0.01, 0.014, 0.05],
-    saturation: 1.25,
+    shadowTint: [0.81, 0.92, 1.22],
+    highTint: [1.14, 1.01, 0.86],
+    lift: [0.014, 0.018, 0.044],
+    saturation: 1.14,
   },
   night: {
     zenith: '#081a3e',
     horizon: '#24406f',
-    shadowTint: [0.72, 0.9, 1.38],
+    fillColor: '#86c0f5',
+    fillIntensity: 0.24,
+    shadowTint: [0.8, 0.99, 1.28],
     saturation: 1.06,
   },
 };
@@ -370,6 +374,7 @@ export function createEnvironment(scene, quality, shared, overrides = null) {
   function setStyle(name) {
     style = name;
     useAnimeLight = style === 'anime' || style === 'pixel';
+    shared.uAnime.value = style === 'anime' ? 1 : 0;
     shared.uPixel.value = style === 'pixel' ? 1 : 0;
     shared.uPaint.value = style === 'watercolor' ? 1 : 0;
     skyUniforms.uAnime.value = useAnimeLight ? 1 : 0;

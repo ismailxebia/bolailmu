@@ -2,7 +2,7 @@
 
 **To add a player, start with the [fitted Universal character](src/assets/universal/player.gltf.json).** Call `createCharacter` once per actor. Customize that instance and keep the 53-joint rig, four locomotion clips and boot contact checks intact. For a player with a different kick or visual effect, follow the [new shot workflow](#new-shot). Use the [65-joint source assets](art-source/quaternius/godot/README.md) for body edits or a future Godot port.
 
-This guide covers the Universal characters, goalkeeper, outfield opponent, ball, shot effects and four rendering styles. It identifies optional examples and source assets separately. When changing a value or the order of operations, update the relevant tests and section here. Use the linked functions to locate code as line numbers change.
+This guide covers the Universal characters, goalkeeper, outfield opponent, ball, shot effects and the Anime and Normal match styles. The renderer also retains two experimental styles. It identifies optional examples and source assets separately. When changing a value or the order of operations, update the relevant tests and section here. Use the linked functions to locate code as line numbers change.
 
 ## Find your task
 
@@ -29,7 +29,7 @@ npm ci
 npm run dev
 ```
 
-Open the URL printed by Vite. A fresh match starts in **Kampung** with the **Anime** style. Press **P** or tap the map button to cycle through Kampung, Taman and Lapangan Desa Penari. Use `?map=park` for Taman. Use `?map=makam` to open Lapangan Desa Penari directly. Press **G** or tap the brush to cycle through Anime, 3D Pixel Art, Cat Air and Normal. Switching maps retains the current style. Start with `?map=park&cam=low&time=day&style=normal&debug` and compare it with `?map=kampung&cam=low&time=night&style=anime&q=low&debug`. The `?player=classic` option changes only the controlled player. The goalkeeper still uses Universal.
+Open the URL printed by Vite. A fresh match starts in **Kampung** with the **Anime** style. Press **P** or tap the map button to cycle through Kampung, Taman and Lapangan Desa Penari. Use `?map=park` for Taman. Use `?map=makam` to open Lapangan Desa Penari directly. Press **G** or tap the brush to switch between Anime and Normal. Switching maps retains the current style. Start with `?map=park&cam=low&time=day&style=normal&debug` and compare it with `?map=kampung&cam=low&time=night&style=anime&q=low&debug`. The `?player=classic` option changes only the controlled player. The goalkeeper still uses Universal.
 
 ## 01 · Asset sources and project layout
 <a id="assets"></a>
@@ -563,7 +563,7 @@ The factory returns one updater. Hide its group in `idle`. Follow `shot.charge` 
 | Meters per grass trail texel | 0.20 | 0.125 | 0.125 |
 | Blades per rice hill | 5 | 7 | 8 |
 | Kampung water reflection | 0.32 scale every second frame | 0.4 scale | 0.5 scale |
-| Anime sun rays | Off | On | On |
+| Anime sun rays, maximum depth samples | 6 | 12 | 12 |
 | Normal / anime bloom | Off / off | Off / off | Off / half resolution |
 | Fin cross-section sides / spray particle cap | 22 / 920 | 22 / 920 | 22 / 920 |
 
@@ -575,14 +575,22 @@ A positive `pr` locks the pixel ratio. Automatic desktop mode keeps the high-tie
 
 ### Style selection and ownership
 
-[styles.js](src/core/styles.js) defines the labels, order and default. [postfx.js](src/post/postfx.js) dynamically imports only the selected effect and required bloom module. The old pipeline keeps rendering until the new import is ready. A generation counter rejects late imports after a newer request or map teardown. The switch releases old render targets, materials and paper textures. Only one pipeline renders each frame. Browser caching can retain already fetched modules. Time-of-day interpolation remains independent.
+[styles.js](src/core/styles.js) defines the labels and the full renderer registry. Only `MATCH_STYLES` appears in the HUD and keyboard cycle. `matchStyle()` also filters URLs, saved views and requests to the match API. Old `?style=pixel` and `?style=watercolor` links open Anime. The internal renderers stay available for tests. [postfx.js](src/post/postfx.js) dynamically imports only the selected effect and required bloom module. The old pipeline keeps rendering until the new import is ready. A generation counter rejects late imports after a newer request or map teardown. The switch releases old render targets, materials and paper textures. Only one pipeline renders each frame. Browser caching can retain already fetched modules. Time-of-day interpolation remains independent.
 
 | URL | Active rendering work |
 |---|---|
 | `?style=anime` or no style | Anime environment, tagged scene and depth, ink and haze, half-resolution bloom on high, graded output. |
-| `?style=pixel` | Anime lighting and clouds, pixel-grid scene and depth, reconstructed normals, pixel shading, integer presentation. |
-| `?style=watercolor` | Painted grass, quarter-resolution wash, paper and pigments in the output shader. Tags 48–62 mark characters and 63 marks the ball. Both receive an indigo outline. |
 | `?style=normal` | Standard environment and graded scene. Bloom only when explicitly enabled. |
+
+### Anime lighting
+
+[animeLighting.js](src/world/animeLighting.js) extends the skinned kits, hair, gloves and ball after the existing material hooks and before tagging. The lit side follows the environment key light. A cooler sky edge and ground bounce keep the jersey and face readable. Preserve the material cache keys, the kit and fire emission hooks and the shared uniforms when adding a character. All four rigs supply `DEF-footL/R` and `DEF-toeL/R`. Update the pose before sampling those bones so contact shade follows the actual boot through dives, tackles and volleys.
+
+[AnimePass](src/post/anime.js) reconstructs world positions from the current cinematic camera and scene depth. It uses the existing grass and terrain tags to apply eight boot contacts, the ball contact and slow cloud shadows. A warm and a cool source share position and intensity between the players and the ground. The warm source follows Tubrukan Api or the existing Fire Tornado glow. The cool source follows Sharky Shot, Water Shield or the pool in priority order. Check the fade at the end of each effect. Keep this in the existing pass with no additional render target. Normal skips the contact updates and the Anime pass.
+
+Keep the map mood overrides in `presets.anime`. Taman uses the shared palette, Kampung warms the roof and soil tones and Lapangan Desa Penari preserves its mist. Check the sun shafts through trees at dusk and confirm night lighting leaves the players readable against the windows.
+
+### Inactive styles
 
 [Watercolor](src/post/watercolor.js) samples four nearby tags only inside gameplay silhouettes. The line follows the outer edge of the player, opponent and keeper. All hair, skin and kit materials belong to a single character range, so their seams stay clean. The ball keeps a separate stronger contour over chalk and gloves. Register any new actor root in `ACTORS` in [tags.js](src/post/tags.js) and check the result at low resolution. The existing output shader handles this without extra geometry or a full-screen pass.
 
@@ -640,7 +648,7 @@ npm run preview
 | [keeper.test.js](tests/keeper.test.js) · 30 | Positioning, readiness, reach, collisions, hands, collection, delivery selection, release and ultimate contests on Taman and Kampung. |
 | [opponent.test.js](tests/opponent.test.js) · 28 | Independent appearance and rig, engagement hysteresis, single ownership, standing/sliding contact at 20 and 60 fps, clean versus body-first outcomes, reactions, recovery, attacking, ultimate cancellation, goal/keeper coverage, kickoff, swept capsules, synchronized contact substeps and get-up motion. |
 | [fireTornado.test.js](tests/fireTornado.test.js) and [waterShield.test.js](tests/waterShield.test.js) | Thigh orbit, right foot contact, ball rotation, shield timing, manual and timed decisions, ordinary parries, steam, camera and scorch recovery. |
-| [rendering.test.js](tests/rendering.test.js) · 6 | Desktop budgeting, perspective snap compensation, camera restoration, renderer disposal, stale imports and default style. |
+| [rendering.test.js](tests/rendering.test.js) · 10 | Match styles, posed contacts, skill lighting, desktop budgeting, perspective snap compensation, camera restoration, renderer disposal, stale imports and default style. |
 | [spectators.test.js](tests/spectators.test.js) | Touchline placement, source rig integrity, geometry budget, idle variation, arm rotation limits, skinned palm contact, cheering on either goal, reduced motion, reset and leaf shadow layers. |
 | [audio.test.js](tests/audio.test.js) | Contact timing, kick power, fire casting, cancellation, fallback and mute. |
 | Vite and browser | The build checks module and asset resolution. Use a browser to check GLSL compilation, visuals, sound, multitouch and GPU cost. |
@@ -682,7 +690,7 @@ Inspect `window.__park.keeper.stats`, `window.__park.shot.clash` and `window.__p
 - **Goalkeeper.** Move the ball far away, then make small movements around the alert thresholds. Place a stationary ball and a slow roller between the goal area and penalty area. Repeat with the attacker closer. Look for an upright run, stable fingers, braking, gloves reaching the turf before the lift, a chest hold, a pause and release from the right hand. Try both deliveries. Check the guide arm, left plant and high release on the long throw. On the roll, look for a forward hinge, a low release and immediate ground travel without a hop.
 - **Ultimate.** Test just outside and inside the radial boundary, both wings, post and net impacts, a block, a breakthrough and a rebound. Watch both fins converge, water flow during resistance, splash placement and camera recovery. Repeat after a reset, a map change and a second activation.
 - **Devices.** Test desktop and mobile in portrait and landscape, free camera with a second finger, reduced motion, audio after the first interaction and 20, 60 and 120 fps where available. Check resizing and returning to a backgrounded tab. Confirm the meter stays visible outside the radius while activation stays disabled.
-- **Graphics.** Compare all three maps on `low` and `high`, all four styles, day and night. Repeat three full style cycles. Monitor WebGL errors and compare texture counts each time the same style returns. Check `medium` for reflections and transitions. Record device, browser, resolution, pixel ratio, map, style and time of day. Compare typical and worst frames on the same route before and after changes, including first activation, three repeats and a map switch. Check for WebGL errors, draw-call spikes and sustained growth in `renderer.info.memory`.
+- **Graphics.** Compare all three maps on `low` and `high` with Anime and Normal in daylight, at dusk and at night. Repeat three full style cycles. Monitor WebGL errors and compare texture counts each time the same style returns. Check `medium` for reflections and transitions. Record device, browser, resolution, pixel ratio, map, style and time of day. Compare typical and worst frames on the same route before and after changes, including first activation, three repeats and a map switch. Check for WebGL errors, draw-call spikes and sustained growth in `renderer.info.memory`.
 
 ## 11 · Troubleshooting and handoff
 <a id="diagnosis"></a>

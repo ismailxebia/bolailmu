@@ -1,4 +1,4 @@
-import { DEFAULT_STYLE, STYLE_LABELS, STYLE_NAMES } from '../core/styles.js';
+import { DEFAULT_STYLE, STYLE_LABELS, MATCH_STYLES } from '../core/styles.js';
 
 import { FIRE_REACTION_TIME } from '../game/fireTornado.js';
 
@@ -31,7 +31,7 @@ const TIMES = {
 };
 
 // maps: [{ id, label }], onMap(id) switches the world (rebuilt from scratch)
-// onStyle(name) switches the art style in STYLE_NAMES order.
+// onStyle(name) switches the art style in MATCH_STYLES order.
 export function createHud({ rig, env, ambience, modes, presetOrder, signal, maps = [], mapId = null, onMap = null, style = DEFAULT_STYLE, onStyle = null, showGuide = true, onGuide }) {
   const on = { signal };
   const $ = (id) => document.getElementById(id);
@@ -68,7 +68,7 @@ export function createHud({ rig, env, ambience, modes, presetOrder, signal, maps
   };
   const toggleStyle = () => {
     if (!onStyle) return;
-    curStyle = STYLE_NAMES[(STYLE_NAMES.indexOf(curStyle) + 1) % STYLE_NAMES.length];
+    curStyle = MATCH_STYLES[(MATCH_STYLES.indexOf(curStyle) + 1) % MATCH_STYLES.length];
     onStyle(curStyle);
     setStyleLabel(curStyle);
   };
