@@ -5,6 +5,34 @@ import { displayLimits } from '../src/core/quality.js';
 import { pixelGrid, snapView } from '../src/post/pixel.js';
 import { createPost } from '../src/post/postfx.js';
 import { STYLE_NAMES } from '../src/core/styles.js';
+import { MAP_LIST, MAPS } from '../src/maps/index.js';
+import { createSharkEffect } from '../src/game/sharkEffect.js';
+import { createWaterShieldEffect } from '../src/game/waterShieldEffect.js';
+import { createWhirlpool } from '../src/game/whirlpool.js';
+
+test('Kampung opens first and the other map IDs are still selectable', () => {
+  assert.equal(MAP_LIST[0], MAPS.kampung);
+  assert.deepEqual(MAP_LIST.map(map => map.id), ['kampung', 'park', 'makam']);
+});
+
+test('water skills retain desktop shaders, geometry and spray budgets on mobile', () => {
+  function parts(tier) {
+    const scene = new THREE.Scene();
+    for (const build of [createSharkEffect, createWhirlpool, createWaterShieldEffect]) {
+      build(scene, {}, {}, { tier });
+    }
+    const result = [];
+    scene.traverse(obj => {
+      if (!obj.geometry) return;
+      const { vertexShader, fragmentShader } = obj.material;
+      result.push([obj.name, obj.geometry.attributes.position.count, obj.count, vertexShader, fragmentShader]);
+    });
+    return result;
+  }
+  const low = parts('low');
+  assert.deepEqual(low, parts('high'));
+  assert.ok(low.some(([name, count]) => name === 'spray' && count === 1680));
+});
 
 const desktop = { automatic: true, isMobile: false, maxPixelRatio: 2, minPixelRatio: 1, msaa: 4 };
 

@@ -9,7 +9,8 @@ const _fwd = new THREE.Vector3();
 const _right = new THREE.Vector3();
 
 export function applyReaction(actor, type, dir, strength = 1, loseBall = true) {
-  const fall = type === 'fall';
+  const charged = type === 'fire_charge';
+  const fall = type === 'fall' || charged;
   if (actor.reaction && actor.reaction.strength > strength && actor.reaction.type === 'fall') return actor.reaction;
   _dir.set(dir.x, 0, dir.z);
   if (_dir.lengthSq() < 1e-6) _dir.set(Math.sin(actor.yaw), 0, Math.cos(actor.yaw));
@@ -19,8 +20,10 @@ export function applyReaction(actor, type, dir, strength = 1, loseBall = true) {
   const side = _dir.x * facing.z - _dir.z * facing.x;
   const s = clamp(strength, 0.25, 1.35);
   const keepVel = fall ? 0.62 : lerp(0.92, 0.76, clamp(s, 0, 1));
-  actor.vel.multiplyScalar(keepVel).addScaledVector(_dir, (fall ? 1.9 : 0.72) * s);
-  const maxSpeed = fall ? 6.2 : 5.4;
+  // A shoulder charge reverses even a head-on sprint. Retain a little side drift.
+  if (charged) actor.vel.multiplyScalar(0.1).addScaledVector(_dir, 7.6);
+  else actor.vel.multiplyScalar(keepVel).addScaledVector(_dir, (fall ? 1.9 : 0.72) * s);
+  const maxSpeed = charged ? 8 : fall ? 6.2 : 5.4;
   if (actor.vel.length() > maxSpeed) actor.vel.setLength(maxSpeed);
   const mode = fwd < -0.2 ? 'back' : fwd > 0.2 ? 'front' : 'side';
   actor.reaction = {
@@ -28,7 +31,7 @@ export function applyReaction(actor, type, dir, strength = 1, loseBall = true) {
     phase: fall ? 'fall' : 'stumble',
     mode,
     t: 0,
-    duration: fall ? 0.68 : lerp(0.30, 0.48, clamp(s, 0, 1)),
+    duration: charged ? 0.50 : fall ? 0.68 : lerp(0.30, 0.48, clamp(s, 0, 1)),
     strength: s,
     dirX: _dir.x,
     dirZ: _dir.z,
@@ -102,7 +105,7 @@ export function updateReaction(actor, dt, ball, input = null, camera = null) {
       if (r.strength >= 0.7) actor.vel.multiplyScalar(0.82);
     }
   } else if (r.phase === 'fall') {
-    const phase = clamp(r.t / 0.68, 0, 1);
+    const phase = clamp(r.t / r.duration, 0, 1);
     action = { type: 'fall', mode: r.mode, phase, pitch: r.pitch, roll: r.roll, side: r.side, weight: smooth(r.t, 0, 0.12) };
     if (phase >= 1) {
       r.phase = 'getup';

@@ -625,8 +625,12 @@ export const kampungMap = {
     scene.add(createGround(shared, tex.detail));
     const grass = createGrass(shared, quality, { noGrass: this.ground.noGrass, area: this.grass.area, blade: this.grass.blade });
     scene.add(grass.group);
-    const reflection = quality.tier === 'low' ? null : createPlanarReflection(renderer, scene, { y: RIVER.level, scale: quality.tier === 'high' ? 0.5 : 0.4 });
-    if (reflection) disposables.push(reflection);
+    const reflection = createPlanarReflection(renderer, scene, {
+      y: RIVER.level,
+      scale: quality.tier === 'low' ? 0.32 : quality.tier === 'high' ? 0.5 : 0.4,
+      interval: quality.tier === 'low' ? 2 : 1,
+    });
+    disposables.push(reflection);
     const riverMat = createWaterMaterial({ shared, reflection, sky: env.skyUniforms, kind: 'river' });
     const river = createRiverWater(riverMat);
     scene.add(river);
@@ -711,10 +715,8 @@ export const kampungMap = {
     });
     const paddy = createPaddyWater(paddyMat, Sw.plots.map((p) => [p.wx0, p.wz0, p.wx1, p.wz1]), 0.06);
     scene.add(paddy);
-    if (reflection) {
-      reflection.attach(river);
-      reflection.attach(paddy);
-    }
+    reflection.attach(river);
+    reflection.attach(paddy);
     const egrets = createEgrets(L.egrets);
     scene.add(egrets.group);
 
@@ -788,7 +790,7 @@ export const kampungMap = {
         glassLit.emissiveIntensity = THREE.MathUtils.smoothstep(s.night, 0.15, 0.9) * 1.0 + s.lamps * 0.05;
       },
       update(dt, ctx) {
-        reflection?.setFrame(ctx.frame);
+        reflection.setFrame(ctx.frame);
         rice.update(ctx.camera);
         egrets.update(dt, shared.uTime.value);
       },

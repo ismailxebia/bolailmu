@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { stepFireCharge, tryFireCharge, TRACK_FLAME_TIME, TRACK_CHAR_TIME } from './fireCharge.js';
 import { Player } from './player.js';
 import { TackleController } from './tackle.js';
 import { resolveCollisions, clampToBounds } from './colliders.js';
@@ -24,7 +25,8 @@ export class Opponent extends TackleController {
     this.start = start;
     this.state = 'return';
     this.decisionT = 0;
-    this.kickCD = 0;
+    this.kickCD = this.chargeCD = 0;
+    this.chargeTrail = null;
     this.moveX = this.start.x;
     this.moveZ = this.start.z;
     this.sprint = false;
@@ -48,7 +50,8 @@ export class Opponent extends TackleController {
     this.secureT = 0;
     this.wasPossession = false;
     this.throttle = 0.65;
-    this.tackleCD = this.slideCD = this.kickCD = 0;
+    this.tackleCD = this.slideCD = this.kickCD = this.chargeCD = 0;
+    this.chargeTrail = null;
     this.contact = false;
     this._prevTargetCapsules.length = 0;
     this.character.getCapsules(this._prevSelfCapsules);
@@ -169,6 +172,7 @@ export class Opponent extends TackleController {
     if (!human.hasBall || humanDistance > this.engageRadius * 1.3) this.engaged = false;
     else if (humanDistance <= this.engageRadius && (human.pos.x > -2 || humanDistance < 4.5)) this.engaged = true;
     if (human.hasBall && this.engaged) {
+      if (tryFireCharge(this, human, ball, duel, humanDistance)) return;
       const exposed = Math.hypot(ball.pos.x - human.pos.x, ball.pos.z - human.pos.z) > 0.38 || human.speed > 4.5 || human.character.kicking;
       // A short poke should turn into the current lane, never spin to chase a ball
       // that has already crossed behind us by the predicted contact time.
@@ -208,6 +212,21 @@ export class Opponent extends TackleController {
     this.moveZ = clamp(ball.pos.z * 0.3, -4, 4);
   }
 
+  tickCharge(dt) {
+    this.chargeCD = Math.max(0, this.chargeCD - dt);
+    if (!this.chargeTrail) return;
+    this.chargeTrail.age += dt;
+    if (this.chargeTrail.age >= TRACK_FLAME_TIME + TRACK_CHAR_TIME) this.chargeTrail = null;
+  }
+
+  _updateAction(dt, human, ball, duel, prevBallPos, targetPrev, targetCurr) {
+    if (this.action.type === 'fire_charge') {
+      stepFireCharge(this, dt, human, ball, duel, targetPrev, targetCurr);
+      return;
+    }
+    super._updateAction(dt, human, ball, duel, prevBallPos, targetPrev, targetCurr);
+  }
+
   update(dt, human, ball, camera, duel, prevBallPos = ball.pos, pace = 1) {
     this.contact = false;
     if (this.hasBall) {
@@ -220,6 +239,7 @@ export class Opponent extends TackleController {
     }
     this.tackleCD = Math.max(0, this.tackleCD - dt);
     this.slideCD = Math.max(0, this.slideCD - dt);
+    this.tickCharge(dt);
     this.kickCD = Math.max(0, this.kickCD - dt);
     if (this.player.reaction) {
       this.state = 'reaction';

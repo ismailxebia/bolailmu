@@ -27,11 +27,10 @@ function createDrops(count, fans) {
   return particles;
 }
 
-export function createWhirlpool(scene, shared, sky, quality) {
-  const low = quality.tier === 'low';
-  const fans = low ? 12 : 17;
-  const drops = low ? 640 : 1680;
-  const grid = low ? 32 : 56;
+export function createWhirlpool(scene, shared, sky) {
+  const fans = 17;
+  const drops = 1680;
+  const grid = 56;
   const group = new THREE.Group();
   group.name = 'pusaran';
   group.visible = false;
@@ -60,7 +59,7 @@ export function createWhirlpool(scene, shared, sky, quality) {
     return obj;
   }
   part('pool', new THREE.PlaneGeometry(1, 1, grid, grid), 3);
-  const sheet = part('sheet', new THREE.PlaneGeometry(1, 1, low ? 24 : 40, low ? 6 : 10), 4);
+  const sheet = part('sheet', new THREE.PlaneGeometry(1, 1, 40, 10), 4);
   const particles = createDrops(drops, fans);
   const spray = part('spray', particles, 5);
   const smooth = THREE.MathUtils.smoothstep;
@@ -85,7 +84,7 @@ export function createWhirlpool(scene, shared, sky, quality) {
     u.uFlood.value.set(center.x, center.z, radius, smooth(t, POOL_TIME - 1.45, POOL_TIME));
     sheet.count = t < 0 ? 2 : fans;
     sheet.visible = t < 0.86;
-    particles.setDrawRange(0, t < 0 ? (low ? 100 : 280) : drops);
+    particles.setDrawRange(0, t < 0 ? 280 : drops);
     spray.visible = t < 1.38;
   };
 }

@@ -14,7 +14,7 @@ const END = 1.02; // SharkShot's outro length
 const REST = 0.5;
 const DRY = [2.3, 3.1]; // after the ultimate ends: small puddles first
 
-export function createPuddles(scene, shared, sky, quality, bounds) {
+export function createPuddles(scene, shared, sky, bounds) {
   const geometry = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
   const shape = new THREE.InstancedBufferAttribute(new Float32Array(SLOTS * 4), 4);
   const time = new THREE.InstancedBufferAttribute(new Float32Array(SLOTS * 4).fill(-1), 4);
@@ -53,7 +53,7 @@ export function createPuddles(scene, shared, sky, quality, bounds) {
   }));
   const drops = []; // scheduled drips: { at, x, z, amp }
   const feet = new WeakMap();
-  const count = quality.tier === 'low' ? 6 : 8;
+  const count = 8;
   const m = new THREE.Matrix4();
   const q = new THREE.Quaternion();
   const up = new THREE.Vector3(0, 1, 0);

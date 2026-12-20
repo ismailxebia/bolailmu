@@ -15,6 +15,7 @@ import { createWhirlpool } from './game/whirlpool.js';
 import { WaterShield, SHIELD_ERUPT } from './game/waterShield.js';
 import { createWaterShieldEffect } from './game/waterShieldEffect.js';
 import { FireTornado } from './game/fireTornado.js';
+import { createFireChargeEffect } from './game/fireChargeEffect.js';
 import { createFireTornadoEffect } from './game/fireTornadoEffect.js';
 import { createPuddles } from './game/puddles.js';
 import { createCutIn } from './ui/cutIn.js';
@@ -58,7 +59,7 @@ let showGuide = params.get('guide') !== '0';
 // Builds one map from scratch. Switching maps tears all of it down (listeners,
 // GPU resources, the WebGL context) and calls init again with the new map.
 async function init(saved = {}) {
-  const map = MAPS[saved.map] || MAPS[params.get('map')] || MAPS.park;
+  const map = MAPS[saved.map] || MAPS[params.get('map')] || MAP_LIST[0];
   const ac = new AbortController();
   const signal = ac.signal;
   loader.classList.remove('done');
@@ -149,11 +150,12 @@ async function init(saved = {}) {
   const duel = new DuelSystem(player, opponent, ball, keeper, allyKeeper);
   const celebration = new GoalCelebration(player, map.field, bounds, colliders);
   const waterShield = new WaterShield(allyKeeper, duel, map.field);
-  const drawWaterShield = createWaterShieldEffect(scene, shared, env.skyUniforms, quality);
+  const drawWaterShield = createWaterShieldEffect(scene, shared, env.skyUniforms);
   const fireTornado = new FireTornado(opponent, ball, duel, map.field);
   const drawFireTornado = createFireTornadoEffect(scene, shared, env.skyUniforms, quality, [
     ...opponentCharacter.meshes, ...allyKeeperCharacter.meshes, ball.mesh,
   ]);
+  const drawCharge = createFireChargeEffect(scene, shared, env.skyUniforms, quality, opponent, player);
   const shot = new SharkShot(player, ball, saved.energy);
   const cancelShotForLoss = () => {
     if (shot.stage === 'windup' || shot.stage === 'idle') shot.cancel();
@@ -161,11 +163,11 @@ async function init(saved = {}) {
   player.onReaction = cancelShotForLoss;
   player.onBallLost = cancelShotForLoss;
   const defense = new Defense(player, duel, shot);
-  const drawWhirlpool = createWhirlpool(scene, shared, env.skyUniforms, quality);
+  const drawWhirlpool = createWhirlpool(scene, shared, env.skyUniforms);
   const shotCamera = new ShotCamera();
   const drawGuide = createShotGuide(scene);
-  const drawShot = createSharkEffect(scene, shared, env.skyUniforms, quality);
-  const puddles = createPuddles(scene, shared, env.skyUniforms, quality, bounds);
+  const drawShot = createSharkEffect(scene, shared, env.skyUniforms);
+  const puddles = createPuddles(scene, shared, env.skyUniforms, bounds);
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
   const trail = createTrail(renderer, shared, {
     rect: map.trailRect,
@@ -197,6 +199,11 @@ async function init(saved = {}) {
     puddles.spawnAt(pos.x + waterShield.outDir * 0.45, pos.z, waterShield.outDir, 0, 2.2);
   };
   waterShield.onCollapse = (pos) => puddles.spawnAt(pos.x + waterShield.outDir * 0.55, pos.z, waterShield.outDir, 0, 3.0);
+  opponent.onCharge = () => ambience.fireCharge();
+  opponent.onChargeHit = () => {
+    input.cancelCharge();
+    ambience.glove('ultimate_charge');
+  };
   fireTornado.onWindup = () => ambience.fireTornadoWindup();
   fireTornado.onCancelWindup = () => ambience.stopFireCast();
   fireTornado.onStrike = () => ambience.fireTornadoStrike();
@@ -252,6 +259,7 @@ async function init(saved = {}) {
     isFreeCamera: () => rig.mode === 'free',
     signal,
   });
+  const chargeLabel = $('charge-label');
   const gauge = createPowerGauge($('power'));
   const meter = createEnergyMeter($('btn-ultimate'));
   let cinematic = false;
@@ -579,7 +587,11 @@ async function init(saved = {}) {
     // Keep the exact contact pose on screen for one frame. Sweeps must
     // begin at the instep, never at the previous frame's airborne ball.
     const fireHoldsBall = fireTornado.stage === 'windup' || fireTornado.resisting;
-    if (fireTornado.animating) fireTornado.castStep(realDt);
+    if (fireTornado.animating) {
+      // The volley owns the opponent rig, but grass still burns in world time.
+      opponent.tickCharge(worldDt);
+      fireTornado.castStep(realDt);
+    }
     if (celebEnd === 'kickoff') doKickoff();
     if (character.material?.userData?.uSmile) character.material.userData.uSmile.value = celebration.smile;
     _head.set(player.pos.x, 1.9, player.pos.z).project(camera);
@@ -610,6 +622,7 @@ async function init(saved = {}) {
     drawWhirlpool(defense, post.target.height);
     drawWaterShield(waterShield, realDt, post.target.height);
     drawFireTornado(fireTornado, realDt, post.target.height);
+    drawCharge(worldDt, post.target.height, reduced.matches);
     hud.defense(defense);
     hud.waterShield(waterShield, fireTornado);
     drawGuide(showGuide && preview && duel.canPlayBall(player) && inReach(player, ball) ? preview : null, ball, post.style);
@@ -650,6 +663,17 @@ async function init(saved = {}) {
     const fireCam = !celebCam && !shieldCam && shotCamera.applyFireTornado(rig, fireTornado);
     const tracking = celebCam || shieldCam || fireCam || shotCamera.applyStomp(rig, defense) || shotCamera.apply(rig, shot);
     cinema(celebCam || shieldCam || fireCam || (tracking && (shot.stage !== 'outro' || shot.age < 0.63)));
+    // Keep the warning over the launch point so it doesn't streak
+    // across the carrier or cover the impact on a narrow screen.
+    const charge = opponent.action;
+    if (charge?.type === 'fire_charge' && !tracking) {
+      _head.copy(charge.origin).setY(2.04).project(camera);
+      chargeLabel.hidden = Math.abs(_head.z) > 1 || Math.abs(_head.x) > 1 || Math.abs(_head.y) > 1;
+      const x = THREE.MathUtils.clamp((_head.x + 1) * innerWidth * 0.5, 86, innerWidth - 86);
+      const y = Math.max(38, (1 - _head.y) * innerHeight * 0.5);
+      chargeLabel.style.transform = `translate(${x}px,${y}px) translate(-50%,-100%) skewX(-9deg)`;
+      chargeLabel.style.opacity = 1 - THREE.MathUtils.smoothstep(charge.brake, 0.4, 1);
+    } else if (!chargeLabel.hidden) chargeLabel.hidden = true;
     const focus = tracking ? shotCamera.focus : rig.shadowFocus;
     env.update(worldDt, focus, camera);
     world.grass?.update(camera);

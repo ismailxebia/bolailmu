@@ -18,6 +18,8 @@ uniform vec3 uDirt;
 uniform vec3 uLineColor;
 uniform sampler2D uTrail;
 uniform vec4 uTrailRect;  // x0, z0, 1/width, 1/depth of the trampling field
+uniform vec4 uChargePath, uChargeBurn;
+uniform float uChargeBend;
 uniform vec4 uScorch;    // Fire Tornado xz, char, heat
 uniform vec4 uActor;      // player x, z, radius, strength (soft contact shade)
 uniform vec4 uRiver;      // river centre line: z, meander amplitude, wave number, phase
@@ -78,15 +80,35 @@ vec4 parkSample(vec2 p) {
 // Sample only in the small active footprint, after line paint and wetness.
 vec3 scorchTurf(vec3 base, vec2 p, float tip, float wetness, out float burn) {
   burn = 0.0;
-  if (uScorch.z <= 0.0) return base;
+  if (uScorch.z <= 0.0 && uChargeBurn.z <= 0.0) return base;
   vec2 d = p - uScorch.xy;
   float r2 = dot(d,d);
-  if (r2 > 5.29) return base;
+  vec2 q = p - uChargePath.xy;
+  float along = clamp(dot(q, uChargePath.zw), 0.0, uChargeBurn.x);
+  vec2 delta = q - uChargePath.zw * along
+    - vec2(uChargePath.w, -uChargePath.z) * (uChargeBend * along * along);
+  float lane2 = dot(delta,delta);
+  bool volley = uScorch.z > 0.0 && r2 < 5.29;
+  bool dash = uChargeBurn.z > 0.0 && lane2 < 0.64;
+  if (!volley && !dash) return base;
+
   vec3 ash = GSAMPLE(uNoise, p * 0.79).rgb;
-  float r = sqrt(r2) + 0.66 * (ash.r - 0.5) + 0.24 * (ash.g - 0.5);
-  burn = (1.0 - smoothstep(1.07, 1.87, r)) * uScorch.z;
-  float fire = smoothstep(0.34,0.94,r) * (1.0 - smoothstep(1.12,1.79,r));
-  float hot = fire * uScorch.w * (1.0 - wetness * 0.83);
+  float hot = 0.0;
+  if (volley) {
+    float r = sqrt(r2) + 0.66 * (ash.r - 0.5) + 0.24 * (ash.g - 0.5);
+    burn = (1.0 - smoothstep(1.07, 1.87, r)) * uScorch.z;
+    hot = smoothstep(0.34,0.94,r) * (1.0 - smoothstep(1.12,1.79,r)) * uScorch.w;
+  }
+  if (dash) {
+    float edge = sqrt(lane2) + 0.39 * (ash.r - 0.5) + 0.18 * (ash.g - 0.5);
+    float lane = 1.0 - smoothstep(0.19, 0.51, edge);
+    float fuel = 0.43 * along / max(0.1, uChargeBurn.x) + 0.57 * ash.b;
+    float dying = smoothstep(0.32, 0.92, uChargeBurn.y);
+    float glow = 1.0 - smoothstep(0.10 + 0.5*fuel, 0.55 + 0.50*fuel, dying);
+    burn = max(burn, lane * uChargeBurn.z * (1.0 - 0.62 * wetness));
+    hot = max(hot, lane * glow * uChargeBurn.w * 1.62);
+  }
+  hot *= 1.0 - wetness * 0.83;
   vec3 charred = mix(vec3(0.022,0.011,0.009), vec3(0.14,0.055,0.014), ash.g);
   vec3 c = mix(base, charred, burn * 0.95);
   float ember = smoothstep(0.51,0.82,ash.b + tip * 0.20) * hot;

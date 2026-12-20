@@ -5,9 +5,10 @@ import * as shaders from '../shaders/fireTornado.js';
 
 const { clamp, smoothstep } = THREE.MathUtils;
 
-function createEmberGeometry(trailCount, blastCount) {
+export function createEmberGeometry(trailCount, blastCount, charge = false) {
   const rng = mulberry32(9191);
   const total = trailCount + blastCount;
+  const emitters = charge ? [0, 2] : [0, 2, 3];
   const positions = new Float32Array(total * 3);
   const seeds = new Float32Array(total * 4);
   for (let i = 0; i < total; i++) {
@@ -15,7 +16,7 @@ function createEmberGeometry(trailCount, blastCount) {
     seeds[i * 4 + 1] = rng();
     seeds[i * 4 + 2] = rng();
     // Rising vortex, impact, ground fire and the ball share one draw.
-    seeds[i * 4 + 3] = i >= trailCount ? 1 : i % 3 === 0 ? 0 : i % 3 === 1 ? 2 : 3;
+    seeds[i * 4 + 3] = i >= trailCount ? 1 : emitters[i % emitters.length];
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
@@ -62,14 +63,7 @@ function addFireLight(meshes) {
   return glow.value;
 }
 
-export function createFireTornadoEffect(scene, shared, sky, quality, litMeshes = []) {
-  const glow = addFireLight(litMeshes);
-  const low = quality.tier === 'low';
-  const group = new THREE.Group();
-  group.name = 'fire-tornado';
-  group.visible = false;
-  scene.add(group);
-
+export function createFireMaterials(shared, sky) {
   const u = {
     uNoise: shared.uNoise,
     uNight: shared.uNight,
@@ -97,11 +91,11 @@ export function createFireTornadoEffect(scene, shared, sky, quality, litMeshes =
     uPixels: { value: 1 },
   };
 
-  function makeMat(name) {
+  function makeMat(name, vertexShader = shaders[name + 'Vertex']) {
     return new THREE.ShaderMaterial({
       name: 'FireTornado-' + name,
       uniforms: u,
-      vertexShader: shaders[name + 'Vertex'],
+      vertexShader,
       fragmentShader: shaders[name + 'Fragment'],
       side: THREE.DoubleSide,
       forceSinglePass: true,
@@ -109,6 +103,19 @@ export function createFireTornadoEffect(scene, shared, sky, quality, litMeshes =
       depthWrite: false,
     });
   }
+
+  return { u, makeMat };
+}
+
+export function createFireTornadoEffect(scene, shared, sky, quality, litMeshes = []) {
+  const glow = addFireLight(litMeshes);
+  const low = quality.tier === 'low';
+  const group = new THREE.Group();
+  group.name = 'fire-tornado';
+  group.visible = false;
+  scene.add(group);
+
+  const { u, makeMat } = createFireMaterials(shared, sky);
 
   // Group 1: Grounded tornado vortex & scorch ring at launchPos.
   const launchGroup = new THREE.Group();

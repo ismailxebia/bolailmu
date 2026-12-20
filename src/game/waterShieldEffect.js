@@ -27,8 +27,7 @@ function createSprayGeometry(crestCount, impactCount) {
   return geo;
 }
 
-export function createWaterShieldEffect(scene, shared, sky, quality) {
-  const low = quality.tier === 'low';
+export function createWaterShieldEffect(scene, shared, sky) {
   const group = new THREE.Group();
   group.name = 'perisai-air';
   group.visible = false;
@@ -80,10 +79,10 @@ export function createWaterShieldEffect(scene, shared, sky, quality) {
     return obj;
   }
 
-  const base = makePart('base', new THREE.PlaneGeometry(1, 1, low ? 26 : 44, low ? 26 : 44), 3);
-  const ribbons = makePart('ribbon', new THREE.PlaneGeometry(1, 1, low ? 24 : 36, 4), 4, 4);
-  const wall = makePart('wall', new THREE.PlaneGeometry(1, 1, low ? 36 : 64, low ? 22 : 40), 5);
-  const spray = makePart('spray', createSprayGeometry(low ? 220 : 520, low ? 160 : 380), 6);
+  const base = makePart('base', new THREE.PlaneGeometry(1, 1, 44, 44), 3);
+  const ribbons = makePart('ribbon', new THREE.PlaneGeometry(1, 1, 36, 4), 4, 4);
+  const wall = makePart('wall', new THREE.PlaneGeometry(1, 1, 64, 40), 5);
+  const spray = makePart('spray', createSprayGeometry(520, 380), 6);
 
   let clock = 0;
   return function update(shield, realDt, pixels) {

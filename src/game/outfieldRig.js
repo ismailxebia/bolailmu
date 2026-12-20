@@ -155,6 +155,33 @@ export function createOutfieldRig({ root, model, clips }) {
           .addScaledVector(Y, 0.54 * lift + 0.28 * counter - 0.28);
         swingTo(arm.fore, arm.hand, _dir, w);
       }
+    } else if (type === 'fire_charge') {
+      // Brace on the left boot, lead with the left shoulder, then
+      // catch the weight on the advancing right foot and straighten.
+      const { load, drive, brake } = a;
+      const catchStep = smooth(brake, 0, 0.80);
+      const brace = Math.sin(brake * Math.PI);
+      const pitch = 0.18 + 0.20 * load + 0.20 * drive - 0.32 * catchStep;
+      applyBodyPivot(pitch, -0.18 * load, pivotY - 0.14 * load + 0.04 * drive - 0.09 * brace, w);
+      const twist = 0.58 * load + 0.37 * drive - 0.65 * catchStep;
+      rotRootAxis(spine, Y, -twist * w);
+      rotRootAxis(neck, Z, 0.42 * drive * w);
+      rotRootAxis(neck, X, -0.50 * pitch * w);
+      rotRootAxis(head, X, -0.32 * pitch * w);
+      rotRootAxis(neck, Y, 0.76 * twist * w);
+      baseRig.poseFoot(0, 0.22 - 0.74 * drive + 0.36 * catchStep, 0.16,
+        0.19 * drive * (1 - catchStep), 0.90 * drive * (1 - catchStep), w);
+      baseRig.poseFoot(1, -0.34 + 0.56 * drive + 0.15 * brace, -0.16,
+        (0.06 + 0.14 * drive) * (1 - smooth(brake, 0, 0.35)), 0.34 * (1 - drive), w);
+      for (const arm of arms) {
+        const tucked = arm.side > 0;
+        _dir.copy(_f).multiplyScalar(tucked ? -0.34 : -0.54 - drive * 0.40 + catchStep)
+          .addScaledVector(_l, 0.28 * arm.side).addScaledVector(Y, -0.72 + (tucked ? 0 : 0.44 * drive));
+        swingTo(arm.upper, arm.fore, _dir, w);
+        _dir.copy(_f).multiplyScalar(tucked ? 0.32 : 0.22 + 0.45 * catchStep)
+          .addScaledVector(_l, tucked ? -0.35 : -0.10).addScaledVector(Y, tucked ? 0.50 : -0.48 + 0.84 * catchStep);
+        swingTo(arm.fore, arm.hand, _dir, w);
+      }
     } else if (type === 'slide') {
       // Classic low football slide tackle: drop onto the trailing/lead-side hip,
       // chest reclined back but facing straight down the slide line, lead leg

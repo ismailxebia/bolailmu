@@ -7,8 +7,7 @@ const { clamp, smoothstep } = THREE.MathUtils;
 const RELEASE_DISTANCE = 1.38;
 const DORSAL_LENGTH = 1.84; // rear of the loft including the ripple displacement
 
-export function createSharkEffect(scene, shared, sky, quality) {
-  const low = quality.tier === 'low';
+export function createSharkEffect(scene, shared, sky) {
   const group = new THREE.Group();
   group.name = 'hiu-air';
   group.visible = false;
@@ -47,16 +46,16 @@ export function createSharkEffect(scene, shared, sky, quality) {
     group.add(obj);
     return obj;
   }
-  const grid = (x, y) => new THREE.PlaneGeometry(1, 1, low ? x / 2 : x, low ? y / 2 : y);
+  const grid = (x, y) => new THREE.PlaneGeometry(1, 1, x, y);
   const surface = part('surface', grid(84, 52), 3);
-  const orbit = part('orbit', sharkGeometry(low, true), 4, true);
+  const orbit = part('orbit', sharkGeometry(true), 4, true);
   const wake = part('wake', grid(84, 18), 5, true);
-  const fin = part('fin', sharkGeometry(low), 4);
-  const bow = part('bow', bowWaves(low), 5);
+  const fin = part('fin', sharkGeometry(), 4);
+  const bow = part('bow', bowWaves(), 5);
   const crown = part('crown', grid(144, 14), 6);
   const rand = mulberry32(431);
   const sprayGeo = new THREE.BufferGeometry();
-  const seeds = Float32Array.from({ length: (low ? 340 : 920) * 3 }, rand);
+  const seeds = Float32Array.from({ length: 920 * 3 }, rand);
   sprayGeo.setAttribute('position', new THREE.BufferAttribute(seeds, 3));
   const spray = part('spray', sprayGeo, 7);
   const impact = part('impact', new THREE.PlaneGeometry(1, 1), 8);

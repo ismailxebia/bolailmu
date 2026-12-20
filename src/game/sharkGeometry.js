@@ -2,10 +2,10 @@ import * as THREE from 'three';
 
 // Local +X is the shot direction. Only the back, dorsal and top of the
 // swishing tail breach the sheet of water. The ball rolls at (0, R, 0).
-export function sharkGeometry(low, dorsalOnly = false) {
+export function sharkGeometry(dorsalOnly = false) {
   const xyz = [], uv = [], indices = [], parts = [];
   // A stack of elliptical cross sections. Each is [height, front, rear, beam].
-  const count = low ? 12 : 22;
+  const count = 22;
   function loft(kind, sections) {
     for (let j = 0; j < sections.length; j++) {
       const [y, front, rear, width] = sections[j];
@@ -51,10 +51,10 @@ export function sharkGeometry(low, dorsalOnly = false) {
 
 // Parametric surfaces for breaking water on both sides of the dorsal fin.
 // Only UVs and side are needed. The shader constructs the animated position.
-export function bowWaves(low) {
+export function bowWaves() {
   const positions = [], uv = [], indices = [];
-  const nx = low ? 36 : 64;
-  const ny = low ? 7 : 12;
+  const nx = 64;
+  const ny = 12;
   for (const side of [-1, 1]) {
     for (let j = 0; j <= nx; j++) {
       for (let k = 0; k <= ny; k++) {

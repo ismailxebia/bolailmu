@@ -590,6 +590,22 @@ export class Ambience {
     for (const source of voice.sources) source.stop(t + .045);
   }
 
+  fireCharge() {
+    if (!this.on || !this.ctx) return;
+    const ctx = this.ctx;
+    const t = ctx.currentTime;
+    const source = ctx.createBufferSource();
+    source.buffer = this.fireCast || this.noise;
+    source.playbackRate.value = 1.65;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0, t);
+    gain.gain.linearRampToValueAtTime(this.fireCast ? 0.62 : 0.10, t + 0.23);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.54);
+    source.connect(gain).connect(this.master);
+    source.start(t);
+    source.stop(t + 0.55);
+  }
+
   fireTornadoWindup() {
     if (!this.on || !this.ctx) return;
     this.stopFireCast();

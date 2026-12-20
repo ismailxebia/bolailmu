@@ -8,7 +8,7 @@ import { RICE_GLSL } from './rice.js';
 //  * ripples: animated normals from two scrolling octaves of the shared noise
 //    texture (the river's drift with the current, the paddies only shiver);
 //  * a planar reflection of the scene (rendered from a mirrored camera at
-//    reduced resolution, once per frame, shared by all water surfaces),
+//    reduced resolution, shared by all water surfaces),
 //    distorted by the ripples and weighted with a Fresnel term;
 //  * a murky body colour that gets deeper/greener with depth and lets the
 //    river bed show through near the banks, foam flecks along the edges;
@@ -16,7 +16,8 @@ import { RICE_GLSL } from './rice.js';
 //  * paddies: the rice canopy colour (from the rice mask) takes over with
 //    distance, where the blades thin out, so planted plots read as green or
 //    golden fields to the horizon instead of mirrors.
-// On the low quality tier the reflection is a sky gradient instead.
+// Mobile reuses the last mirror and its projection between updates.
+// The water shader, surface ripples and Fresnel still run every frame.
 
 export const RIVER = {
   z: -18.6, // centre line (meanders around it)
@@ -33,8 +34,11 @@ export const riverZ = (x, R = RIVER) => R.z + R.amp * Math.sin(x * R.k + R.phase
 
 // ---- planar reflection -----------------------------------------------------------
 
-export function createPlanarReflection(renderer, scene, { y = 0, scale = 0.5 } = {}) {
-  const rt = new THREE.WebGLRenderTarget(2, 2, { type: THREE.HalfFloatType, depthBuffer: true });
+export function createPlanarReflection(renderer, scene, { y = 0, scale = 0.5, interval = 1 } = {}) {
+  const ext = renderer.extensions;
+  const type = ext.has('EXT_color_buffer_half_float') || ext.has('EXT_color_buffer_float')
+    ? THREE.HalfFloatType : THREE.UnsignedByteType;
+  const rt = new THREE.WebGLRenderTarget(2, 2, { type, depthBuffer: true });
   rt.texture.generateMipmaps = false;
   rt.texture.minFilter = THREE.LinearFilter;
   const cam = new THREE.PerspectiveCamera();
@@ -57,7 +61,6 @@ export function createPlanarReflection(renderer, scene, { y = 0, scale = 0.5 } =
 
   function render(camera) {
     if (rendered === frame || camera === cam) return;
-    rendered = frame;
     // Match the active scene resolution, including the pixel grid.
     const sceneTarget = renderer.getRenderTarget();
     if (sceneTarget) size.set(sceneTarget.width, sceneTarget.height);
@@ -65,6 +68,8 @@ export function createPlanarReflection(renderer, scene, { y = 0, scale = 0.5 } =
     const w = Math.max(2, Math.round(size.x * scale));
     const h = Math.max(2, Math.round(size.y * scale));
     if (rt.width !== w || rt.height !== h) rt.setSize(w, h);
+    else if (rendered >= 0 && frame - rendered < interval) return;
+    rendered = frame;
 
     camPos.setFromMatrixPosition(camera.matrixWorld);
     planePoint.set(camPos.x, y, camPos.z);

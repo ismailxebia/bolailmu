@@ -365,6 +365,24 @@ body {
   .save-actions button { height: 44px; }
 }
 
+#charge-label {
+  position: fixed;
+  top: 0;
+  left: 0;
+  white-space: nowrap;
+  pointer-events: none;
+  padding: 4px 18px 5px;
+  font: italic 1000 clamp(12px, 1.5vw, 16px)/1.14 system-ui, sans-serif;
+  text-transform: uppercase;
+  letter-spacing: -0.02em;
+  color: #fffbe3;
+  text-shadow: 1px 2px #671214;
+  background: linear-gradient(105deg, #f73a0b 8%, #842212 24%, #391617 73%, #e13910 95%);
+  border-bottom: 2px solid #ffaf37;
+  clip-path: polygon(0 8%, 100% 0, 95% 52%, 99% 47%, 90% 100%, 2% 100%, 7% 59%, 1% 65%, 5% 33%);
+}
+#charge-label b { color: #ffe86a; }
+
 /* ---- kick power bar (over the player while the kick is held) --------------- */
 .power {
   position: fixed;

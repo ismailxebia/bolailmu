@@ -194,6 +194,9 @@ void main() {
 `;
 
 export const ringFragment = common + /* glsl */ `
+#ifdef TRACK_FLAME
+varying float vFuel;
+#endif
 varying vec2 vUv;
 varying float vSeed;
 void main() {
@@ -202,6 +205,11 @@ void main() {
   vec3 f = flow(vec2(h*0.42 + vSeed, w*0.26 + vSeed*1.38), 0.74);
   float tongue = 0.78 - 0.93*h - abs(w + f.g*0.91) + 1.29*f.r;
   float alpha = smoothstep(-0.12,0.09,tongue) * (1.0 - smoothstep(0.70,1.0,h));
+  #ifdef TRACK_FLAME
+    alpha *= vFuel;
+  #elif defined(SHIRT_FLAME)
+    alpha *= smoothstep(0.0, 0.20, h);
+  #endif
   alpha *= min(1.0, uScorch.w * (1.0 + smoothstep(0.0,0.57,uAfter))) * (1.0 - smoothstep(0.70,1.0,abs(w)));
   if (alpha < 0.01) discard;
   float heat = 0.09 + max(0.0,tongue) * 0.72 + 0.14*(1.0-h) + f.b*0.44;
@@ -271,6 +279,10 @@ void main() {
 // Velocity-stretched sparks and cooling embers.
 export const emberVertex = common + /* glsl */ `
 uniform float uPixels;
+#ifdef CHARGE_TRAIL
+uniform vec4 uChargePath, uChargeBurn;
+uniform float uChargeBend;
+#endif
 uniform vec3 uFlightDir;
 attribute vec4 aSeed; // azimuth, speed, lifetime offset, emitter
 varying float vFade, vTemp, vStretch;
@@ -300,12 +312,24 @@ void main() {
     vTemp = 0.99 - 0.68 * cycle;
   } else if (emitter > 1.5) {
     float cycle = fract(aSeed.z + uTime * (0.85 + aSeed.y));
+    #ifdef CHARGE_TRAIL
+    float alongTrack = aSeed.x * CHARGE_TRAIL;
+    float phase = uChargeBurn.y;
+    vec2 dir = uChargePath.zw;
+    vec2 root = uChargePath.xy + dir*alongTrack + vec2(-dir.y,dir.x)*((aSeed.y-0.5)*0.60 - uChargeBend*alongTrack*alongTrack);
+    worldP = vec3(root.x, 0.06 + cycle*(0.40 + 0.78*aSeed.y), root.y);
+    worldP.xz += (uWind.xy * uWind.z * cycle - dir * (1.0-phase)) * cycle * 0.39;
+    vel = vec3(uWind.x*cycle, 1.4, uWind.y*cycle);
+    float alive = smoothstep(-0.01, 0.09, uChargeBurn.x-alongTrack) * uChargeBurn.w;
+    vFade = alive * (1.0 - smoothstep(0.39, 0.99, cycle));
+    #else
     float a = aSeed.x * TAU + cycle * 1.12;
     float r = 0.62 + 0.95 * aSeed.y + 0.32 * cycle;
     worldP = uLaunchPos + vec3(cos(a) * r, 0.10 + cycle * (0.58 + 1.18 * aSeed.y)*uScorch.w, sin(a) * r);
     worldP.xz += uWind.xy * uWind.z * cycle*cycle * 0.56;
     vel = vec3(-sin(a), 1.55 + aSeed.y, cos(a));
     vFade = uScorch.w * (1.0 - smoothstep(0.45, 1.0, cycle));
+    #endif
     vTemp = 0.98 - 0.66 * cycle;
   } else if (emitter > 0.5) {
     if (uBurstAge > 0.001 && uBurstAge < 0.999) {

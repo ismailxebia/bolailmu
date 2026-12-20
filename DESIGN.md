@@ -29,7 +29,7 @@ npm ci
 npm run dev
 ```
 
-Open the URL printed by Vite. A fresh match starts in **Anime**. Press **P** or tap the map button to cycle through Taman, Kampung and Lapangan Desa Penari. Use `?map=makam` to open Lapangan Desa Penari directly. Press **G** or tap the brush to cycle through Anime, 3D Pixel Art, Cat Air and Normal. Switching maps retains the current style. Start with `?map=park&cam=low&time=day&style=normal&debug` and compare it with `?map=kampung&cam=low&time=night&style=anime&q=low&debug`. The `?player=classic` option changes only the controlled player. The goalkeeper still uses Universal.
+Open the URL printed by Vite. A fresh match starts in **Kampung** with the **Anime** style. Press **P** or tap the map button to cycle through Kampung, Taman and Lapangan Desa Penari. Use `?map=park` for Taman. Use `?map=makam` to open Lapangan Desa Penari directly. Press **G** or tap the brush to cycle through Anime, 3D Pixel Art, Cat Air and Normal. Switching maps retains the current style. Start with `?map=park&cam=low&time=day&style=normal&debug` and compare it with `?map=kampung&cam=low&time=night&style=anime&q=low&debug`. The `?player=classic` option changes only the controlled player. The goalkeeper still uses Universal.
 
 ## 01 · Asset sources and project layout
 <a id="assets"></a>
@@ -384,11 +384,18 @@ The AI reevaluates every 0.12 s while locomotion and physics continue every fram
 | `chase` / `contain` | Pursue a predicted ball position and stand 0.55 m goal-side. Contain begins around 2.1 m at throttle 0.38. Chase uses 0.85 and only sprints beyond 4.5 m. |
 | `cover_box` | Yield the small box and active keeper claims at throttle 0.55. Contest the rest of the penalty area. While the keeper holds the ball, move wide for a pass. |
 | `secure` | The first 0.4 s after winning possession: protect the ball at throttle 0.45 before attacking. |
+| `fire_charge` | Tubrukan Api works from body contact to 4.8 m. Above 1.8 m, require forward alignment ≥ 0.68. The opponent braces for 0.13–0.26 s, drives at 23 m/s and brakes for 0.21 s. Cooldown 6 s, including misses. |
 | `standing_tackle` | The ball is exposed at 0.48–1.05 m. Both the current and predicted 0.10 s directions must have a forward dot product above 0.55. Contact runs from 0.10 to 0.30 s of a 0.48 s animation with a 0.90 s cooldown. |
 | `slide` | Target speed exceeds 3.8 m/s, ball distance is 1.35–2.65 m, facing alignment is at least 0.5, the approach is front/side and the predicted 0.28 s path is clear with alignment above 0.55. Cooldown 2 s. |
 | `attack` | After `secure`, run toward −X at throttle 0.9 and use a normal kick under close pressure or within 12 m of the left goal. |
 
 AI radii select an action; they never decide its result. Static-map collisions and bounds still constrain every action.
+
+### Tubrukan Api
+
+[Fire charge](src/game/fireCharge.js) is the opponent's off-ball shoulder tackle. The AI leads a distant carrier by up to 0.15 s and can turn into a shoulder check at point-blank range. Once launched, the opponent turns by at most 110°/s and 14° overall. Each correction checks the remaining lane for obstacles. Keep the warning at the launch point. A lateral cut can evade the shoulder. A queued shot, keeper claim or break in play cancels the contest. The action runs through the tackle controller's pose substeps. Only swept torso and shoulder contact triggers the knockdown, sound and brief shirt flames. The impact releases the carrier, redirects a nearby ball by velocity and lets the normal duel claim it after braking. A longer touch stays loose. The 0.50 s fall blends into the existing directional get-up.
+
+[Fire charge rendering](src/game/fireChargeEffect.js) uses the Fire Tornado flame fragment and spark material. The shirt glow uses the kit's undeformed coordinates. Flame strips follow the shoulder, elbow, hip and boot joints. The carrier's smaller flames expire after 0.88 s. The trail is visual only. Each tuft stays at a fixed distance from the launch boot, so a partial dash leaves a short trail. The oldest tufts die first over 3.2 s. The shared ground and blade shader uses `uChargePath`, `uChargeBend` and `uChargeBurn` to follow the measured arc, darken and curl the grass, then restore it over the next 2.6 s. Keep these separate from `uScorch` so a new volley preserves the lane. Check [charge tests](tests/fireCharge.test.js) and view a hit and a miss with the side camera after changing the rig, range or shader.
 
 ### Boot, ball and body contact
 
@@ -411,8 +418,7 @@ AI radii select an action; they never decide its result. Static-map collisions a
 
   | Quality | Surface grid | Crests × grid | Drops during cast / burst |
   | --- | --- | --- | --- |
-  | Low | 32 × 32 | 12 × 24 × 6 | 100 / 640 |
-  | Medium and high | 56 × 56 | 17 × 40 × 10 | 280 / 1,680 |
+  | All tiers | 56 × 56 | 17 × 40 × 10 | 280 / 1,680 |
 
 - **Drainage.** Update `uFlood` before [trail.js](src/game/trail.js) runs. Both shaders use the same world-space `waterLevel`. The final 1.45 s exposes high spots first and breaks the surface into smaller pools. This visual phase leaves the six-second speed rule intact. At expiry or cancellation clear the flood radius and hide the group. The existing trail target stores blade direction and pressure in RGB and dampness in alpha. Saturated grass dries over about 2.8 real seconds after water recedes. This uses no stamp slots or additional render targets. Without a float target the water still renders, but no wet tracks persist.
 - **Audio.** The supplied [cast-skill.wav](src/assets/cast-skill.wav) belongs to E / Pusaran. [Ambience](src/audio/ambience.js) decodes it once when sound is enabled. `defense.onCast` starts the rising portion at its original pitch with the first crack at 1.87 s aligned to `STOMP_HIT`. The impact adds a short procedural water sound. Muting, reset, a map switch or a canceled windup stops the recording. If the file is unavailable, use the synthesized sweep. Keep Q on its separate cut-in and kick cues.
@@ -554,10 +560,10 @@ The factory returns one updater. Hide its group in `idle`. Follow `shot.charge` 
 | Ambient particles | 110 | 180 | 260 |
 | Meters per grass trail texel | 0.20 | 0.125 | 0.125 |
 | Blades per rice hill | 5 | 7 | 8 |
-| Kampung water reflection | Sky gradient | 0.4 scale | 0.5 scale |
+| Kampung water reflection | 0.32 scale every second frame | 0.4 scale | 0.5 scale |
 | Anime sun rays | Off | On | On |
 | Normal / anime bloom | Off / off | Off / off | Off / half resolution |
-| Fin cross-section sides / spray particle cap | 12 / 340 | 22 / 920 | 22 / 920 |
+| Fin cross-section sides / spray particle cap | 22 / 920 | 22 / 920 | 22 / 920 |
 
 **Measure one change at a time.** Start with `?debug&q=low&pr=1&msaa=2`. The `shadow` parameter accepts `vsm` (default) or `pcf`. Use 512, 1024, 2048 or 4096 for `smap` and 0, 2, 4 or 8 for `msaa`. Antialiasing runs on the render target. The default request of four samples drops to two at initial pixel ratios of at least 1.75 unless the URL specifies a sample count. `tm=agx` and `tm=neutral` override ACES Filmic. `bloom=1` enables normal-style bloom. `blades` and `bw` control grass count and width.
 
@@ -585,7 +591,7 @@ A positive `pr` locks the pixel ratio. Automatic desktop mode keeps the high-tie
 1. Choose an integer scale near 720 texels on the long axis. Snap the render camera in view space at the focus depth, add one texel of overscan on each side, and compensate the residual in the final nearest copy. Restore the exact camera before the HUD or cut-in. Perspective parallax still affects distant objects.
 2. Reconstruct normals from the smaller depth differences on each axis. Use four cardinal neighbours to draw one-texel silhouettes and sunlit convex creases. Keep grass and sky free of interior ink. Apply toon lighting, moving cloud shade, value ramps and subtle night grain on the small target.
 3. Medium and high VSM sample eight light-aligned slices from the existing shadow map. Fade the slice edges against softened depth. Low and PCF skip this step. Pixel Art skips MSAA, bloom and the regular composer.
-4. [grass.js](src/world/grass.js) reuses the existing instance data for at most 960 low-tier or 1,600 other camera-facing tufts per tile. Light each cutout at its root. Restore full draw ranges and instance counts on exit. [Kampung water](src/world/kampung/water.js) sizes planar reflections from the active scene target and adds view-aligned ripple streaks. Low retains the sky fallback.
+4. [grass.js](src/world/grass.js) reuses the existing instance data for at most 960 low-tier or 1,600 other camera-facing tufts per tile. Light each cutout at its root. Restore full draw ranges and instance counts on exit. [Kampung water](src/world/kampung/water.js) sizes planar reflections from the active scene target and adds view-aligned ripple streaks. Low reuses the last reflected view between updates.
 
 ### From the mesh to the screen
 
@@ -610,7 +616,7 @@ A positive `pr` locks the pixel ratio. Automatic desktop mode keeps the high-tie
 - `uTime` carries real time from windup through flight and the ending. Layered noise, changing normals, Fresnel, sky reflection, sunlight glints, caustics and broken foam should remain visible while the ball is pinned. Check that bloom preserves the water's internal detail instead of washing it out.
 - `uLength = max(0, min(6.4, travel, gap − 0.65))` uses the player's separation projected along the shot direction. `uRise` unfolds the fin as that length grows from the ball radius to 1.84 m. `uSheetLength` maintains the low foam. Inspect the last frame before launch and the first frames afterward for gaps or intersections with the player.
 - `uPressure` builds during the contest. `uRelease` drives a release wave over 0.21 s and `uBurst` reaches one in 0.89 s. Keep the burst at the impact location as the ball rebounds.
-- On `low`, halve the grid segments on each axis. Flight spray uses about 56% of capacity. Resistance and the final burst can use the entire pool. Preserve shape and timing when reducing cost. Reuse buffers, materials and vectors. Profile before adding another full-screen pass.
+- Keep water shader code, mesh detail and particle budgets identical across tiers for Sharky Shot, Pusaran and Perisai Air. In Kampung the river and rice paddies share a mirrored scene texture. On mobile, reduce its resolution and reuse it together with the matching projection for one frame while the ripples continue moving. Flight spray uses about 56% of capacity. Resistance and the final burst can use the entire pool. Preserve shape and timing when reducing cost. Reuse buffers, materials and vectors. Profile before adding another full-screen pass.
 - **Local variation.** If the `puddles` module is present, its separate effect runs through `onSplash` and the frame loop. It falls outside the `976d651` reference. The fin, collisions and keeper decisions work independently of puddles.
 
 ## 10 · Verification
