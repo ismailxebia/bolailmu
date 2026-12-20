@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { CHARGE_RANGE, TRACK_FLAME_TIME, TRACK_CHAR_TIME } from './fireCharge.js';
+import { CHARGE_LOAD, CHARGE_RANGE, TRACK_FLAME_TIME, TRACK_CHAR_TIME } from './fireCharge.js';
 import { createEmberGeometry, createFireMaterials } from './fireTornadoEffect.js';
 import { chargeVertex, kitHeat, trackVertex } from '../shaders/fireCharge.js';
 
@@ -75,13 +75,14 @@ export function createFireChargeEffect(scene, shared, sky, quality, npc, player)
     group.add(mesh);
   }
 
-  return function draw(dt, pixels, reduced) {
-    const a = npc.action?.type === 'fire_charge' ? npc.action : null;
+  return function draw(dt, pixels, reduced, realDt = dt) {
+    const a = npc.charge;
     const trail = npc.chargeTrail;
     const r = player.reaction;
     const age = r?.fireOrigin ? r.t + (r.phase === 'getup' ? r.duration : 0) : Infinity;
     const burn = 1 - smoothstep(age, 0.34, 0.88);
-    const attack = a ? smoothstep(a.t, 0, 0.14) * (1 - smoothstep(a.brake, 0, 0.94)) : 0;
+    const build = a ? 0.42 * smoothstep(a.t, 0, 0.38) + 0.58 * smoothstep(a.t, 0.38, CHARGE_LOAD) : 0;
+    const attack = a ? build * (1 - smoothstep(a.brake, 0, 0.94)) : 0;
     const intensity = reduced ? 0.62 : 1;
     attackerHeat.value = attack * intensity;
     playerHeat.value = burn * intensity * 0.68;
@@ -102,7 +103,7 @@ export function createFireChargeEffect(scene, shared, sky, quality, npc, player)
     sparks.visible = !reduced && (attack > 0 || track.visible || (burn > 0 && age < 0.48));
     group.visible = tongues.visible || track.visible;
     if (!group.visible) return;
-    u.uTime.value += dt;
+    u.uTime.value += a && !a.travel && !a.brake ? realDt * (0.52 + 0.48 * build) : dt;
     u.uPixels.value = pixels;
     u.uFlightW.value = attack;
     u.uBurstAge.value = burn ? Math.min(1, (age + 0.02) / 0.48) : 0;

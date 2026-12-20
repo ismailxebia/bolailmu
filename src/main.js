@@ -15,6 +15,7 @@ import { createWhirlpool } from './game/whirlpool.js';
 import { WaterShield, SHIELD_ERUPT } from './game/waterShield.js';
 import { createWaterShieldEffect } from './game/waterShieldEffect.js';
 import { FireTornado } from './game/fireTornado.js';
+import { CHARGE_LOAD } from './game/fireCharge.js';
 import { createFireChargeEffect } from './game/fireChargeEffect.js';
 import { createFireTornadoEffect } from './game/fireTornadoEffect.js';
 import { createPuddles } from './game/puddles.js';
@@ -199,7 +200,12 @@ async function init(saved = {}) {
     puddles.spawnAt(pos.x + waterShield.outDir * 0.45, pos.z, waterShield.outDir, 0, 2.2);
   };
   waterShield.onCollapse = (pos) => puddles.spawnAt(pos.x + waterShield.outDir * 0.55, pos.z, waterShield.outDir, 0, 3.0);
-  opponent.onCharge = () => ambience.fireCharge();
+  opponent.onCharge = () => ambience.fireTornadoWindup();
+  opponent.onChargeCancel = () => ambience.stopFireCast();
+  opponent.onChargeLaunch = () => {
+    ambience.stopFireCast();
+    ambience.fireCharge();
+  };
   opponent.onChargeHit = () => {
     input.cancelCharge();
     ambience.glove('ultimate_charge');
@@ -260,6 +266,7 @@ async function init(saved = {}) {
     signal,
   });
   const chargeLabel = $('charge-label');
+  const hudRoot = $('hud');
   const gauge = createPowerGauge($('power'));
   const meter = createEnergyMeter($('btn-ultimate'));
   let cinematic = false;
@@ -497,6 +504,7 @@ async function init(saved = {}) {
       shot.cancel();
       player.place(map.start.x, map.start.z, map.start.yaw);
       opponent.reset();
+      shotCamera.duel.weight = 0;
       keeper.reset();
       allyKeeper.reset();
       ball.reset();
@@ -561,8 +569,9 @@ async function init(saved = {}) {
     }
     const shieldRate = waterShield.rate;
     const fireRate = fireTornado.rate;
-    const dt = celebration.active ? realDt : shot.stepTime(realDt) * defense.rate * shieldRate * fireRate;
-    const worldDt = celebration.active ? realDt : realDt * shot.worldRate * defense.rate * shieldRate * fireTornado.worldRate;
+    const duelRate = shot.stage === 'idle' && !waterShield.casting && !defense.casting ? opponent.chargeRate : 1;
+    const dt = celebration.active ? realDt : shot.stepTime(realDt) * defense.rate * shieldRate * fireRate * duelRate;
+    const worldDt = celebration.active ? realDt : realDt * shot.worldRate * defense.rate * shieldRate * fireTornado.worldRate * duelRate;
     shared.uTime.value += worldDt;
     if (!celebration.active && input.consume('kick')) {
       gauge.release(inp.kickPower);
@@ -580,7 +589,7 @@ async function init(saved = {}) {
       else if (defense.casting) defense.castStep(realDt);
       else if (!defense.action) player.update(dt, inp, camera, ball, preview?.holdLane);
       // Sample a tackle against the target's current and previous poses (skip while airborne in Fire Tornado).
-      if (!fireTornado.animating) opponent.update(dt, player, ball, camera, duel, prevBallPos, defense.pace);
+      if (!fireTornado.animating) opponent.update(dt, player, ball, camera, duel, prevBallPos, defense.pace, frameDt);
       if (!celebration.active && defense.action) defense.slideStep(dt, prevBallPos);
       if (!celebration.active && !fireTornado.animating) duel.resolveBodies();
     }
@@ -594,8 +603,6 @@ async function init(saved = {}) {
     }
     if (celebEnd === 'kickoff') doKickoff();
     if (character.material?.userData?.uSmile) character.material.userData.uSmile.value = celebration.smile;
-    _head.set(player.pos.x, 1.9, player.pos.z).project(camera);
-    gauge.update(dt, celebration.active ? 0 : input.charge, !celebration.active && input.chargeHeld, (_head.x * 0.5 + 0.5) * innerWidth, (-_head.y * 0.5 + 0.5) * innerHeight);
     if (dt > 0 && !anyKeeperHolding && !fireHoldsBall) {
       if (!celebration.active && player.ballRadius > 0) ball.pushFrom(player.pos.x, player.pos.z, player.vel.x, player.vel.z, player.ballRadius);
       if (opponent.ballRadius > 0 && !fireTornado.animating) ball.pushFrom(opponent.pos.x, opponent.pos.z, opponent.vel.x, opponent.vel.z, opponent.ballRadius);
@@ -622,7 +629,7 @@ async function init(saved = {}) {
     drawWhirlpool(defense, post.target.height);
     drawWaterShield(waterShield, realDt, post.target.height);
     drawFireTornado(fireTornado, realDt, post.target.height);
-    drawCharge(worldDt, post.target.height, reduced.matches);
+    drawCharge(worldDt, post.target.height, reduced.matches, realDt);
     hud.defense(defense);
     hud.waterShield(waterShield, fireTornado);
     drawGuide(showGuide && preview && duel.canPlayBall(player) && inReach(player, ball) ? preview : null, ball, post.style);
@@ -663,18 +670,19 @@ async function init(saved = {}) {
     const fireCam = !celebCam && !shieldCam && shotCamera.applyFireTornado(rig, fireTornado);
     const tracking = celebCam || shieldCam || fireCam || shotCamera.applyStomp(rig, defense) || shotCamera.apply(rig, shot);
     cinema(celebCam || shieldCam || fireCam || (tracking && (shot.stage !== 'outro' || shot.age < 0.63)));
-    // Keep the warning over the launch point so it doesn't streak
-    // across the carrier or cover the impact on a narrow screen.
-    const charge = opponent.action;
-    if (charge?.type === 'fire_charge' && !tracking) {
-      _head.copy(charge.origin).setY(2.04).project(camera);
-      chargeLabel.hidden = Math.abs(_head.z) > 1 || Math.abs(_head.x) > 1 || Math.abs(_head.y) > 1;
-      const x = THREE.MathUtils.clamp((_head.x + 1) * innerWidth * 0.5, 86, innerWidth - 86);
-      const y = Math.max(38, (1 - _head.y) * innerHeight * 0.5);
-      chargeLabel.style.transform = `translate(${x}px,${y}px) translate(-50%,-100%) skewX(-9deg)`;
-      chargeLabel.style.opacity = 1 - THREE.MathUtils.smoothstep(charge.brake, 0.4, 1);
-    } else if (!chargeLabel.hidden) chargeLabel.hidden = true;
-    const focus = tracking ? shotCamera.focus : rig.shadowFocus;
+    // The defensive camera leaves the joystick, kick and shot meter live.
+    const chargeCam = shotCamera.applyFireCharge(rig, opponent, player, ball, realDt,
+      allowCinema && !tracking && !celebration.active && duel.playState === 'live');
+    const charge = opponent.charge;
+    const warning = !!charge && !charge.brake && !charge.travel && !tracking && !celebration.active;
+    if (chargeLabel.hidden === warning) {
+      chargeLabel.hidden = !warning;
+      hudRoot.classList.toggle('duel-cast', warning);
+    }
+    if (warning) chargeLabel.style.setProperty('--charge', Math.min(1, charge.t / CHARGE_LOAD));
+    _head.set(player.pos.x, 1.9, player.pos.z).project(camera);
+    gauge.update(dt, celebration.active ? 0 : input.charge, !celebration.active && input.chargeHeld, (_head.x * 0.5 + 0.5) * innerWidth, (-_head.y * 0.5 + 0.5) * innerHeight);
+    const focus = tracking || chargeCam ? shotCamera.focus : rig.shadowFocus;
     env.update(worldDt, focus, camera);
     world.grass?.update(camera);
     worldCtx.frame++;
@@ -685,7 +693,7 @@ async function init(saved = {}) {
     post.render(worldDt, focus);
     cutIn?.render(shot.cutIn, shot.dir.x < 0, shotCamera.wide);
     goalBanner?.render(celebration.bannerProgress, shared.uTime.value);
-    if (tracking) shotCamera.restore(camera);
+    if (tracking || chargeCam) shotCamera.restore(camera);
     if (api.ready) adapt(frameDt);
     if (firstFrames < 3 && ++firstFrames === 3) {
       loader.classList.add('done');

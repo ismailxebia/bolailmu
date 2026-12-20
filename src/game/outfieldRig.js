@@ -161,8 +161,11 @@ export function createOutfieldRig({ root, model, clips }) {
       const { load, drive, brake } = a;
       const catchStep = smooth(brake, 0, 0.80);
       const brace = Math.sin(brake * Math.PI);
-      const pitch = 0.18 + 0.20 * load + 0.20 * drive - 0.32 * catchStep;
-      applyBodyPivot(pitch, -0.18 * load, pivotY - 0.14 * load + 0.04 * drive - 0.09 * brace, w);
+      // Settle over the plant, lift the trailing heel and compress the
+      // knees again just before pushing off. Keep looking at the carrier.
+      const coil = Math.sin(Math.PI * smooth(load, 0.65, 1));
+      const pitch = 0.18 + 0.20 * load + 0.20 * drive - 0.32 * catchStep + 0.09 * coil;
+      applyBodyPivot(pitch, -0.18 * load, pivotY - 0.14 * load + 0.04 * drive - 0.09 * brace - 0.06 * coil, w);
       const twist = 0.58 * load + 0.37 * drive - 0.65 * catchStep;
       rotRootAxis(spine, Y, -twist * w);
       rotRootAxis(neck, Z, 0.42 * drive * w);
@@ -172,7 +175,7 @@ export function createOutfieldRig({ root, model, clips }) {
       baseRig.poseFoot(0, 0.22 - 0.74 * drive + 0.36 * catchStep, 0.16,
         0.19 * drive * (1 - catchStep), 0.90 * drive * (1 - catchStep), w);
       baseRig.poseFoot(1, -0.34 + 0.56 * drive + 0.15 * brace, -0.16,
-        (0.06 + 0.14 * drive) * (1 - smooth(brake, 0, 0.35)), 0.34 * (1 - drive), w);
+        (0.06 * load + 0.14 * drive) * (1 - smooth(brake, 0, 0.35)), 0.34 * load * (1 - drive), w);
       for (const arm of arms) {
         const tucked = arm.side > 0;
         _dir.copy(_f).multiplyScalar(tucked ? -0.34 : -0.54 - drive * 0.40 + catchStep)

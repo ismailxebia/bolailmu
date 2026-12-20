@@ -4,14 +4,18 @@ import { applyReaction } from './reaction.js';
 
 export const CHARGE_RANGE = 4.8;
 export const CHARGE_COOLDOWN = 6;
-export const CHARGE_LOAD = 0.26;
+// Seconds on the unscaled clock. Even a point-blank check gives the
+// carrier the full warning. Only the actual tackle uses simulation time.
+export const CHARGE_LOAD = 2;
 export const TRACK_FLAME_TIME = 3.2;
 export const TRACK_CHAR_TIME = 2.6;
 const SPEED = 23;
+const PIVOT_RATE = MathUtils.degToRad(540); // per simulation second while braced
 const MAX_TURN = MathUtils.degToRad(14);
 const TURN_RATE = MathUtils.degToRad(110);
 const BRAKE = 0.21;
 const { smoothstep } = MathUtils;
+const wrap = angle => Math.atan2(Math.sin(angle), Math.cos(angle));
 const target = new Vector3();
 const impulse = new Vector3();
 
@@ -21,32 +25,38 @@ function contestable(human, ball, duel) {
     && ball.pos.y < ball.R + 0.12 && !duel.inKeeperZone();
 }
 
+export function chargeRate(a) {
+  if (!a || a.brake || a.t >= CHARGE_LOAD) return 1;
+  // Ease into bullet time, keeping the ball and the surrounding match live.
+  return 0.13 + 0.20 * (1 - smoothstep(a.t, 0, 0.24))
+    + 0.12 * smoothstep(a.t, CHARGE_LOAD - 0.28, CHARGE_LOAD);
+}
+
 // At arm's length the opponent can plant and turn into a shoulder
 // check. Leave long lunges facing forward and keep a hard cut viable.
 export function tryFireCharge(npc, human, ball, duel, distance) {
   if (distance > CHARGE_RANGE || npc.chargeCD > 0 || npc.tackleCD > 0
     || npc.controlLock > 0 || npc.character.kicking || npc.kickQueue || !contestable(human, ball, duel)) return false;
-  const far = smoothstep(distance, 0.85, 3.4);
-  target.copy(human.pos).addScaledVector(human.vel, 0.15 * far).sub(npc.pos);
+  target.subVectors(human.pos, npc.pos);
   target.y = 0;
   const f = npc.facing;
   if (target.lengthSq() < 1e-6) target.set(f.x, 0, f.z);
   const alignment = (target.x * f.x + target.z * f.z) / target.length();
   if (distance > 1.8 && alignment < 0.68) return false;
-  const loadTime = Math.max(0.13 + (CHARGE_LOAD - 0.13) * far, alignment < 0 ? 0.24 : 0);
-  const reach = Math.min(CHARGE_RANGE, target.length() + 0.36);
+  // Check access to the carrier. A post behind them must not veto a
+  // point-blank cast. Collision resolution still stops a missed charge.
+  if (!npc._pathClear(human.pos)) return false;
   const dir = target.normalize().clone();
-  target.copy(npc.pos).addScaledVector(dir, reach);
-  if (!npc._pathClear(target)) return false;
 
+  const startYaw = npc.player.yaw;
   npc._settled = false;
   npc.touchPlan = null;
   npc.chargeCD = CHARGE_COOLDOWN;
   npc.state = 'fire_charge';
   npc.action = {
-    type: npc.state, t: 0, startSpeed: npc.speedF, startYaw: npc.player.yaw,
-    origin: npc.pos.clone(), dir, yaw: Math.atan2(dir.x, dir.z), turn: 0,
-    loadTime, reach, travel: 0, brake: 0, hitBody: false, load: 0, drive: 0, weight: 0,
+    type: npc.state, t: 0, startSpeed: npc.speedF, startYaw,
+    dir, yaw: startYaw + wrap(Math.atan2(dir.x, dir.z) - startYaw), turn: 0,
+    travel: 0, brake: 0, hitBody: false, blocked: false, load: 0, drive: 0, weight: 0,
   };
   npc.character.getCapsules(npc._prevSelfCapsules);
   npc.onCharge?.();
@@ -92,49 +102,73 @@ function knockDown(npc, human, ball, duel, hit) {
   npc.onChargeHit?.();
 }
 
-// Track the dribbler a little after launch. Bound both turn rate and
-// total change, so a sharp sidestep still wins and the dash never reverses.
+// Pivot towards the carrier's body until push-off. Keep yaw continuous
+// when the carrier crosses the +/-pi seam behind the planted defender.
+function faceCarrier(npc, human, dt) {
+  const a = npc.action;
+  const dx = human.pos.x - npc.pos.x, dz = human.pos.z - npc.pos.z;
+  if (dx * dx + dz * dz < 1e-6) return;
+  const delta = wrap(Math.atan2(dx, dz) - a.yaw);
+  if (Math.abs(delta) < 1e-7) return;
+  a.yaw += MathUtils.clamp(delta, -PIVOT_RATE * dt, PIVOT_RATE * dt);
+  a.dir.set(Math.sin(a.yaw), 0, Math.cos(a.yaw));
+}
+
+// After push-off the launch bearing stays fixed. Lead a moving shoulder
+// slightly, but never reverse or extend the run to chase a late cut.
 function steer(npc, human, dt) {
   const a = npc.action;
   const dx = human.pos.x - npc.pos.x, dz = human.pos.z - npc.pos.z;
-  if (dx * a.dir.x + dz * a.dir.z < 0.56) return;
-  const yaw = Math.atan2(dx + human.vel.x * 0.06, dz + human.vel.z * 0.06) - a.yaw;
-  const desired = MathUtils.clamp(Math.atan2(Math.sin(yaw), Math.cos(yaw)), -MAX_TURN, MAX_TURN);
+  const ahead = dx * a.dir.x + dz * a.dir.z;
+  if (ahead < 0.56) return;
+  const lead = Math.min(0.12, ahead / SPEED);
+  const delta = Math.atan2(dx + human.vel.x * lead, dz + human.vel.z * lead) - a.yaw;
+  const desired = MathUtils.clamp(wrap(delta), -MAX_TURN, MAX_TURN);
   const turn = a.turn + MathUtils.clamp(desired - a.turn, -TURN_RATE * dt, TURN_RATE * dt);
   if (Math.abs(turn - a.turn) < 1e-6) return;
-  target.set(Math.sin(a.yaw + turn), 0, Math.cos(a.yaw + turn));
-  target.multiplyScalar(a.reach - a.travel).add(npc.pos);
+  const x = Math.sin(a.yaw + turn), z = Math.cos(a.yaw + turn);
+  target.set(x, 0, z).multiplyScalar(CHARGE_RANGE - a.travel).add(npc.pos);
   if (!npc._pathClear(target)) return;
   a.turn = turn;
-  a.dir.set(Math.sin(a.yaw + turn), 0, Math.cos(a.yaw + turn));
+  a.dir.set(x, 0, z);
 }
 
 export function stepFireCharge(npc, dt, human, ball, duel, targetPrev, targetCurr) {
   const a = npc.action;
-  const prev = a.t;
-  a.t += dt;
   npc.controlLock = Math.max(0, npc.controlLock - dt);
   npc.player.touchCD = Math.max(0, npc.player.touchCD - dt);
-  a.load = smoothstep(a.t, 0, a.loadTime);
-  const braking = a.brake > 0 || a.hitBody || a.travel >= a.reach || !contestable(human, ball, duel);
+  const progress = Math.min(1, a.t / CHARGE_LOAD);
+  a.load = 0.68 * smoothstep(progress, 0, 0.48) + 0.32 * smoothstep(progress, 0.52, 1);
+  // Once launched, losing possession makes this a miss, not a short dash.
+  const liveTarget = contestable(human, ball, duel);
+  const braking = a.brake > 0 || a.hitBody || a.blocked || a.travel >= CHARGE_RANGE
+    || duel.playState !== 'live' || (!a.travel && !liveTarget);
+  if (!braking && !a.travel) faceCarrier(npc, human, dt);
   let step = 0;
   if (braking) {
+    if (!a.brake && !a.travel) npc.onChargeCancel?.();
     a.brake = Math.min(1, a.brake + dt / BRAKE);
-    if (a.travel > 0) step = (a.hitBody ? 1.7 : 2.5) * (1 - a.brake) * dt;
-  } else if (a.t > a.loadTime) {
-    const travelDt = a.t - Math.max(prev, a.loadTime);
-    step = Math.min(a.reach - a.travel, SPEED * travelDt);
-    if (!a.travel) npc.chargeTrail = { origin: a.origin, dir: a.dir.clone(), age: 0 };
-    steer(npc, human, travelDt);
+    if (a.hitBody) step = 1.7 * (1 - a.brake) * dt;
+  } else if (a.t >= CHARGE_LOAD) {
+    step = Math.min(CHARGE_RANGE - a.travel, SPEED * dt);
+    if (!a.travel) {
+      // Ordinary body separation can move the planted player during the cast.
+      // Leave the burn at the actual launch boot, never at the old marker.
+      npc.chargeTrail = { origin: npc.pos.clone(), dir: a.dir.clone(), age: 0 };
+      npc.onChargeLaunch?.();
+    }
+    if (liveTarget) steer(npc, human, dt);
     a.travel += step;
-    a.drive = smoothstep(a.travel, 0, Math.min(0.85, a.reach * 0.32));
+    a.drive = smoothstep(a.travel, 0, 0.85);
   }
-  const yaw = a.yaw - a.startYaw;
-  npc.player.yaw = a.startYaw + Math.atan2(Math.sin(yaw), Math.cos(yaw)) * a.load + a.turn;
+  npc.player.yaw = a.startYaw + (a.yaw - a.startYaw) * smoothstep(progress, 0, 0.42) + a.turn;
   npc.character.root.rotation.y = npc.player.yaw;
   npc.vel.copy(a.dir).multiplyScalar(dt > 0 ? step / dt : 0);
+  const fromX = npc.pos.x, fromZ = npc.pos.z;
   npc._moveAction(dt);
   if (!braking && step > 0) {
+    const moved = (npc.pos.x - fromX) * a.dir.x + (npc.pos.z - fromZ) * a.dir.z;
+    a.blocked = moved < step - 1e-5;
     // Fit the short arc through the measured endpoint. The CPU and both
     // grass shaders use the same signed lateral offset per metre squared.
     const trail = npc.chargeTrail;
@@ -142,24 +176,29 @@ export function stepFireCharge(npc, dt, human, ball, duel, targetPrev, targetCur
     trail.length = MathUtils.clamp(dx * trail.dir.x + dz * trail.dir.z, 0, CHARGE_RANGE);
     trail.bend = (dx * trail.dir.z - dz * trail.dir.x) / Math.max(0.01, trail.length ** 2);
   }
-  a.weight = smoothstep(a.t, 0, 0.13) * (1 - smoothstep(a.brake, 0.12, 1));
+  a.weight = smoothstep(progress, 0, 0.27) * (1 - smoothstep(a.brake, 0.12, 1));
   npc._st.speed = a.startSpeed * (1 - a.load) + 1.6 * a.brake;
   npc._st.look = ball.pos;
   npc._st.action = a;
   npc.character.update(dt, npc._st);
   if (!braking) {
-    if (step > 0) {
+    if (step > 0 && !a.blocked) {
       const hit = torsoHit(npc, targetPrev, targetCurr);
-      if (hit) {
+      if (hit && liveTarget) {
         knockDown(npc, human, ball, duel, hit);
         npc.vel.copy(a.dir).multiplyScalar(1.7);
+      } else if (hit) {
+        // A player who passed after launch can still block the lane.
+        // Don't run through them or take the ball back from a new owner.
+        a.blocked = true;
+        npc.vel.set(0, 0, 0);
       }
     } else npc.character.getCapsules(npc._selfCapsules);
     copyCapsules(npc._selfCapsules, npc._prevSelfCapsules);
   }
   // Glancing past the carrier must not feed the supernatural dash
   // speed into the ordinary body separation impulse.
-  if (a.travel >= a.reach || npc.pos.distanceToSquared(human.pos) < (npc.radius + human.radius) ** 2) {
+  if (a.blocked || a.travel >= CHARGE_RANGE || npc.pos.distanceToSquared(human.pos) < (npc.radius + human.radius) ** 2) {
     npc.vel.clampLength(0, 2.5);
   }
   npc.speedF = npc.speed;

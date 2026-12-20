@@ -365,23 +365,53 @@ body {
   .save-actions button { height: 44px; }
 }
 
+.hud.duel-cast .hud-controls, .hud.duel-cast .hint {
+  opacity: 0;
+  pointer-events: none;
+}
+.hud.duel-cast .hint { visibility: hidden; }
+.hud.duel-cast .pill { pointer-events: none; }
+.hud.duel-cast::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(ellipse at center, transparent 51%, rgba(57, 14, 3, 0.32));
+}
 #charge-label {
+  --charge: 0;
   position: fixed;
-  top: 0;
-  left: 0;
+  top: max(clamp(12px, 4vh, 38px), env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%) skewX(-9deg);
   white-space: nowrap;
   pointer-events: none;
-  padding: 4px 18px 5px;
-  font: italic 1000 clamp(12px, 1.5vw, 16px)/1.14 system-ui, sans-serif;
+  padding: 0.32em 1.5em 0.55em;
+  font: italic 1000 clamp(15px, min(3.8vh, 3.9vw), 25px)/1 system-ui, sans-serif;
   text-transform: uppercase;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.025em;
   color: #fffbe3;
   text-shadow: 1px 2px #671214;
-  background: linear-gradient(105deg, #f73a0b 8%, #842212 24%, #391617 73%, #e13910 95%);
-  border-bottom: 2px solid #ffaf37;
-  clip-path: polygon(0 8%, 100% 0, 95% 52%, 99% 47%, 90% 100%, 2% 100%, 7% 59%, 1% 65%, 5% 33%);
+  background: linear-gradient(105deg, #fa4209 7%, #881d12 20%, #35131c 71%, #da3210 94%);
+  clip-path: polygon(1% 6%, 100% 0, 95% 52%, 99% 47%, 90% 100%, 2% 100%, 7% 59%, 1% 65%, 5% 33%);
 }
+#charge-label svg { height: 1.23em; vertical-align: -0.19em; }
 #charge-label b { color: #ffe86a; }
+#charge-label::before, #charge-label::after {
+  content: '';
+  position: absolute;
+  left: 10%;
+  right: 12%;
+  bottom: 0.16em;
+  height: max(3px, 0.16em);
+  background: #210e12;
+}
+#charge-label::after {
+  background: linear-gradient(90deg, #ff6122, #ffbc35 60%, #fffacd);
+  transform: scaleX(var(--charge));
+  transform-origin: left;
+  box-shadow: 0 -1px 6px #ff942a;
+}
 
 /* ---- kick power bar (over the player while the kick is held) --------------- */
 .power {

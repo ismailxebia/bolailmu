@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { stepFireCharge, tryFireCharge, TRACK_FLAME_TIME, TRACK_CHAR_TIME } from './fireCharge.js';
+import { chargeRate, stepFireCharge, tryFireCharge, TRACK_FLAME_TIME, TRACK_CHAR_TIME } from './fireCharge.js';
 import { Player } from './player.js';
 import { TackleController } from './tackle.js';
 import { resolveCollisions, clampToBounds } from './colliders.js';
@@ -40,7 +40,12 @@ export class Opponent extends TackleController {
     this.attackTarget = new THREE.Vector3(-field.halfLength, 0, 0);
   }
 
+  get charge() { return this.action?.type === 'fire_charge' ? this.action : null; }
+
+  get chargeRate() { return chargeRate(this.charge); }
+
   reset() {
+    if (this.charge) this.onChargeCancel?.();
     this.player.place(this.start.x, this.start.z, this.start.yaw);
     this.state = 'return';
     this.action = null;
@@ -227,7 +232,7 @@ export class Opponent extends TackleController {
     super._updateAction(dt, human, ball, duel, prevBallPos, targetPrev, targetCurr);
   }
 
-  update(dt, human, ball, camera, duel, prevBallPos = ball.pos, pace = 1) {
+  update(dt, human, ball, camera, duel, prevBallPos = ball.pos, pace = 1, realDt = dt) {
     this.contact = false;
     if (this.hasBall) {
       if (!this.wasPossession) this.secureT = 0;
@@ -242,12 +247,16 @@ export class Opponent extends TackleController {
     this.tickCharge(dt);
     this.kickCD = Math.max(0, this.kickCD - dt);
     if (this.player.reaction) {
+      if (this.charge) this.onChargeCancel?.();
       this.state = 'reaction';
       this.action = null;
       this.player.update(dt, _idleInput, camera, ball);
       this._savePoses(human);
       return;
     }
+    // Advance once per frame, before subdividing contact physics. A new
+    // decision below starts at zero, after the previous frame has elapsed.
+    if (this.charge && !this.action.brake) this.action.t += realDt;
     if (this.action) {
       this._runActionFrame(dt, human, ball, duel, prevBallPos);
       return;

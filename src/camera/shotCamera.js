@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { CAST_END, STOMP_HIT } from '../game/defense.js';
 import { CELEB_DURATION, CELEB_HERO_START, CELEB_POSE_END } from '../game/celebration.js';
 import { SHIELD_CINEMA, SHIELD_ERUPT } from '../game/waterShield.js';
+import { CHARGE_LOAD } from '../game/fireCharge.js';
 import { FIRE_OUTRO } from '../game/fireTornado.js';
 import { CUT_IN_TIME } from '../game/sharkShot.js';
 
@@ -16,6 +17,7 @@ export class ShotCamera {
     this.focus = new THREE.Vector3();
     this.eye = new THREE.Vector3();
     this.target = new THREE.Vector3();
+    this.duel = { center: new THREE.Vector3(), weight: 0, exit: 0 };
   }
 
   apply(rig, shot) {
@@ -88,6 +90,63 @@ export class ShotCamera {
     this.focus.lerpVectors(rig.shadowFocus, this.target, amount);
     this.eye.set(Math.sin(turn) * Math.cos(pitch), Math.sin(pitch), Math.cos(turn) * Math.cos(pitch));
     cam.position.copy(this.focus).addScaledVector(this.eye, distance);
+    cam.lookAt(this.focus);
+    cam.updateMatrixWorld();
+    return true;
+  }
+
+  // Keep screen left/right and the original input camera. A defender
+  // closing from the depth axis needs a higher angle to reveal the ball.
+  applyFireCharge(rig, opponent, player, ball, dt, allowed) {
+    const shot = this.duel;
+    if (!allowed || !rig.follow || rig.mode === 'free') {
+      shot.weight = 0;
+      return false;
+    }
+    const a = opponent.charge;
+    const cam = rig.camera;
+    if (a && !a.travel && !a.brake) {
+      const p = player.pos, n = opponent.pos, b = ball.pos;
+      const x0 = Math.min(p.x, n.x, b.x), x1 = Math.max(p.x, n.x, b.x);
+      const z0 = Math.min(p.z, n.z, b.z), z1 = Math.max(p.z, n.z, b.z);
+      const push = smoothstep(a.t, 0.3, CHARGE_LOAD);
+      shot.center.set((x0 + x1) / 2, 0.89, (z0 + z1) / 2);
+      const depthLane = Math.abs(a.dir.z);
+      const close = 1 - smoothstep(z1 - z0, 0.85, 2.6);
+      shot.pitch = 0.41 - 0.10 * push + (0.58 + 0.39 * close) * depthLane;
+      // Include headroom, space behind the boots and the side controls.
+      shot.width = (x1 - x0 + 1.35) * 1.34;
+      shot.height = 3.95 - 0.4 * push + (z1 - z0) * Math.sin(shot.pitch);
+      shot.depth = (z1 - z0) * 0.5 * Math.cos(shot.pitch);
+      shot.weight = smoothstep(a.t, 0, 0.64);
+      shot.exit = 0;
+    } else if (shot.weight > 0) {
+      // Hold the two-shot through contact instead of whipping the lens
+      // after the 23 m/s dash. A cancelled cast gives control back sooner.
+      if (!shot.exit) shot.launched = !!a?.travel;
+      shot.exit += dt;
+    }
+    if (!shot.weight) return false;
+    const fade = shot.launched ? smoothstep(shot.exit, 0.17, 0.82) : smoothstep(shot.exit, 0, 0.36);
+    if (fade >= 1) {
+      shot.weight = 0;
+      return false;
+    }
+    const weight = shot.weight * (1 - fade);
+    this.base.copy(cam.position);
+    this.rotation.copy(cam.quaternion);
+    this.fov = cam.fov;
+    const offset = this.eye.subVectors(this.base, rig.shadowFocus);
+    const far = Math.max(0.1, offset.length());
+    const pitch = lerp(Math.asin(clamp(offset.y / far, -1, 1)), shot.pitch, weight);
+    const azimuth = Math.atan2(offset.x, offset.z);
+    const height = Math.max(shot.height, shot.width / cam.aspect);
+    const near = 0.5 * height / Math.tan(degToRad(21)) + shot.depth;
+    this.focus.lerpVectors(rig.shadowFocus, shot.center, weight);
+    this.eye.set(Math.sin(azimuth) * Math.cos(pitch), Math.sin(pitch), Math.cos(azimuth) * Math.cos(pitch));
+    cam.position.copy(this.focus).addScaledVector(this.eye, far * Math.pow(near / far, weight));
+    cam.fov = lerp(this.fov, 42, weight);
+    cam.updateProjectionMatrix();
     cam.lookAt(this.focus);
     cam.updateMatrixWorld();
     return true;
