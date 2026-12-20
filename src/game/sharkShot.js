@@ -157,7 +157,7 @@ export class SharkShot {
         this.position.copy(ball.pos);
         this.stage = 'flight';
         this.age = 0;
-        ball.kick(this.dir.x, this.dir.z, SHARK_SPEED, 0);
+        ball.launch(this.dir.x, this.dir.z, SHARK_SPEED, 0);
         this.onLaunch?.();
       },
       onMiss: () => {

@@ -210,10 +210,10 @@ function applyKitShader(material, role = 'player') {
 }
 
 // The shared mesh ends its short sleeves with a flared hem at |x|=.35.
-// Refit just the keeper's sleeve rings to a continuous taper in bind space.
+// Refit the keeper and spectator long sleeves to a continuous taper in bind space.
 // Retain all UV seams, bone indices and weights. Smooth the lighting across
 // the old hem too, where the original normals point down the arm.
-function fitLongSleeves(geometry) {
+export function fitLongSleeves(geometry) {
   const { position, normal } = geometry.attributes;
   const { smoothstep, lerp } = THREE.MathUtils;
   const n = new THREE.Vector3();

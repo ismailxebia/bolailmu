@@ -23,7 +23,7 @@ const SOFT = new Set([
   'flowers',
   'mountains',
   'pollen',
-  // kampung mati
+  // Lapangan Desa Penari
   'makam-leaves',
   'kelambu',
   'aerial-roots',

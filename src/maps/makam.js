@@ -20,7 +20,7 @@ import { MakamTrees } from '../world/makam/trees.js';
 import { alangGeometry, createAlangMaterials, createAlang, Shrubs } from '../world/makam/plants.js';
 import { createFallingLeaves } from '../world/makam/falling.js';
 
-// Kampung Mati: the same small village pitch, but the village around it was
+// Lapangan Desa Penari: the same small village pitch, but the village around it was
 // left long ago. North of the pitch (the far side) lies the old cemetery
 // behind a broken wall: rows of graves of every age under kamboja trees and
 // one enormous beringin; the houses at the ends and behind the near
@@ -461,8 +461,8 @@ function footprints(L) {
 
 export const makamMap = {
   id: 'makam',
-  label: 'Kampung Mati',
-  loading: 'Menyusuri kampung mati…',
+  label: 'Lapangan Desa Penari',
+  loading: 'Menyiapkan Lapangan Desa Penari…',
   field: MFIELD,
   ground: {
     field: MFIELD,

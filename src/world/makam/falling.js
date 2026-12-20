@@ -119,6 +119,9 @@ export function createFallingLeaves(shared, quality) {
   mat.customProgramCacheKey = () => 'makam-falling-v1';
   const mesh = new THREE.Mesh(geo, mat);
   mesh.frustumCulled = false;
+  // VSM also renders shadow receivers. Its depth pass would draw the
+  // undeformed 2 m leaf quad at midfield. Layer 2 still receives sunlight.
+  mesh.layers.set(2);
   mesh.castShadow = false;
   mesh.receiveShadow = true;
   mesh.name = 'pollen';

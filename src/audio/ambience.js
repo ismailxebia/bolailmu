@@ -1,7 +1,21 @@
-const kickUrl = new URL('../assets/sound-kick.mp3', import.meta.url).href;
+const kickUrl = new URL('../assets/kick-ball.wav', import.meta.url).href;
+const fireUrl = new URL('../assets/cast-fire.wav', import.meta.url).href;
+const sharkUrl = new URL('../assets/sound-kick.mp3', import.meta.url).href;
 const castUrl = new URL('../assets/cast-skill.wav', import.meta.url).href;
 const applauseUrl = new URL('../assets/applause.mp3', import.meta.url).href;
 const CAST_TRANSIENT = 1.87; // first sharp crack in the supplied recording
+
+// Decode once on audio unlock. Contact events never wait on a fetch.
+async function loadSample(ctx, url) {
+  try {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return await ctx.decodeAudioData(await response.arrayBuffer());
+  } catch (error) {
+    console.warn('Audio unavailable, using synthesized effect', url, error);
+    return null;
+  }
+}
 
 // Procedural park ambience and shot effects share one volume control.
 // Starts muted; browsers only allow audio after a user gesture.
@@ -14,6 +28,9 @@ export class Ambience {
     this.night = false;
     this.noise = null;
     this.kick = null;
+    this.shark = null;
+    this.fireCast = null;
+    this.fireVoice = null;
     this.applause = null;
     this.applauseVoice = null;
     this.castReady = null;
@@ -52,9 +69,17 @@ export class Ambience {
     master.gain.value = 0;
     master.connect(ctx.destination);
     this.master = master;
-    this._loadKick(ctx);
-    this._loadApplause(ctx);
-    this.castReady = this._loadCast(ctx);
+    loadSample(ctx, kickUrl).then(buffer => { this.kick = buffer; });
+    loadSample(ctx, fireUrl).then(buffer => { this.fireCast = buffer; });
+    loadSample(ctx, applauseUrl).then(buffer => { this.applause = buffer; });
+    this.castReady = loadSample(ctx, castUrl);
+    loadSample(ctx, sharkUrl).then(buffer => {
+      if (!buffer) return;
+      // Some decoders leave MP3 padding. Keep 1 ms before the first transient.
+      const intro = buffer.getChannelData(0).subarray(0, buffer.sampleRate * 0.05);
+      const onset = intro.findIndex(sample => Math.abs(sample) > 0.005);
+      this.shark = { buffer, offset: Math.max(0, onset / buffer.sampleRate - 0.001) };
+    });
 
     // pink-ish noise loop
     const len = ctx.sampleRate * 4;
@@ -304,30 +329,33 @@ export class Ambience {
     air.stop(t + 0.49);
   }
 
-  // Decode once when sound is enabled. Never wait for I/O at ball contact.
-  async _loadKick(ctx) {
-    try {
-      const response = await fetch(kickUrl);
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const buffer = await ctx.decodeAudioData(await response.arrayBuffer());
-      // Some decoders leave MP3 padding. Keep 1 ms before the first transient.
-      const intro = buffer.getChannelData(0).subarray(0, buffer.sampleRate * 0.05);
-      const onset = intro.findIndex(sample => Math.abs(sample) > 0.005);
-      this.kick = { buffer, offset: Math.max(0, onset / buffer.sampleRate - 0.001) };
-    } catch (error) {
-      console.warn('Sharky Shot audio unavailable, using synthesized surf', error);
+  kickBall(speed) {
+    if (!this.on || !this.ctx) return;
+    const ctx = this.ctx;
+    const t = ctx.currentTime;
+    const force = Math.max(0, Math.min(1, (speed - 9) / 14));
+    const level = .54 + .46 * force;
+    const gain = ctx.createGain();
+    gain.connect(this.master);
+    if (this.kick) {
+      const source = ctx.createBufferSource();
+      source.buffer = this.kick;
+      source.playbackRate.value = 1.045 - .085 * force;
+      gain.gain.value = level;
+      source.connect(gain);
+      source.start(t);
+      return;
     }
-  }
-
-  async _loadApplause(ctx) {
-    try {
-      const response = await fetch(applauseUrl);
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const buffer = await ctx.decodeAudioData(await response.arrayBuffer());
-      this.applause = buffer;
-    } catch (error) {
-      console.warn('Goal applause audio unavailable, using synthesized cheer', error);
-    }
+    // A kick during the initial decode still lands on its contact frame.
+    const thud = ctx.createOscillator();
+    thud.frequency.setValueAtTime(195, t);
+    thud.frequency.exponentialRampToValueAtTime(87, t + .065);
+    gain.gain.setValueAtTime(0, t);
+    gain.gain.linearRampToValueAtTime(.38 * level, t + .002);
+    gain.gain.exponentialRampToValueAtTime(.001, t + .10);
+    thud.connect(gain);
+    thud.start(t);
+    thud.stop(t + .11);
   }
 
   stopCheer(fade = 0.5) {
@@ -339,17 +367,6 @@ export class Ambience {
     voice.gain.gain.setValueAtTime(voice.gain.gain.value, now);
     voice.gain.gain.linearRampToValueAtTime(0, now + fade);
     voice.source.stop(now + fade + 0.05);
-  }
-
-  async _loadCast(ctx) {
-    try {
-      const response = await fetch(castUrl);
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      return await ctx.decodeAudioData(await response.arrayBuffer());
-    } catch (error) {
-      console.warn('Pusaran audio unavailable, using synthesized sweep', error);
-      return null;
-    }
   }
 
   async castSkill(timeToImpact) {
@@ -397,11 +414,11 @@ export class Ambience {
     if (!this.on || !this.ctx) return;
     const ctx = this.ctx;
     const t = ctx.currentTime;
-    if (!splash && this.kick) {
+    if (!splash && this.shark) {
       const source = ctx.createBufferSource();
-      source.buffer = this.kick.buffer;
+      source.buffer = this.shark.buffer;
       source.connect(this.master);
-      source.start(t, this.kick.offset);
+      source.start(t, this.shark.offset);
       return;
     }
 
@@ -461,6 +478,7 @@ export class Ambience {
       this._loop();
     } else {
       this.stopCast();
+      this.stopFireCast();
       this.stopCheer(0.15);
       this.master.gain.linearRampToValueAtTime(0, now + 0.5);
       clearTimeout(this.timer);
@@ -563,11 +581,38 @@ export class Ambience {
     splash.stop(t + 0.48);
   }
 
+  stopFireCast() {
+    const voice = this.fireVoice;
+    if (!voice) return;
+    this.fireVoice = null;
+    const t = this.ctx.currentTime;
+    voice.gain.gain.setTargetAtTime(0, t, .009);
+    for (const source of voice.sources) source.stop(t + .045);
+  }
+
   fireTornadoWindup() {
-    if (!this.on || !this.ctx || !this.noise) return;
+    if (!this.on || !this.ctx) return;
+    this.stopFireCast();
     const ctx = this.ctx;
     const t = ctx.currentTime;
-    // Roaring vortex furnace whoosh rising smoothly across the 1.95s aerial leap & spin.
+    const gain = ctx.createGain();
+    gain.connect(this.master);
+    const voice = this.fireVoice = { gain, sources: [] };
+    const ended = () => {
+      if (this.fireVoice === voice) this.fireVoice = null;
+    };
+    if (this.fireCast) {
+      const source = ctx.createBufferSource();
+      source.buffer = this.fireCast;
+      gain.gain.value = .93;
+      source.connect(gain);
+      voice.sources.push(source);
+      source.onended = ended;
+      source.start(t);
+      return;
+    }
+
+    // Keep the procedural vortex only as a fallback while decoding.
     const roar = ctx.createBufferSource();
     roar.buffer = this.noise;
     const bp = ctx.createBiquadFilter();
@@ -579,7 +624,9 @@ export class Ambience {
     g.gain.setValueAtTime(0.001, t);
     g.gain.linearRampToValueAtTime(0.40, t + 0.85);
     g.gain.exponentialRampToValueAtTime(0.001, t + 2.02);
-    roar.connect(bp).connect(g).connect(this.master);
+    roar.connect(bp).connect(g).connect(gain);
+    voice.sources.push(roar);
+    roar.onended = ended;
     roar.start(t, Math.random() * 2);
     roar.stop(t + 2.08);
 
@@ -595,21 +642,24 @@ export class Ambience {
     sg.gain.setValueAtTime(0.001, t);
     sg.gain.linearRampToValueAtTime(0.15, t + 0.72);
     sg.gain.exponentialRampToValueAtTime(0.001, t + 1.96);
-    sub.connect(lp).connect(sg).connect(this.master);
+    sub.connect(lp).connect(sg).connect(gain);
+    voice.sources.push(sub);
     sub.start(t);
     sub.stop(t + 2.00);
   }
 
   fireTornadoStrike() {
+    this.stopFireCast();
     if (!this.on || !this.ctx || !this.noise) return;
     const ctx = this.ctx;
     const t = ctx.currentTime;
-    // Volcanic ignition kick boom + blazing jet-flame streak!
+    // Keep the boot transient audible under the flame jet at release.
+    if (this.kick) this.kickBall(15);
     const boom = ctx.createOscillator();
     boom.frequency.setValueAtTime(185, t);
     boom.frequency.exponentialRampToValueAtTime(36, t + 0.28);
     const bg = ctx.createGain();
-    bg.gain.setValueAtTime(0.48, t);
+    bg.gain.setValueAtTime(this.kick ? .32 : .48, t);
     bg.gain.exponentialRampToValueAtTime(0.001, t + 0.32);
     boom.connect(bg).connect(this.master);
     boom.start(t);

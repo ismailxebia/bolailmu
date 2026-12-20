@@ -683,7 +683,7 @@ export class Goalkeeper {
       const room = this.field.goalHalfWidth - Math.abs(crossZ);
       const slip = (Math.sign(shot.dir.z) || sideBias) * smooth(0.32, 1.2, room);
       // Restore the full ground drive, keeping its small sideways deflection.
-      ball.kick(shot.dir.x, shot.dir.z + slip * 0.37 * shot.dir.x, SHARK_SPEED, 0.65);
+      ball.launch(shot.dir.x, shot.dir.z + slip * 0.37 * shot.dir.x, SHARK_SPEED, 0.65);
       this.stats.ultimateBreakthroughs++;
       this._startKnockback(Math.max(0.6, shot.dir.x), shot.dir.z * 0.52 - slip * 0.26,
         lerp(4.8, 7.6, power), sideBias, true);

@@ -29,7 +29,7 @@ npm ci
 npm run dev
 ```
 
-Open the URL printed by Vite. A fresh match starts in **Anime**. Press **P** or tap the map button to cycle through Taman, Kampung and Kampung Mati. Use `?map=makam` to open Kampung Mati directly. Press **G** or tap the brush to cycle through Anime, 3D Pixel Art, Cat Air and Normal. Switching maps retains the current style. Start with `?map=park&cam=low&time=day&style=normal&debug` and compare it with `?map=kampung&cam=low&time=night&style=anime&q=low&debug`. The `?player=classic` option changes only the controlled player. The goalkeeper still uses Universal.
+Open the URL printed by Vite. A fresh match starts in **Anime**. Press **P** or tap the map button to cycle through Taman, Kampung and Lapangan Desa Penari. Use `?map=makam` to open Lapangan Desa Penari directly. Press **G** or tap the brush to cycle through Anime, 3D Pixel Art, Cat Air and Normal. Switching maps retains the current style. Start with `?map=park&cam=low&time=day&style=normal&debug` and compare it with `?map=kampung&cam=low&time=night&style=anime&q=low&debug`. The `?player=classic` option changes only the controlled player. The goalkeeper still uses Universal.
 
 ## 01 · Asset sources and project layout
 <a id="assets"></a>
@@ -297,11 +297,23 @@ flowchart TD
 |---|---:|---:|---:|---:|---:|
 | [Taman](src/maps/park.js), [FIELD](src/config.js) | 50 × 32 m | 5.2 × 2.1 m | 3.5 / 9 m | 1.8 m | 20 m |
 | [Kampung](src/maps/kampung.js), `KFIELD` | 40 × 24 m | 3.5 × 1.85 m | 2.2 / 6 m | 1.1 m | 16 m |
-| [Kampung Mati](src/maps/makam.js), `MFIELD` | 40 × 24 m | 3.5 × 1.85 m | 2.2 / 6 m | 1.1 m | 16 m |
+| [Lapangan Desa Penari](src/maps/makam.js), `MFIELD` | 40 × 24 m | 3.5 × 1.85 m | 2.2 / 6 m | 1.1 m | 16 m |
 
-Kampung Mati builds the village, cemetery, vegetation and mist in [world/makam](src/world/makam/). Call `world.prepareScene?.(scene)` after adding all players and the lamp lighting so the mist also affects the characters. Apply the map's Anime and watercolor overrides after the shared style presets.
+Lapangan Desa Penari builds the village, cemetery, vegetation and mist in [world/makam](src/world/makam/). Call `world.prepareScene?.(scene)` after adding all players and the lamp lighting so the mist also affects the characters. Apply the map's Anime and watercolor overrides after the shared style presets.
 
 Use `map.field` for pitch dimensions and `map.bounds` for world movement limits. Reading Taman's `FIELD` directly on other maps gives incorrect distances. Register new maps in [maps/index.js](src/maps/index.js). Check `start`, `ground`, `trailRect`, `prepare`, `build`, `world.ballMesh`, `world.colliders`, environment data and resource cleanup.
+
+### Touchline spectators
+
+[Create the spectators](src/game/spectators.js) with the loaded Universal opponent root before constructing the ball, which copies the collider list. The four groups stand outside the touchlines on all three maps. Each group has its own culling bounds. Edit `GROUPS` to change spacing, clothing, hairstyles and the mix of children and adults. Keep the pitch, corner flags and paths clear. Add the groups before applying night lighting, mist and scene tags.
+
+[The spectator model](src/game/spectatorModel.js) reads the opponent's untouched bind geometry, including the hidden short hair, plus the long hair and eyebrows from the head frame. It reuses the skin and eye textures. Each group shares one skinned mesh. Each viewer has 21 joints. Two finger hinges per hand share the four digits' skin weights, and the thumb has its own pivot. The long-sleeved variant uses `fitLongSleeves` on a copy of the body before simplification. The low tier simplifies the geometry further and limits pose updates to 24 Hz. Dispose skeletons along with scene geometry and materials when switching maps.
+
+The arm poses in [spectators.js](src/game/spectators.js) use local joint rotations. Mirror Y and Z for the opposite side and keep X unchanged. Reversing the forearm roll twists the right elbow. Blend from the current idle pose into the goal reaction and back. Every viewer has a separate idle clock for following play, glancing at a neighbour, calling, waving and short claps. Nearby play draws the torso forward. Reduced motion keeps gentle tracking and goal reactions while suppressing the larger idle gestures and jumps.
+
+Pass the confirmed goal side from `duel.beginFrame` to `crowd.observeGoal` every frame, including zero during normal play. Its rising edge starts applause once for either goal. Update with `worldDt` so the audience slows down with the match. Viewers track the ball or celebrating player and react with different timing. The away kickoff lets applause fade while manual reset clears it.
+
+Keep the falling leaves on layer 2. The visible shader places them around the camera, but the VSM depth pass also draws receivers and would project the untransformed template at the centre spot. Check the Sore preset at `?map=makam&time=golden&cam=low&style=anime` after changing layers.
 
 ## 07 · Goalkeeper
 <a id="keeper"></a>
@@ -438,7 +450,7 @@ A slide enters at 6.2–7.2 m/s, including existing momentum, and decelerates at
 | Event | Behavior to preserve |
 |---|---|
 | `windup` | `stepTime` stops precisely at `kickTime = 0.18` animation seconds. Hold the pose and ball for `CUT_IN_TIME = 1.65` real seconds. `worldRate` stays at or above 0.22 so the environment keeps moving. The portrait and water use real time. Two fins orbit and converge on the ball. `charge` rises from 0 to 1 and follows the final swing to 1.1. |
-| Contact | Resume the swing at rate 0.48 until `KICK_HIT`. The water at the boot begins forming the fin before release. `ball.kick` launches a ground drive at 38 m/s. The origin, camera direction and water share the same contact point. Cinematic simulation speed ramps from 0.17 back to 1. |
+| Contact | Resume the swing at rate 0.48 until `KICK_HIT`. The water at the boot begins forming the fin before release. `ball.launch` starts the ground drive at 38 m/s. The origin, camera direction and water share the same contact point. Cinematic simulation speed ramps from 0.17 back to 1. |
 | `clash` | A planted keeper resists a low shot for 0.40 real seconds. The ball stays near the gloves, pressure builds and water keeps moving. `shot.rate` returns to 1. Zero ball velocity during `resist` must leave the effect running. If the keeper is diving, contact is above 0.5 m or the ball is already in goal, resolve immediately through `_resolveShark`. |
 | Breakthrough | Horizontal speed returns to 38 m/s with a small sideways deflection and 0.65 m/s vertical velocity. The keeper takes a knockback impulse of 4.8–7.6 depending on range. `drivenBack` prevents a second collision. |
 | Save | A firm block sends a live rebound in front of the keeper at 3.1–3.8 m/s. The keeper takes a 3.25 knockback impulse, falls, recovers and can chase the rebound. A diving fingertip deflection has its own `ultimate_graze` path. |
@@ -448,8 +460,12 @@ A slide enters at 6.2–7.2 m/s, including existing momentum, and decelerates at
 
 [Ambience](src/audio/ambience.js) receives `onTear → cutIn()`, `onLaunch → surge()`, `onSplash → surge(true)`, `keeper.onImpact → glove(kind)` and `keeper.onGoal → goalNet()`. Time `sound-kick.mp3` to boot contact. Check the synthesized fallback and audio activation after the first user interaction. Listen for one sound per event, including on repeated renders.
 
+Ordinary shots and keeper clearances use `Ball.kick`. Its `onKick` callback plays [kick-ball.wav](src/assets/kick-ball.wav) at the actual contact with gain and pitch scaled to launch speed. Direct impulses such as a Sharky Shot or a breakthrough use `Ball.launch` to avoid a second contact sound. Dribbling and throws stay quiet.
+
 ### Fire Tornado and the keeper's response
 <a id="fire-tornado"></a>
+
+The opponent's `onWindup` starts [cast-fire.wav](src/assets/cast-fire.wav). On `onStrike`, fade the cast and play one boot contact under the flame jet. Aborts, mute and map changes stop the cast. Decode both edited WAVs at sound unlock and use the procedural fallback while loading. Both clips are derived from the supplied MP3s, with the leading silence removed, the kick transient aligned and rumble reduced.
 
 [FireTornado](src/game/fireTornado.js) owns the opponent's airborne shot at the left goal. [WaterShield](src/game/waterShield.js) belongs to the allied keeper. In [main.js](src/main.js), keep their clocks and collision order together.
 
@@ -617,6 +633,8 @@ npm run preview
 | [opponent.test.js](tests/opponent.test.js) · 28 | Independent appearance and rig, engagement hysteresis, single ownership, standing/sliding contact at 20 and 60 fps, clean versus body-first outcomes, reactions, recovery, attacking, ultimate cancellation, goal/keeper coverage, kickoff, swept capsules, synchronized contact substeps and get-up motion. |
 | [fireTornado.test.js](tests/fireTornado.test.js) and [waterShield.test.js](tests/waterShield.test.js) | Thigh orbit, right foot contact, ball rotation, shield timing, manual and timed decisions, ordinary parries, steam, camera and scorch recovery. |
 | [rendering.test.js](tests/rendering.test.js) · 6 | Desktop budgeting, perspective snap compensation, camera restoration, renderer disposal, stale imports and default style. |
+| [spectators.test.js](tests/spectators.test.js) | Touchline placement, source rig integrity, geometry budget, idle variation, arm rotation limits, skinned palm contact, cheering on either goal, reduced motion, reset and leaf shadow layers. |
+| [audio.test.js](tests/audio.test.js) | Contact timing, kick power, fire casting, cancellation, fallback and mute. |
 | Vite and browser | The build checks module and asset resolution. Use a browser to check GLSL compilation, visuals, sound, multitouch and GPU cost. |
 
 The archive for a future Godot port can stay in `art-source/`. Web development and testing require no Godot installation.

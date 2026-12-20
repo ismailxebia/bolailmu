@@ -54,6 +54,7 @@ export class FireTornado {
     this.strikeAimZ = 0;
 
     this.onWindup = null;
+    this.onCancelWindup = null;
     this.onStrike = null;
     this.onClash = null;   // ('steam' | 'glove', pos)
     this.onImpact = null;  // ('steam' | 'parry' | 'graze' | 'breakthrough' | 'net', pos)
@@ -76,6 +77,7 @@ export class FireTornado {
   }
 
   reset(energy = 0.65, keepScorch = false) {
+    if (this.stage === 'windup') this.onCancelWindup?.();
     this.energy = clamp(energy, 0, 1);
     this.cd = 0;
     if (!keepScorch) this.burnAge = -1;
@@ -633,6 +635,7 @@ export class FireTornado {
     this.age += realDt;
     if (this.stage === 'windup') {
       if (this.duel.playState !== 'live') {
+        this.onCancelWindup?.();
         this.stage = 'idle';
         this.animTime = -1;
         this.burnAge = -1;

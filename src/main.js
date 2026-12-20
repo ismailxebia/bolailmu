@@ -36,6 +36,7 @@ import { createInput } from './game/input.js';
 import { inReach, planKick, requestNormalKick } from './game/shooting.js';
 import { createShotGuide } from './ui/shotGuide.js';
 import { createPowerGauge } from './ui/power.js';
+import { createSpectators } from './game/spectators.js';
 import { createBirds } from './game/birds.js';
 import { MAPS, MAP_LIST } from './maps/index.js';
 
@@ -127,6 +128,13 @@ async function init(saved = {}) {
   await step('Memanggil pemain…');
   const colliders = world.colliders;
   const bounds = map.bounds;
+  const opponentCharacter = await createOpponentCharacter();
+  scene.add(opponentCharacter.root);
+  const crowd = await createSpectators(opponentCharacter.root, map.field, quality.tier === 'low');
+  scene.add(crowd.group);
+  for (const { x, z, scale } of crowd.fans) {
+    colliders.push({ ax: x, az: z, bx: x, bz: z, r: .24 * scale, h: 1.8 * scale });
+  }
   const character = await createCharacter();
   scene.add(character.root);
   const player = new Player(character, colliders, bounds, map.start);
@@ -137,8 +145,6 @@ async function init(saved = {}) {
   const allyKeeperCharacter = await createGoalkeeperCharacter(undefined, 'ally');
   scene.add(allyKeeperCharacter.root);
   const allyKeeper = new Goalkeeper(allyKeeperCharacter, colliders, bounds, map.field, { side: -1 });
-  const opponentCharacter = await createOpponentCharacter();
-  scene.add(opponentCharacter.root);
   const opponent = new Opponent(opponentCharacter, colliders, bounds, map.field);
   const duel = new DuelSystem(player, opponent, ball, keeper, allyKeeper);
   const celebration = new GoalCelebration(player, map.field, bounds, colliders);
@@ -167,6 +173,7 @@ async function init(saved = {}) {
   });
   if (!ambience) ambience = new Ambience();
   ambience.setMap?.(map.id);
+  ball.onKick = (power) => ambience.kickBall(power);
   shot.onTear = () => ambience.cutIn();
   shot.onLaunch = () => ambience.surge();
   shot.onSplash = () => {
@@ -191,6 +198,7 @@ async function init(saved = {}) {
   };
   waterShield.onCollapse = (pos) => puddles.spawnAt(pos.x + waterShield.outDir * 0.55, pos.z, waterShield.outDir, 0, 3.0);
   fireTornado.onWindup = () => ambience.fireTornadoWindup();
+  fireTornado.onCancelWindup = () => ambience.stopFireCast();
   fireTornado.onStrike = () => ambience.fireTornadoStrike();
   fireTornado.onClash = (kind) => ambience.glove(kind === 'steam' ? 'ultimate_block' : 'ultimate_contact');
   fireTornado.onImpact = (kind, pos) => {
@@ -445,6 +453,7 @@ async function init(saved = {}) {
     puddles,
     trail,
     birds,
+    crowd,
     world,
     timer,
     renderer,
@@ -471,10 +480,10 @@ async function init(saved = {}) {
 
     // player, ball, birds and the grass they press down
     const inp = input.poll();
-    const doKickoff = (keepScorch = false) => {
+    const doKickoff = (afterAwayGoal = false) => {
       defense.reset();
       waterShield.reset();
-      fireTornado.reset(0.65, keepScorch);
+      fireTornado.reset(0.65, afterAwayGoal);
       celebration.reset();
       inp.slide = inp.trap = inp.ultimate = inp.shield = inp.ordinary = false;
       shot.cancel();
@@ -487,17 +496,19 @@ async function init(saved = {}) {
       duel.goalTime = 0;
       input.cancelCharge();
       if (character.material?.userData?.uSmile) character.material.userData.uSmile.value = 0;
-      ambience.stopCheer(0.6);
+      if (!afterAwayGoal) crowd.reset();
+      ambience.stopCheer(afterAwayGoal ? 1.6 : 0.6);
     };
     if (input.consume('reset')) {
       doKickoff();
     }
     const playState = duel.beginFrame(realDt);
+    const scored = playState === 'goal_left' ? -1 : playState === 'goal_right' ? 1 : 0;
+    if (crowd.observeGoal(scored)) ambience.goalCheer();
     const allowCinema = !reduced.matches && rig.mode !== 'free' && !!rig.follow;
     if (playState === 'goal_right' && !celebration.active && celebration.trigger(ball.pos, allowCinema)) {
       defense.reset();
       input.cancelCharge();
-      ambience.goalCheer();
     }
     if (playState === 'kickoff') {
       doKickoff(true);
@@ -604,6 +615,7 @@ async function init(saved = {}) {
     drawGuide(showGuide && preview && duel.canPlayBall(player) && inReach(player, ball) ? preview : null, ball, post.style);
     puddles.update(realDt, player, ball);
     meter(shot);
+    crowd.update(worldDt, celebration.active ? player.pos : ball.pos, reduced.matches);
     birdCtx.focus = rig.shadowFocus;
     if (worldDt > 0) birds.update(worldDt, birdCtx);
     stamps.length = 0;
@@ -662,6 +674,7 @@ async function init(saved = {}) {
   function destroy() {
     renderer.setAnimationLoop(null);
     ambience.stopCast();
+    ambience.stopFireCast();
     ambience.stopCheer(0.1);
     cinema(false);
     cutIn?.dispose();
@@ -679,6 +692,7 @@ async function init(saved = {}) {
       }
     };
     scene.traverse((o) => {
+      if (o.isSkinnedMesh) free(o.skeleton);
       if (o.geometry) free(o.geometry);
       const mats = Array.isArray(o.material) ? [...o.material] : o.material ? [o.material] : [];
       if (o.customDepthMaterial) mats.push(o.customDepthMaterial);

@@ -81,7 +81,11 @@ export function createHud({ rig, env, ambience, modes, presetOrder, signal, maps
   if (mapBtn) {
     mapBtn.hidden = maps.length < 2;
     mapBtn.disabled = false;
-    if (maps.length) mapBtn.innerHTML = `${ICONS.map}<span>${maps[mapIdx].label}</span>`;
+    if (maps.length) {
+      const label = maps[mapIdx].label;
+      mapBtn.innerHTML = `${ICONS.map}<span>${label}</span>`;
+      mapBtn.setAttribute('aria-label', 'Ganti map, sekarang ' + label);
+    }
   }
   const nextMap = () => {
     if (!onMap || maps.length < 2 || mapBtn.disabled) return;

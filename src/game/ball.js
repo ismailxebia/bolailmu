@@ -45,6 +45,7 @@ export class Ball {
     this.clearGoal();
     this.bounds = bounds;
     this.home = mesh.position.clone();
+    this.onKick = null;
     this.impact = null;
     this._point = new THREE.Vector3();
   }
@@ -95,7 +96,14 @@ export class Ball {
     return out;
   }
 
+  // Only committed boot contacts trigger the ordinary kick sound. Special
+  // shots and keeper deflections share the impulse but own their effects.
   kick(dirX, dirZ, power = 13, lift = 3.2) {
+    this.launch(dirX, dirZ, power, lift);
+    this.onKick?.(power);
+  }
+
+  launch(dirX, dirZ, power, lift) {
     const l = Math.hypot(dirX, dirZ) || 1;
     this.impact = null;
     this.vel.set((dirX / l) * power, lift, (dirZ / l) * power);
