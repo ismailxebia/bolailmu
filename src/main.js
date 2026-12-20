@@ -202,6 +202,8 @@ async function init(saved = {}) {
 
   // night: lamp light on every lit surface (after everything is in the scene)
   addLampLightToScene(scene, shared);
+  // map-wide material hooks that must reach the players too (e.g. ground mist)
+  world.prepareScene?.(scene);
   // object tags for the anime line art (alpha channel; see post/tags.js)
   tagScene(scene);
 

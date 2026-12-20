@@ -251,15 +251,16 @@ void main() {
 `;
 
 // overrides: { day: {...}, golden: {...}, night: {...} } merged over PRESETS
-// (a map's own mood)
+// (a map's own mood); optional overrides.anime / overrides.watercolor hold a
+// map's own pushes for those styles, applied after the shared ones
 export function createEnvironment(scene, quality, shared, overrides = null) {
   const presets = {};
   for (const k of Object.keys(PRESETS)) presets[k] = { ...PRESETS[k], ...(overrides?.[k] || {}) };
   // anime style: the map's moods with the anime pushes on top
   const animePresets = {};
-  for (const k of Object.keys(presets)) animePresets[k] = { ...presets[k], ...(ANIME_PRESETS[k] || {}) };
+  for (const k of Object.keys(presets)) animePresets[k] = { ...presets[k], ...(ANIME_PRESETS[k] || {}), ...(overrides?.anime?.[k] || {}) };
   const waterPresets = {};
-  for (const k of Object.keys(presets)) waterPresets[k] = { ...presets[k], ...(WATERCOLOR_PRESETS[k] || {}) };
+  for (const k of Object.keys(presets)) waterPresets[k] = { ...presets[k], ...(WATERCOLOR_PRESETS[k] || {}), ...(overrides?.watercolor?.[k] || {}) };
   const sun = new THREE.DirectionalLight(0xffffff, 3);
   sun.castShadow = true;
   sun.shadow.mapSize.set(quality.shadowMapSize, quality.shadowMapSize);

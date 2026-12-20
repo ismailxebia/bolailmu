@@ -4,10 +4,9 @@ import { Object3D, Vector3 } from 'three';
 import { Ball } from '../src/game/ball.js';
 import { DuelSystem } from '../src/game/duel.js';
 import { goalColliders } from '../src/game/colliders.js';
-import { parkMap } from '../src/maps/park.js';
-import { kampungMap } from '../src/maps/kampung.js';
+import { MAP_LIST } from '../src/maps/index.js';
 
-for (const map of [parkMap, kampungMap]) {
+for (const map of MAP_LIST) {
   const f = map.field;
   const { halfLength: line, goalHeight: bar, goalHalfWidth: post } = f;
   function setup() {

@@ -23,6 +23,10 @@ const SOFT = new Set([
   'flowers',
   'mountains',
   'pollen',
+  // kampung mati
+  'makam-leaves',
+  'kelambu',
+  'aerial-roots',
 ]);
 // one shared id, so terrain pieces never outline each other
 const TERRAIN = new Set(['ground', 'river-banks', 'dikes', 'paving', 'sidewalk', 'street-ground']);

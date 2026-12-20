@@ -29,7 +29,7 @@ npm ci
 npm run dev
 ```
 
-Open the URL printed by Vite. A fresh match starts in **Anime** on either map. Press **G** or tap the brush to cycle through Anime, 3D Pixel Art, Cat Air and Normal. Switching maps retains the current style. Start with `?map=park&cam=low&time=day&style=normal&debug` and compare it with `?map=kampung&cam=low&time=night&style=anime&q=low&debug`. The `?player=classic` option changes only the controlled player. The goalkeeper still uses Universal.
+Open the URL printed by Vite. A fresh match starts in **Anime**. Press **P** or tap the map button to cycle through Taman, Kampung and Kampung Mati. Use `?map=makam` to open Kampung Mati directly. Press **G** or tap the brush to cycle through Anime, 3D Pixel Art, Cat Air and Normal. Switching maps retains the current style. Start with `?map=park&cam=low&time=day&style=normal&debug` and compare it with `?map=kampung&cam=low&time=night&style=anime&q=low&debug`. The `?player=classic` option changes only the controlled player. The goalkeeper still uses Universal.
 
 ## 01 · Asset sources and project layout
 <a id="assets"></a>
@@ -297,6 +297,9 @@ flowchart TD
 |---|---:|---:|---:|---:|---:|
 | [Taman](src/maps/park.js), [FIELD](src/config.js) | 50 × 32 m | 5.2 × 2.1 m | 3.5 / 9 m | 1.8 m | 20 m |
 | [Kampung](src/maps/kampung.js), `KFIELD` | 40 × 24 m | 3.5 × 1.85 m | 2.2 / 6 m | 1.1 m | 16 m |
+| [Kampung Mati](src/maps/makam.js), `MFIELD` | 40 × 24 m | 3.5 × 1.85 m | 2.2 / 6 m | 1.1 m | 16 m |
+
+Kampung Mati builds the village, cemetery, vegetation and mist in [world/makam](src/world/makam/). Call `world.prepareScene?.(scene)` after adding all players and the lamp lighting so the mist also affects the characters. Apply the map's Anime and watercolor overrides after the shared style presets.
 
 Use `map.field` for pitch dimensions and `map.bounds` for world movement limits. Reading Taman's `FIELD` directly on other maps gives incorrect distances. Register new maps in [maps/index.js](src/maps/index.js). Check `start`, `ground`, `trailRect`, `prepare`, `build`, `world.ballMesh`, `world.colliders`, environment data and resource cleanup.
 
@@ -610,7 +613,7 @@ npm run preview
 | [character.test.js](tests/character.test.js) · 2 | Bind pose, weights and equivalent bone transforms for classic and Universal models. |
 | [football.test.js](tests/football.test.js) · 21 | Control, sprinting, dribbling, boot contact, physics and skills. |
 | [goal.test.js](tests/goal.test.js) | Directed crossings, net misses, woodwork, partial entries and saves on the scoring frame. |
-| [keeper.test.js](tests/keeper.test.js) · 30 | Positioning, readiness, reach, collisions, hands, collection, delivery selection, release and ultimate contests on both maps. |
+| [keeper.test.js](tests/keeper.test.js) · 30 | Positioning, readiness, reach, collisions, hands, collection, delivery selection, release and ultimate contests on Taman and Kampung. |
 | [opponent.test.js](tests/opponent.test.js) · 28 | Independent appearance and rig, engagement hysteresis, single ownership, standing/sliding contact at 20 and 60 fps, clean versus body-first outcomes, reactions, recovery, attacking, ultimate cancellation, goal/keeper coverage, kickoff, swept capsules, synchronized contact substeps and get-up motion. |
 | [fireTornado.test.js](tests/fireTornado.test.js) and [waterShield.test.js](tests/waterShield.test.js) | Thigh orbit, right foot contact, ball rotation, shield timing, manual and timed decisions, ordinary parries, steam, camera and scorch recovery. |
 | [rendering.test.js](tests/rendering.test.js) · 6 | Desktop budgeting, perspective snap compensation, camera restoration, renderer disposal, stale imports and default style. |
@@ -653,7 +656,7 @@ Inspect `window.__park.keeper.stats`, `window.__park.shot.clash` and `window.__p
 - **Goalkeeper.** Move the ball far away, then make small movements around the alert thresholds. Place a stationary ball and a slow roller between the goal area and penalty area. Repeat with the attacker closer. Look for an upright run, stable fingers, braking, gloves reaching the turf before the lift, a chest hold, a pause and release from the right hand. Try both deliveries. Check the guide arm, left plant and high release on the long throw. On the roll, look for a forward hinge, a low release and immediate ground travel without a hop.
 - **Ultimate.** Test just outside and inside the radial boundary, both wings, post and net impacts, a block, a breakthrough and a rebound. Watch both fins converge, water flow during resistance, splash placement and camera recovery. Repeat after a reset, a map change and a second activation.
 - **Devices.** Test desktop and mobile in portrait and landscape, free camera with a second finger, reduced motion, audio after the first interaction and 20, 60 and 120 fps where available. Check resizing and returning to a backgrounded tab. Confirm the meter stays visible outside the radius while activation stays disabled.
-- **Graphics.** Compare both maps on `low` and `high`, all four styles, day and night. Repeat three full style cycles. Monitor WebGL errors and compare texture counts each time the same style returns. Check `medium` for reflections and transitions. Record device, browser, resolution, pixel ratio, map, style and time of day. Compare typical and worst frames on the same route before and after changes, including first activation, three repeats and a map switch. Check for WebGL errors, draw-call spikes and sustained growth in `renderer.info.memory`.
+- **Graphics.** Compare all three maps on `low` and `high`, all four styles, day and night. Repeat three full style cycles. Monitor WebGL errors and compare texture counts each time the same style returns. Check `medium` for reflections and transitions. Record device, browser, resolution, pixel ratio, map, style and time of day. Compare typical and worst frames on the same route before and after changes, including first activation, three repeats and a map switch. Check for WebGL errors, draw-call spikes and sustained growth in `renderer.info.memory`.
 
 ## 11 · Troubleshooting and handoff
 <a id="diagnosis"></a>
