@@ -3,6 +3,7 @@ import { pitchInput } from './input.js';
 import { distance, idle, pitchAxes, runTo } from './passing.js';
 import { available, nearest, pickPass } from './squads.js';
 import { launchThrow } from './keeper.js';
+import { THROW_IN_RELEASE, THROW_IN_END, throwInPhase } from './throwIn.js';
 
 const { clamp, smoothstep } = MathUtils;
 const names = { touch: 'Lemparan ke dalam', corner: 'Sepak pojok', goalKick: 'Tendangan gawang' };
@@ -170,14 +171,18 @@ export class Restart {
       if (b === a && this.throwing) {
         a.character.root.rotation.y = a.yaw;
         a.character.update(dt, { speed: 0, look: target, action: {
-          type: 'throwIn', phase: Math.min(1, this.motion / .46), ball: ball.pos,
+          type: 'throwIn', phase: throwInPhase(Math.min(THROW_IN_RELEASE, this.motion)), ball: ball.pos,
         } });
       } else b.update(dt, idle, pitchAxes, ball);
     }
     for (const k of m.keepers) k.watch(dt, ball);
-    if (this.motion >= .46) {
-      const remaining = launchThrow(ball, target);
-      a.throwFollow = .32;
+    if (this.motion >= THROW_IN_RELEASE) {
+      // Release from the same grip at every frame rate, then use the
+      // fraction of this frame after contact for actual ball flight.
+      const extra = this.motion - THROW_IN_RELEASE;
+      const remaining = launchThrow(ball, target) - extra;
+      if (extra > 0) ball.update(extra);
+      a.throwFollow = THROW_IN_END - this.motion;
       a.touchCD = .45;
       const { receiver, aim } = this.delivery;
       if (receiver) {

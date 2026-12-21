@@ -3,6 +3,7 @@ import { resolveCollisions, clampToBounds } from './colliders.js';
 import { rollSpeedFor } from './ball.js';
 import { pitchInput } from './input.js';
 import { updateReaction } from './reaction.js';
+import { THROW_IN_END, throwInPhase } from './throwIn.js';
 
 const _move = new THREE.Vector3();
 const _bp = new THREE.Vector3();
@@ -388,7 +389,10 @@ export class Player {
       && this.ultimate.cinematic ? this.ultimate.summonPose : null;
     if (this.throwFollow > 0 && !st.action && !ch.kicking) {
       this.throwFollow = Math.max(0, this.throwFollow - dt);
-      st.action = { type: 'throwIn', phase: 2 - this.throwFollow / .32 };
+      st.action = { type: 'throwIn', phase: throwInPhase(THROW_IN_END - this.throwFollow) };
+    } else if (this.cheer?.weight && !st.action && !ch.kicking) {
+      st.action = this.cheer;
+      st.look = this.cheer.look;
     }
     const pose = this.contactPose;
     pose.age += dt;

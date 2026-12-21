@@ -1574,6 +1574,7 @@ export class Goalkeeper {
       ? ball.pos : this._chooseLookTarget(ball, player, isSharkFlight);
     rs.lookWeight = this.state === 'slump' ? 0 : this.state === 'dive' ? 0.5 : 1;
     rs.mode = rigMode;
+    rs.cheer = this.cheer;
     rs.backstep = rigMode === 'hold' && (this.holdSpot.x - this.pos.x) * s >= 0 && !this.inGoalZone;
     rs.time = this.time;
     rs.moveFactor = clamp(rs.speed / 4.5, 0, 1);

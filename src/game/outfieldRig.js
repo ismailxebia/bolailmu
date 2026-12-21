@@ -237,7 +237,7 @@ export function createOutfieldRig({ root, model, clips }) {
       _dir.copy(reach).multiplyScalar(along).addScaledVector(pole, Math.sqrt(Math.max(0, upper*upper - along*along)));
       swingTo(A.upper, A.fore, _dir, w);
       swingTo(A.fore, A.hand, _dir.subVectors(wrist, A.fore.getWorldPosition(_a)), w);
-      relaxHand(A, (.87 + .13 * smooth(t, .93, 1.18)) * w);
+      relaxHand(A, (.87 + .13 * smooth(t, .8, 1.05)) * w);
       fingerAxis.multiplyScalar(s);
       throwBasis.makeBasis(fingerAxis, palmBack, _dir.crossVectors(fingerAxis, palmBack));
       A.hand.parent.getWorldQuaternion(_parentQ).invert();
@@ -249,7 +249,7 @@ export function createOutfieldRig({ root, model, clips }) {
         // into the ball when the idle clip closes its fists.
         _dir.copy(_l).multiplyScalar(-.61 * s).addScaledVector(_f, -.75 * up + .20 * ahead)
           .addScaledVector(Y, .75 * ahead + .20 * up);
-        swingTo(A.thumb, A.thumbTip, _dir, 1 - smooth(t, 1, 1.35));
+        swingTo(A.thumb, A.thumbTip, _dir, 1 - smooth(t, .8, 1.15));
       }
       if (action.ball) action.ball.addScaledVector(A.knuckle.getWorldPosition(_a), .5);
     }
@@ -292,7 +292,7 @@ export function createOutfieldRig({ root, model, clips }) {
   const armTrack = new Float32Array(7);
   const floorPoints = [hips, spine, neck, head, ...arms.map((A) => A.hand), ...legs.flatMap((L) => [L.shin, L.foot, L.toe])];
 
-  function actionPose(a) {
+  function actionPose(a, speed) {
     const type = a.type;
     const w = clamp(a.weight ?? 1, 0, 1);
     const phase = clamp(a.phase ?? 0, 0, 1);
@@ -700,6 +700,37 @@ export function createOutfieldRig({ root, model, clips }) {
         rotRootAxis(neck, X, -look * 0.35);
         rotRootAxis(head, X, -look * 0.65);
       }
+    } else if (type === 'teamCheer') {
+      // Keep the running clip below the ribs. An early shout leads into
+      // a second, shorter gesture as the scorer finishes his run.
+      const t = a.time;
+      const wide = a.variant === 0;
+      const pump = a.variant === 2;
+      const beat = Math.sin(5.7 * t + side);
+      const run = smooth(speed, 1, 4);
+      const lift = smooth(t, .04, .45) * (1 - smooth(t, 1.1, 1.85))
+        + smooth(t, 2.58, 3.24) * (1 - smooth(t, 4.15, 5.5));
+      const rise = lift * (1 - .56 * run);
+      rotRootAxis(lumbar, X, (-.10 * rise + .025 * beat) * w);
+      rotRootAxis(chest, Z, side * (.046 * beat + (wide ? 0 : .06 * rise)) * w);
+      rotRootAxis(chest, Y, side * (.12 * rise - .035 * beat) * w);
+      rotRootAxis(neck, X, (-.07 * rise + .04 * Math.sin(6.4 * t)) * w);
+      for (const A of arms) {
+        const leadArm = A.side === side;
+        const open = wide || leadArm || pump;
+        const u = t - (leadArm ? 0 : .105);
+        const pulse = .5 - .5 * Math.cos(9.8 * u);
+        const high = open ? rise * (pump ? .22 + .54 * pulse : .90 + .12 * pulse) : 0;
+        const out = wide ? .66 : .32;
+        const armW = w * (1 - .78 * run * (1 - high));
+        _dir.copy(_l).multiplyScalar(A.side * (.24 + out * high))
+          .addScaledVector(_f, .07 + .25 * high).addScaledVector(Y, -.94 + 1.62 * high);
+        swingTo(A.upper, A.fore, _dir, armW);
+        _dir.copy(_l).multiplyScalar(A.side * (-.12 + (wide ? .54 : .08) * high))
+          .addScaledVector(_f, .76 - .56 * high).addScaledVector(Y, -.22 + 1.25 * high + .18 * pulse);
+        swingTo(A.fore, A.hand, _dir, armW);
+        relaxHand(A, (wide ? .32 + .52 * high : .06) * armW, .87 * armW);
+      }
     } else if (type.startsWith('celeb_')) {
       const running = type === 'celeb_run';
       const template = CELEBRATION_TEMPLATES.find((entry) =>
@@ -1017,7 +1048,7 @@ export function createOutfieldRig({ root, model, clips }) {
       for (const A of arms) rotRootAxis(A.upper, Z, A.side * .16 * weight);
     }
     if (st.action?.type === 'throwIn') throwIn(st.action);
-    else if (st.action && (st.action.weight ?? 1) > 0) actionPose(st.action);
+    else if (st.action && (st.action.weight ?? 1) > 0) actionPose(st.action, st.speed ?? 0);
   }
 
   function getFootContact(side, out = new THREE.Vector3()) {

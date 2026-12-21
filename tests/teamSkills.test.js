@@ -13,6 +13,7 @@ import { SmallMatch } from '../src/game/smallMatch.js';
 import { kampungMap } from '../src/maps/kampung.js';
 
 import { TeamSkills } from '../src/game/teamSkills.js';
+import { GoalCelebration } from '../src/game/celebration.js';
 import { Opponent } from '../src/game/opponent.js';
 import { SharkShot } from '../src/game/sharkShot.js';
 import { AnacondaShot } from '../src/game/anacondaShot.js';
@@ -254,7 +255,7 @@ test('manual throws land at a free point while the quick roll selects a teammate
 
 test('5v5 touchline crossings keep rolling through the cut, then restart with both hands at the crossing', async () => {
   const { m, ball, frame } = await setup('green');
-  for (const fps of [20, 60]) for (const side of [-1, 1]) {
+  for (const fps of [20, 30, 60]) for (const side of [-1, 1]) {
     const tick = () => frame(null, 1 / fps);
     m.reset();
     m.clearPlay();
@@ -297,6 +298,7 @@ test('5v5 touchline crossings keep rolling through the cut, then restart with bo
     let loaded = false;
     for (let i = 0; i < fps * 2 && m.restart; i++) {
       tick();
+      if (!m.restart) break;
       const center = local(ball.pos);
       if (r.motion > .14 && r.motion < .23) {
         assert.ok(center.z < -.16 && center.y > 1.66);
@@ -310,14 +312,89 @@ test('5v5 touchline crossings keep rolling through the cut, then restart with bo
         assert.ok(Math.abs(thumb.distanceTo(ball.pos) - ball.R) < .043);
       }
     }
-    assert.ok(loaded && local(ball.pos).z > .32);
+    assert.ok(loaded && r.motion >= .37 && r.motion < .37 + 1 / fps);
+    assert.ok(local(ball.pos).y > 1.76 && local(ball.pos).z > .15);
     assert.equal(m.restart, null);
     assert.equal(m.lastTouch, side);
     assert.ok(ball.vel.z * side < -1);
+    // At the old forward-extension pose the fingers should trail the ball.
+    for (let t = r.motion; t < .45 - 1e-8; t += 1 / fps) tick();
+    for (const suffix of ['L', 'R']) {
+      const tip = point('f_middle03' + suffix);
+      assert.ok(local(tip).z > .25);
+      assert.ok(ball.pos.distanceTo(tip) > ball.R + .12);
+    }
     for (let i = 0; i < fps / 3; i++) tick();
     assert.ok(Math.abs(ball.pos.z) < field.halfWidth);
     assert.deepEqual(m.score, [0, 0]);
     assert.equal(m.retry, 0);
+  }
+});
+
+test('both squads celebrate only their own goals and reset on kickoff or skip', async () => {
+  const { m, p, ball, skills, frame } = await setup('green');
+  const scene = skills.celebration = new GoalCelebration(p, field, bounds, obstacles);
+  const smile = a => a.character.material.userData.uSmile.value;
+  const handHeight = a => Math.max(...['L', 'R'].map(s =>
+    a.character.root.getObjectByName('DEF-hand' + s).getWorldPosition(ball.pos.clone()).y));
+  for (const side of [1, -1]) for (const ultimate of [false, true]) {
+    m.reset();
+    m.clearPlay();
+    m.started = true;
+    const team = side > 0 ? m.team : m.rivals;
+    const keeper = side > 0 ? m.allyKeeper : m.keeper;
+    const other = m.actors.filter(a => !team.includes(a) && a !== keeper);
+    const scorer = ultimate ? team[0] : team[1];
+    const mates = team.filter(a => a !== scorer);
+    const yaw = side * Math.PI / 2;
+    scorer.place(side * 5, 0, yaw);
+    mates[0].place(side, -4, yaw);
+    mates[1].place(-2 * side, 5, yaw);
+    mates[2].place(-9 * side, 2, yaw);
+    other.slice(0, 4).forEach((a, i) => a.place(side * (9 + 2*i), i % 2 ? -4 : 3, -yaw));
+    m.lastKicker = scorer;
+    ball.pos.set(side * (field.halfLength - .15), ball.R, 0);
+    m.before.copy(ball.pos);
+    ball.launch(side, 0, 18, 0);
+    ball.update(.025);
+    assert.equal(ball.goalSide, side);
+    if (ultimate) {
+      ball.goalEntry.ultimate = true;
+      scene.trigger(ball.pos, true, { scorer, side, ball });
+    }
+    m.finishFrame();
+    assert.equal(!!scorer.cheer, !ultimate);
+    assert.equal(new Set(mates.map(a => a.cheer.variant)).size, 3);
+    let staggered = false;
+    for (let i = 0; i < 27; i++) {
+      frame(null, 1/30);
+      if (smile(mates[0]) > smile(mates[2]) + .15) staggered = true;
+      assert.ok(other.every(a => !a.cheer && smile(a) === 0));
+    }
+    assert.ok(staggered);
+    assert.ok([...team, keeper].every(a => smile(a) > .95));
+    assert.ok(mates.some(a => handHeight(a) > 1.65));
+    assert.ok(handHeight(keeper) > 1.65);
+    if (ultimate) {
+      assert.equal(scene.player, scorer);
+      const runners = mates.filter(a => a.cheer.lane);
+      assert.equal(runners.length, 2);
+      const previous = runners.map(a => a.pos.clone());
+      for (let i = 0; i < 120; i++) {
+        frame(null, 1/30);
+        runners.forEach((a, j) => {
+          assert.ok(a.pos.distanceTo(previous[j]) < .22);
+          previous[j].copy(a.pos);
+        });
+      }
+      assert.ok(runners.every(a => a.pos.distanceTo(scorer.pos) < 3));
+      assert.ok(runners[0].pos.distanceTo(runners[1].pos) > 1.6);
+      if (side < 0) frame('ultimate');
+    }
+    for (let i = 0; i < 90 && m.retry; i++) frame(null, 1/30);
+    assert.equal(m.retry, 0);
+    assert.ok(m.actors.every(a => !a.cheer && smile(a) === 0));
+    assert.equal(m.owner.attack, -side);
   }
 });
 

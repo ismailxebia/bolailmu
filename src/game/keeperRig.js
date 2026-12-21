@@ -1010,6 +1010,24 @@ export function createKeeperRig({ root, model, clips }) {
           solveArm(A, t, _pole, relaxedW * .8, false);
         }
         desiredCurl = .18;
+        if (st.cheer?.weight && st.cheer.time < 2.05) {
+          // Celebrate from the goalmouth with a quick two-glove salute.
+          const time = st.cheer.time;
+          const w = st.cheer.weight * (1 - smooth(1.15, 2.05, time));
+          for (const A of arms) {
+            const t = A.side > 0 ? _targetL : _targetR;
+            const lift = smooth(.05, .54, time - A.side * .06);
+            t.copy(chestC).addScaledVector(_lt, A.side * (.32 + .15 * lift))
+              .addScaledVector(_f, .32 - .14 * lift)
+              .addScaledVector(_up, -.06 + .58 * lift + .045 * Math.sin(10 * time + A.side));
+            _pole.copy(_lt).multiplyScalar(A.side).addScaledVector(_up, -.65);
+            solveArm(A, t, _pole, w);
+            dorsal.copy(_f).addScaledVector(_lt, A.side * .25).normalize();
+            fingersDir.copy(_up);
+            orientGlove(A, w * lift);
+          }
+          desiredCurl = lerp(.18, .94, w);
+        }
       }
 
       // 2. Goal-conceded slump: hands droop slightly near hips/thighs.

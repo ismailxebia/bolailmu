@@ -25,6 +25,11 @@ export const BANNER_END = 6.69;
 // grass tracks start when the knees reach the pitch.
 const KNEE_CONTACT = 0.39;
 
+export function setPlayerSmile(player, amount) {
+  const uniform = player.character.material?.userData?.uSmile;
+  if (uniform) uniform.value = amount;
+}
+
 // The scorer turns during the net shot, before the cut to the run.
 export class GoalCelebration {
   constructor(player, field, bounds, colliders = []) {
@@ -136,8 +141,7 @@ export class GoalCelebration {
 
   setSmile(amount) {
     this.smile = amount;
-    const uniform = this.player.character.material?.userData?.uSmile;
-    if (uniform) uniform.value = amount;
+    setPlayerSmile(this.player, amount);
   }
 
   reset() {

@@ -454,21 +454,27 @@ export class ShotCamera {
       const approach = smoothstep(t, celebration.heroStart, celebration.heroStart + 1.65);
       const orbit = (isKnee ? 0.40 : 0.28) * smoothstep(slideU, 0, 0.95);
       const sweep = celebration.ultimate ? .56 * (1 - smoothstep(t, celebration.heroStart, 3.27)) : 0;
-      const angle = celebration.camYaw + side * ((isKnee ? -0.55 : 0.06) + orbit + 0.08 * (1 - approach) - sweep);
+      // Finish head-on in portrait so the near teammate stays in the shot.
+      const group = p.mates?.length ? smoothstep(t, 2.62, 3.92) : 0;
+      const portrait = group * (1 - smoothstep(cam.aspect, .58, 1.16));
+      const angle = celebration.camYaw + side * ((isKnee ? -0.55 : 0.06) + orbit + 0.08 * (1 - approach) - sweep)
+        * (1 - portrait);
       const close = smoothstep(slideU, 0.05, isKnee ? 0.45 : 0.61);
       const pullback = 0.58 * smoothstep(t, CELEB_POSE_END, CELEB_DURATION);
       const distance = lerp(6.25 - 0.50 * approach, isKnee ? 3.92 : 5.17, close);
       const framing = celebration.ultimate ? distance - .77 - .25 * close + pullback : distance;
-      const heroDist = (this.wide ? framing : Math.max(framing, 2.08 / cam.aspect)) + pullback;
+      // Leave room above the scorer for teammates' raised arms as they arrive.
+      const heroDist = (this.wide ? framing : Math.max(framing, (2.08 + 1.45 * portrait) / cam.aspect))
+        + pullback + .52 * group;
       const heroHeight = lerp(1.40, isKnee ? 0.84 : 1.23, close) - sweep * 1.16;
       const hFocusY = lerp(0.92, isKnee ? 0.64 : 0.94, close);
       targetFov = this.wide ? 35 : Math.min(50, Math.max(40, 32 / Math.max(cam.aspect, 0.45)));
 
       fx = p.pos.x;
-      fy = hFocusY;
+      fy = hFocusY + .14 * group;
       fz = p.pos.z;
       ex = fx + Math.sin(angle) * heroDist;
-      ey = Math.max(0.65, heroHeight);
+      ey = Math.max(0.65, heroHeight + .12 * group);
       ez = fz + Math.cos(angle) * heroDist;
       if (celebration.bounds) {
         ex = THREE.MathUtils.clamp(ex, Math.max(celebration.bounds.x0 + 1.5, -goal.halfLength + 0.6),

@@ -7,6 +7,7 @@ import { approach, distance, face, firstContact, idle, passPace, pitchAxes, runT
 import { arrival, chooseAttack, coordinate, keeperOutlet } from './pairTactics.js';
 
 import { Restart, crossing } from './restart.js';
+import { startCheers, endCheers, cheerStep } from './teamCheer.js';
 import { launchThrow } from './keeper.js';
 import { aimThrow, available, nearest, pickPass, positions, quickOutlet, teams } from './squads.js';
 
@@ -105,6 +106,8 @@ export class SmallMatch {
   }
 
   kickoff(sign) {
+    endCheers(this.actors);
+    this.lastKicker = null;
     this.restart = null;
     this.skills?.reset();
     this.delivery = null;
@@ -234,6 +237,7 @@ export class SmallMatch {
       },
       onContact: () => {
         this.clearPlay();
+        this.lastKicker = actor;
         this.lastTouch = actor.attack;
         const b = this.ball;
         const x = plan.target ? plan.target.x - b.pos.x : plan.x;
@@ -483,13 +487,17 @@ export class SmallMatch {
     for (const a of this.players) {
       if (a === scorer) continue;
       a.controlAllowed = false;
+      const move = cheerStep(a, this, dt);
       if (a.tackle.action) {
         a.tackle._runActionFrame(dt, a.tackle.victim, this.ball, this, this.before);
         a.defending = !!a.tackle.action;
-      } else a.update(dt, idle, pitchAxes, this.ball);
+      } else a.update(dt, move, pitchAxes, this.ball);
     }
     if (this.ball.goalSide) {
-      for (const k of this.keepers) k.update(dt, this.ball, null, null, this.before, null, true);
+      for (const k of this.keepers) {
+        cheerStep(k, this, dt);
+        k.update(dt, this.ball, null, null, this.before, null, true);
+      }
     }
   }
 
@@ -549,6 +557,7 @@ export class SmallMatch {
     this.updatePlayers(dt, input, camera);
     this.integrate(dt, input, camera);
     const now = this.owner;
+    if (now) this.lastKicker = null;
     if (now?.attack) this.lastTouch = now.attack;
     if (this.team.includes(now)) this.active = now;
     if (this.pending && this.pending.actor !== now) this.clearPlay();
@@ -559,6 +568,7 @@ export class SmallMatch {
     const { ball } = this;
     const exit = !this.holder && crossing(ball, this.before, this.lastTouch);
     if (exit && this.full) {
+      this.lastKicker = null;
       this.skills?.stopForRestart();
       this.restart = new Restart(this, exit);
     } else if (ball.goalSide || exit) {
@@ -567,6 +577,7 @@ export class SmallMatch {
       this.message = ball.goalSide ? 'Gol ' + this.kits[ball.goalSide > 0 ? 0 : 1].name + '!' : 'Bola keluar';
       this.clearPlay();
       this.retry = 1.6;
+      if (ball.goalSide) startCheers(this);
     }
     this.framePlay();
   }
