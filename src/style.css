@@ -492,6 +492,11 @@ body {
   left: calc(max(14px, env(safe-area-inset-left)) + 113px);
   background: linear-gradient(145deg, #087fa8, #103e71);
 }
+.defense.trap.quake {
+  background: linear-gradient(150deg, #b86423, #502b1b);
+  border-color: #ffdc96;
+}
+.trap.quake .water-icon, .trap:not(.quake) .quake-icon { display: none; }
 .defense.shield {
   left: calc(max(14px, env(safe-area-inset-left)) + 236px);
   background: linear-gradient(145deg, #1094c7, #0b4a87);

@@ -89,22 +89,33 @@ export class AnacondaShot extends SharkShot {
     return this.player.pos.x >= -0.001 && super.inRange;
   }
 
+  get casting() {
+    return this.cinematic && this.stage === 'windup';
+  }
+
+  // The seal, backswing and compression have their own real-time cues.
+  // Bystanders share the wind and crowd clock even when the boot stops.
+  get worldRate() {
+    if (!this.casting) return super.worldRate;
+    return .52 - .34 * smoothstep(this.age, 0, .30);
+  }
+
   get rate() {
     if (this.contactTime !== null) return 0;
     if (this.cinematic && this.stage === 'flight') {
-      // Give the glove deflection a few frames before the goal line. Keep
-      // the real launch velocity and the keeper's original contest clock.
+      // Reserve the short impact beat for an actual breakthrough. Until
+      // contact the last metres use the same acceleration as open turf.
       if (this.clash) {
         if (this.resisting || !this.clash.through) return 1;
-        return .18 + .82 * smoothstep(this.releaseAge, .23, .55);
+        return .42 + .58 * smoothstep(this.releaseAge, .12, .39);
       }
       // Clear the real-time follow-through before the slow tracking shot.
       const clearance = .26 * (1 - smoothstep(this.travel, .3, 1.05));
       const cruise = clearance + .16 + .17 * smoothstep(this.age, .12, .49) + .67 * smoothstep(this.age, .77, 1.55);
+      // A close-range drive can reach the gloves during the boot shot.
+      // Skip the slow tracking phase when there is no room for the weave.
       const remaining = this.origin.distanceTo(this.target) - this.travel;
-      // Keep screen travel consistent as far shots lose speed on grass.
-      const limit = 5.9 + 29 * smoothstep(remaining, 2.55, 10.8);
-      return Math.min(cruise, limit / Math.max(1, this.ball.speed));
+      return Math.max(cruise, .53 * (1 - smoothstep(remaining, 2, 8.5)));
     }
     if (this.cinematic && this.stage === 'windup' && this.holdTime >= this.holdDuration) {
       // Give the loaded knee time to lead, then accelerate the instep.

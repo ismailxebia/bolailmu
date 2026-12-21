@@ -27,15 +27,24 @@ const SOFT = new Set([
   'makam-leaves',
   'kelambu',
   'aerial-roots',
+  // Pesisir
+  'pandan-leaves',
+  'ketapang-leaves',
+  'katang',
+  'katang-flowers',
+  'washing',
+  'drying-nets',
+  'ikan-asin',
+  'sea',
 ]);
 // one shared id, so terrain pieces never outline each other
-const TERRAIN = new Set(['ground', 'river-banks', 'dikes', 'paving', 'sidewalk', 'street-ground']);
+const TERRAIN = new Set(['ground', 'quake-terrain', 'river-banks', 'dikes', 'paving', 'sidewalk', 'street-ground']);
 export const TERRAIN_ID = 1;
 // Reserve the top of the solid range for gameplay silhouettes. Watercolour
 // can protect them from wet edges without another mask texture or draw.
 export const ACTOR_ID = 48;
 export const BALL_ID = 63;
-const ACTORS = new Set(['player', 'opponent', 'keeper', 'ally-keeper']);
+const ACTORS = new Set(['player', 'ujang', 'opponent', 'keeper', 'ally-keeper']);
 
 const PATCHED = new WeakMap(); // material -> tag uniform
 

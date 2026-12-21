@@ -1,5 +1,6 @@
 import { DEFAULT_STYLE, STYLE_LABELS, MATCH_STYLES } from '../core/styles.js';
 
+import { QUAKE_RADIUS } from '../game/defense.js';
 import { FIRE_REACTION_TIME } from '../game/fireTornado.js';
 
 // Minimal HUD: camera mode, time of day, sound, fullscreen, a kick button on
@@ -32,7 +33,7 @@ const TIMES = {
 
 // maps: [{ id, label }], onMap(id) switches the world (rebuilt from scratch)
 // onStyle(name) switches the art style in MATCH_STYLES order.
-export function createHud({ skill, rig, env, ambience, modes, presetOrder, signal, maps = [], mapId = null, onMap = null, style = DEFAULT_STYLE, onStyle = null, showGuide = true, onGuide }) {
+export function createHud({ skill, quake = false, rig, env, ambience, modes, presetOrder, signal, maps = [], mapId = null, onMap = null, style = DEFAULT_STYLE, onStyle = null, showGuide = true, onGuide }) {
   const on = { signal };
   const $ = (id) => document.getElementById(id);
   const camBtn = $('btn-cam');
@@ -176,7 +177,12 @@ export function createHud({ skill, rig, env, ambience, modes, presetOrder, signa
     };
   };
   const slide = status(slideBtn, 'Tekel');
-  const trap = status(trapBtn, 'Pusaran');
+  const trapName = quake ? 'Gempa' : 'Pusaran';
+  if (trapBtn) {
+    trapBtn.classList.toggle('quake', quake);
+    trapBtn.title = quake ? `Jatuhkan lawan dalam radius ${QUAKE_RADIUS} m (E)` : 'Hentakkan kaki untuk membuat pusaran air (E)';
+  }
+  const trap = status(trapBtn, trapName);
   const shield = status(shieldBtn, 'Perisai');
   const kickBtn = $('btn-kick');
   if (kickBtn) kickBtn.innerHTML = ICONS.ball;
@@ -185,7 +191,7 @@ export function createHud({ skill, rig, env, ambience, modes, presetOrder, signa
   document.body.classList.toggle('touch', touch);
   hint.textContent = touch
     ? `Ketuk bola untuk oper, tahan untuk menembak · Giring bola lalu ketuk ${skill} saat siap`
-    : `WASD lari · Shift sprint · Spasi tendang · Q ${skill} · X tekel · E pusaran · Z Perisai Air kiper · R reset`;
+    : `WASD lari · Shift sprint · Spasi tendang · Q ${skill} · X tekel · E ${trapName} · Z Perisai Air kiper · R reset`;
   hint.classList.remove('fade');
   const fadeT = setTimeout(() => hint.classList.add('fade'), 9000);
   signal?.addEventListener('abort', () => clearTimeout(fadeT));

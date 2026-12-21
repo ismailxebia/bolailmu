@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { Object3D, PerspectiveCamera, Scene, Vector3 } from 'three';
+import { NormalBlending, Object3D, PerspectiveCamera, Scene, Vector3 } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { roster, rivalOf } from '../src/ui/roster.js';
 import { createCharacter } from '../src/game/character.js';
@@ -87,9 +87,13 @@ for (const [map, fps, wing] of [[kampungMap, 20, 0], [parkMap, 60, -1], [makamMa
     const at = name => ch.root.worldToLocal(ch.root.getObjectByName('DEF-'+name).getWorldPosition(new Vector3()));
     let sealFrames=0, risingFrames=0, loadedFrames=0, driveFrames=0, followHeight=0;
     let fracture, lastMeter = false, sampled = 0;
+    let approachRate = 0;
     const offset = new Vector3();
     for (let i = 0; i < fps * (9.7 + CAST.seal + CONTACT_HOLD); i++) {
       const dt = shot.stepTime(1 / fps);
+      if (shot.casting && shot.age >= .3) {
+        assert.ok(Math.abs(shot.worldRate - .18) < 1e-6, 'surroundings move throughout the cast');
+      }
       if (shot.contactTime !== null) {
         assert.equal(dt, 0);
         assert.ok(shot.worldRate > 0, 'the environment keeps moving');
@@ -154,6 +158,11 @@ for (const [map, fps, wing] of [[kampungMap, 20, 0], [parkMap, 60, -1], [makamMa
       }
       if (mark.visible && fracture) assert.ok(mark.position.equals(fracture), 'fracture stays at cast');
       if (shot.stage !== 'flight' || ball.goalSide) continue;
+      assert.equal(shot.worldRate, shot.rate, 'the scene rejoins the flight clock on release');
+      if (shot.travel > 5) {
+        assert.ok(shot.rate >= approachRate, 'no cinematic braking before contact');
+        approachRate = shot.rate;
+      }
       if (ch.kickTime > ch.KICK_HIT && ch.kickTime < .41) followHeight = Math.max(followHeight, at('footR').y);
       offset.subVectors(ball.pos, shot.origin);
       const lateral = offset.z * shot.dir.x - offset.x * shot.dir.z;
@@ -169,6 +178,7 @@ for (const [map, fps, wing] of [[kampungMap, 20, 0], [parkMap, 60, -1], [makamMa
       }
       if (ball.pos.distanceTo(shot.target) < 2) {
         lastMeter = true;
+        assert.ok(shot.rate > .85, 'the last few metres stay fast');
         assert.ok(Math.abs(lateral) < 0.045, 'back on target near goal, offset ' + lateral);
       }
       assert.ok(snake.visible);
@@ -226,6 +236,7 @@ test('Anaconda compression follows the shot axis after a roll and clears on inte
   assert.ok(nose - edges > 1.72 && nose - edges < 1.9 && top < 1.09, 'retain the round leading face');
   shot.cancel();
   draw(shot);
+  assert.equal(shot.worldRate, 1, 'cancelling the seal restores match time');
   assert.deepEqual(position.array, rest);
   assert.deepEqual(normal.array, normals);
   assert.equal(scene.getObjectByName('anaconda-contact').visible, false);
@@ -354,20 +365,47 @@ test('Anaconda rises at full scale and leads the coil out of the opening head fi
   assert.ok(head.scale.equals(scale));
 });
 
+test('close-range Anaconda shots clear the boot without lingering in slow motion', () => {
+  const ball = { goal: kampungMap.field, speed: 38 };
+  const shot = new AnacondaShot({}, ball);
+  shot.cinematic = true;
+  shot.stage = 'flight';
+  shot.origin.copy(shot.target).add(new Vector3(-6, 0, 0));
+  shot.age = .26;
+  shot.travel = 3.6;
+  assert.ok(shot.rate * ball.speed > 18);
+  shot.clash = { age: .12, releasedAt: null, through: true };
+  assert.equal(shot.rate, 1, 'resistance still uses the contest clock');
+  shot.clash.releasedAt = .12;
+  assert.ok(shot.rate >= .4);
+  shot.cinematic = false;
+  assert.equal(shot.rate, 1);
+});
+
 test('glove and goal throw dirt independently and clear on reset', () => {
   const scene = new Scene();
   const draw = createAnacondaEffect(scene, { uNoise: { value: null } }, { tier: 'low' });
   const glove = scene.getObjectByName('anaconda-impact-glove');
   const ground = scene.getObjectByName('anaconda-impact-ground');
+  const snake = scene.getObjectByName('anaconda');
+  const contact = scene.getObjectByName('anaconda-contact');
   const shot = {
     stage: 'flight', cinematic: true, windTime: CAST.strike, flightTime: 1, pressure: .3,
     ball: { R:.13 }, position: new Vector3(0,.13,14), dir: new Vector3(0,0,1),
     origin: new Vector3(), clash: { point: new Vector3(0,.18,14) },
   };
-  draw(shot,720);
+  const stamps = [];
+  draw(shot,720,stamps);
   assert.ok(glove.visible && !ground.visible);
+  const scuff = glove.getObjectByName('impact-scrape');
+  const dust = glove.getObjectByName('impact-dust');
+  assert.equal(scuff.material.blending, NormalBlending);
+  assert.ok(dust.isPoints && dust.visible);
+  assert.ok(stamps.some(s => s.span > 1 && s.dz === 1), 'bend grass along the incoming lane');
+  assert.equal(scene.getObjectByName('anaconda-shadow').material.blending, NormalBlending);
   shot.flightTime += .24;
   draw(shot,720);
+  assert.ok(Math.abs(dust.material.uniforms.uAge.value - .24) < .001);
   const matrices = glove.getObjectByName('impact-clods').instanceMatrix.array;
   assert.ok(matrices.some((v,i) => i%16 === 13 && v > .6), 'clods lift off the grass');
   shot.stage = 'outro';
@@ -375,11 +413,26 @@ test('glove and goal throw dirt independently and clear on reset', () => {
   draw(shot,720);
   assert.ok(!ground.visible, 'no second hit if held');
   shot.clash.through = true;
+  shot.clash.releasePoint = new Vector3(0,.22,14.2);
+  shot.releaseAge = .08;
   shot.position.z = 17;
-  draw(shot,720);
+  shot.ball.pos = shot.position;
+  shot.ball.goalEntry = { vel: new Vector3(3, 0, 4) };
+  stamps.length = 0;
+  draw(shot,720,stamps);
+  assert.ok(stamps.some(s => Math.abs(s.dx-.6) < 1e-6 && Math.abs(s.dz-.8) < 1e-6),
+    'the second mark uses the deflected trajectory');
+  assert.equal(snake.position.z,14.2, 'the head stays at the last glove position');
+  assert.ok(contact.visible && contact.position.equals(shot.ball.pos), 'energy follows the ball into the net');
   assert.ok(glove.visible && ground.visible);
   assert.equal(glove.position.z,14);
   assert.equal(ground.position.z,17);
+  shot.age = shot.releaseAge = .7;
+  draw(shot,720);
+  assert.ok(!snake.visible && !contact.visible, 'both the head and the wake dissipate');
+  shot.age = 1;
+  draw(shot,720);
+  assert.ok(!glove.visible && !ground.visible, 'both scuffs heal without needing a reset');
   shot.stage = 'idle';
   shot.clash = null;
   draw(shot,720);

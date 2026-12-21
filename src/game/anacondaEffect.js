@@ -287,7 +287,7 @@ export function createAnacondaEffect(scene, shared, quality) {
   const contact = createAnacondaContact(scene, low, shared.uNoise);
   const segments = low ? 72 : 108, sides = low ? 14 : 20;
   const rupture = createRupture(scene,low,shared);
-  const impact = createEarthImpact(scene,low);
+  const impact = createEarthImpact(scene,low,shared);
   const furrow = createFurrow(scene,low,shared);
   const route = new SerpentPath();
   const neckTrack = new SerpentPath();
@@ -297,13 +297,15 @@ export function createAnacondaEffect(scene, shared, quality) {
   const cursor = new THREE.Vector3();
   const start = new THREE.Vector3(), behind = new THREE.Vector3(), forward = new THREE.Vector3();
   const target = new THREE.Vector3(), tip = new THREE.Vector3();
-  const shade = loft(segments,1);
+  // Continue the existing contact shade under the jaw. Follow the skull
+  // sections and its actual clearance instead of centering a pulse on the ball.
+  const skullRows = crown.length-1;
+  const shade = loft(segments+skullRows,1);
   const shadeP = shade.attributes.position, shadeUV = shade.attributes.uv;
   mesh(root, shade, new THREE.ShaderMaterial({
     uniforms, vertexShader: shader.fieldVertex, fragmentShader: shader.shadowFragment,
     transparent:true, depthWrite:false, side:THREE.DoubleSide, forceSinglePass:true,
-  }),1);
-  const skullRows = crown.length-1;
+  }),1).name = 'anaconda-shadow';
   const rows = skullRows + segments;
   const stride = sides+1;
   const body = loft(rows, sides);
@@ -324,6 +326,15 @@ export function createAnacondaEffect(scene, shared, quality) {
   const spine = Array.from({ length: segments+1 }, () => new THREE.Vector3());
   const right = new THREE.Vector3(), up = new THREE.Vector3(), tangent = new THREE.Vector3();
   const worldUp = new THREE.Vector3(0,1,0);
+  function shadeRow(row, p, radius) {
+    const width = radius*2.05 + .035;
+    const strength = smoothstep(p.y,-.12,.07)*(1-smoothstep(p.y,.25,1.23));
+    for (let k=0; k<2; k++) {
+      const sign=2*k-1;
+      shadeP.setXYZ(row*2+k,p.x+right.x*width*sign,.041,p.z+right.z*width*sign);
+      shadeUV.setXY(row*2+k,sign,strength);
+    }
+  }
   const glow = {
     uniforms, transparent:true, depthWrite:false, blending:THREE.AdditiveBlending,
   };
@@ -336,10 +347,6 @@ export function createAnacondaEffect(scene, shared, quality) {
     streaks.attributes.uv.setXY(2*i,-1,i/segments);
     streaks.attributes.uv.setXY(2*i+1,1,i/segments);
   }
-  const field = mesh(root, new THREE.PlaneGeometry(2,2), new THREE.ShaderMaterial({
-    ...glow, vertexShader:shader.fieldVertex, fragmentShader:shader.fieldFragment,
-  }), 1);
-  field.rotation.x = -Math.PI/2;
   const seed = new Float32Array((low ? 260 : 510) * 3);
   const random = mulberry32(7301);
   for (let i = 0; i < seed.length; i++) seed[i] = random();
@@ -366,9 +373,13 @@ export function createAnacondaEffect(scene, shared, quality) {
   let wasFlying = false;
   return (shot,pixels,stamps) => {
     contact(shot);
-    impact(shot);
+    impact(shot,pixels,stamps);
     const wind = shot.stage === 'windup', exit = shot.stage === 'outro';
-    const burst = exit ? shot.age : 0;
+    // Hand the drive to the ball at the gloves. The body sheds its skin
+    // along its existing path, independently of the later net impact.
+    const stop = shot.clash?.releasePoint;
+    const nose = stop ?? shot.position;
+    const burst = stop ? shot.releaseAge * 1.48 : exit ? shot.age : 0;
     const cast = shot.castTime ?? shot.windTime;
     rupture(shot,cast);
     root.visible = shot.stage !== 'idle' && (!exit || shot.flightTime > 0) && burst < .92;
@@ -379,9 +390,9 @@ export function createAnacondaEffect(scene, shared, quality) {
     }
     const launch = !wind && !wasFlying;
     if (wind || launch) route.reset(wind ? shot.position : shot.origin,shot.dir);
-    if (!wind) route.advance(shot.position);
+    if (!wind) route.advance(nose);
     wasFlying = !wind;
-    const clock = cast + shot.flightTime + burst;
+    const clock = cast + shot.flightTime + (exit ? shot.age : 0);
     const power = smoothstep(cast, .22, .88);
     const fade = smoothstep(cast,-.12,.26)*(1-smoothstep(burst,.36,.92));
     const release = smoothstep(route.distance,0,1.52);
@@ -392,16 +403,14 @@ export function createAnacondaEffect(scene, shared, quality) {
     uniforms.uBurst.value = burst;
     uniforms.uWind.value = coil;
     uniforms.uPixels.value = pixels;
-    dust.visible = wind ? cast > .12 && cast < 1.46 : exit && burst < .73;
-    root.position.copy(wind ? shot.castOrigin : shot.position);
+    dust.visible = wind && cast > .12 && cast < 1.46;
+    root.position.copy(wind ? shot.castOrigin : nose);
     root.position.y = 0;
     root.rotation.y = Math.atan2(shot.dir.x,shot.dir.z);
-    field.position.set(0,.082,-.53*coil);
-    field.scale.setScalar((1.18+coil*1.12+burst*2.5)*(.48+.52*power));
 
     const size = HEAD_SCALE;
     const lap = orbitDistance(cast);
-    const h = .229 + Math.max(0,shot.position.y-shot.ball.R);
+    const h = .229 + Math.max(0,nose.y-shot.ball.R);
     castHead(cast,start,head.rotation);
     route.sample(1.34,behind);
     forward.copy(behind).negate().normalize();
@@ -412,10 +421,9 @@ export function createAnacondaEffect(scene, shared, quality) {
     // The head leads the strike. Clear the kicking boot on the outside,
     // then turn with the ball. No body point is pulled toward the target.
     head.position.x -= .11*Math.sin(release*Math.PI);
-    // On a parry let the head dive back into the furrow so the loose
-    // ball clears its face and stays visible during the rebound.
-    if (exit && shot.clash && !shot.clash.through) {
-      head.position.y -= .56 * smoothstep(burst, 0, .16);
+    // Dive into the furrow before the eye and mouth can outlive the skull.
+    if (stop) {
+      head.position.y -= .56 * smoothstep(burst, 0, shot.clash.through ? .21 : .16);
     }
     const lunge = Math.sin(Math.PI*release);
     head.rotation.set(lerp(head.rotation.x,.082,release),
@@ -478,8 +486,11 @@ export function createAnacondaEffect(scene, shared, quality) {
       }
       p.radius = r;
     }
+    right.set(1,0,0).applyQuaternion(head.quaternion).setY(0).normalize();
     for (let i=0; i<skullRows; i++) {
       const [z,y,w,h] = crown[i];
+      cursor.set(0,0,z*size).applyQuaternion(head.quaternion).add(head.position);
+      shadeRow(i,cursor,w*size);
       for (let j=0; j<=sides; j++) {
         const [s,c] = radial[j];
         cursor.set(s*w,y+c*h,z).multiplyScalar(size).applyQuaternion(head.quaternion).add(head.position);
@@ -496,11 +507,9 @@ export function createAnacondaEffect(scene, shared, quality) {
         right.lerp(tempA.set(1,0,0).applyQuaternion(head.quaternion),blend).normalize();
         up.lerp(tempA.set(0,1,0).applyQuaternion(head.quaternion),blend).normalize();
       }
+      shadeRow(skullRows+i,p,r);
       for (let k=0;k<=1;k++) {
         const sign = 2*k-1;
-        const shadowRadius = r*2.05 + .035;
-        shadeP.setXYZ(i*2+k,p.x+right.x*shadowRadius*sign,.041,p.z+right.z*shadowRadius*sign);
-        shadeUV.setXY(i*2+k,sign,smoothstep(p.y,-.12,.07)*(1-smoothstep(p.y,.25,1.23)));
         const width=.30+r*2.22;
         streaks.attributes.position.setXYZ(i*2+k,p.x+right.x*width*sign,
           .144 + .049*Math.sin(i*.21+clock*14+sign),p.z+right.z*width*sign);

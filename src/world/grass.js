@@ -1,3 +1,4 @@
+import { quakeProfile } from '../shaders/quake.js';
 import * as THREE from 'three';
 import { GROUND_PARS, GRASS_MASK_PARS } from '../shaders/groundCommon.js';
 import { pickUniforms, GROUND_UNIFORM_NAMES } from './shared.js';
@@ -86,6 +87,8 @@ varying vec3 vGrassColor;
 #ifdef PIXEL_TUFTS
   varying vec2 vTuft;
 #endif
+#define QUAKE_PROFILE
+${quakeProfile}
 #define GSAMPLE(t, uv) textureLod(t, uv, 0.0)
 ${GROUND_PARS}
 ${GRASS_MASK_PARS}`
@@ -124,6 +127,13 @@ ${GRASS_MASK_PARS}`
     float onLine = 1.0 - smoothstep(-0.01, 0.06, lineD);
     float hgt = hBase * (0.55 + 0.9 * aParams.x) * mask * (1.0 - wear * 0.6) * (1.0 - onLine * 0.55 * lineFade(root));
 
+    vec3 rupture = vec3(0.);
+    vec2 delta = root-uQuake.xy;
+    if (uQuake.w > 0. && dot(delta,delta) < 4.14*4.14) {
+      rupture = quakeSurface(delta);
+      float remaining = smoothstep(.46,.78,GSAMPLE(uNoise,root*.83).g)*.58;
+      hgt *= 1. - rupture.y*(1.-remaining);
+    }
     hgt *= 1.0 - smoothstep(density, density + 0.05, rank);
     float widen = 1.0 + (1.0 - density) * uBlade.w;
 
@@ -178,6 +188,7 @@ ${GRASS_MASK_PARS}`
     vec3 pos;
     pos.xz = root + wv * (across * width) + lean * (hgt * t2);
     pos.y = hgt * t * mix(1.0, sqrt(1.0 - L * L), t);
+    pos.y += rupture.x;
     bladeLocal = pos - tileOrigin;
 
     objectNormal = normalize(vec3(0.0, 1.0, 0.0) + vec3(f.x, 0.0, f.y) * 0.25 * (1.0 - 0.7 * uPaint) + vec3(lean.x, 0.0, lean.y) * 0.35 * (1.0 - 0.6 * uPaint));
@@ -213,6 +224,8 @@ ${GRASS_MASK_PARS}`
       .replace('#include <shadowmap_vertex>', `
         #if defined(PIXEL_TUFTS) && defined(USE_SHADOWMAP)
           worldPosition.xyz = tuftBase;
+        #elif defined(USE_SHADOWMAP)
+          worldPosition.y = max(0.,worldPosition.y);
         #endif
         #include <shadowmap_vertex>`);
 

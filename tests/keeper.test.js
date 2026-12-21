@@ -9,6 +9,7 @@ import { Goalkeeper } from '../src/game/keeper.js';
 import { Ball } from '../src/game/ball.js';
 import { goalColliders } from '../src/game/colliders.js';
 import { SharkShot, SHARK_SPEED } from '../src/game/sharkShot.js';
+import { AnacondaShot } from '../src/game/anacondaShot.js';
 import { createSharkEffect } from '../src/game/sharkEffect.js';
 import { parkMap } from '../src/maps/park.js';
 import { kampungMap } from '../src/maps/kampung.js';
@@ -791,6 +792,41 @@ test('a planted keeper pins the fin briefly while water flows, then releases at 
         assert.equal(shot.clash, null);
         assert.equal(scene.getObjectByName('hiu-air').visible, false);
       }
+    }
+  }
+});
+
+test('Anaconda leaves the serpent at the gloves on either outcome of the same contest', async () => {
+  for (const fps of [20, 60]) {
+    for (const through of [false, true]) {
+      const { keeper, ball, player } = await createMatch(kampungMap, 1, () => through ? .01 : .99);
+      const shot = new AnacondaShot(player, ball, 1);
+      player.place(0, 0, Math.PI / 2);
+      ball.pos.set(.48, ball.R, 0);
+      shot.origin.copy(ball.pos);
+      shot.dir.set(1, 0, 0);
+      shot.strike();
+      shot.cinematic = true;
+      let lastGrip;
+      const prev = new Vector3();
+      for (let i = 0; i < 3 * fps && !shot.clash?.releasePoint; i++) {
+        const dt = shot.stepTime(1 / fps);
+        prev.copy(ball.pos);
+        if (!keeper.holdingBall) {
+          shot.steer(dt);
+          ball.update(dt);
+        }
+        keeper.update(dt, ball, player, shot, prev);
+        shot.update(1 / fps, dt);
+        if (shot.resisting) lastGrip = ball.pos.clone();
+      }
+      assert.ok(lastGrip && shot.clash.releasePoint.equals(lastGrip));
+      assert.ok(Math.abs(shot.clash.releasedAt - .4) < 1e-6);
+      assert.equal(keeper.drivenBack, through);
+      assert.equal(ball.vel.x > 0, through);
+      ball.update(shot.stepTime(1 / fps));
+      assert.ok(shot.clash.releasePoint.equals(lastGrip));
+      assert.ok(ball.pos.distanceTo(lastGrip) > .1);
     }
   }
 });

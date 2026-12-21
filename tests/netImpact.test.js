@@ -132,6 +132,8 @@ test('Anaconda follows a breakthrough from the gloves to the cords without a cut
       assert.ok(Math.abs(camera.fov - fov) < 1e-6);
       lens.restore(camera);
       const { arrival, center } = scene.impact;
+      assert.ok(Math.abs(arrival * ball.goalEntry.vel.length() * shot.rate - entry.distanceTo(center)) < 1e-6,
+        'the net uses the incoming cinematic speed');
       scene.update(arrival / 2, ball);
       shot.update(arrival / 2, arrival / 2);
       assert.equal(shot.stage, 'flight');

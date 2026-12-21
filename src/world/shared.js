@@ -46,6 +46,7 @@ export function createSharedUniforms({
     uChargeBend: { value: 0 }, // signed curvature of the charge lane
     uChargePath: { value: new THREE.Vector4() }, // dash origin xz, direction xz
     uChargeBurn: { value: new THREE.Vector4(0, 0, 0, 0) }, // distance, flame phase, char, heat
+    uQuake: { value: new THREE.Vector4() },
     uScorch: { value: new THREE.Vector4() }, // launch xz, charring, live heat
     uFlood: { value: new THREE.Vector4() }, // centre xz, water radius, drainage
     uTrail: { value: null },
@@ -96,6 +97,7 @@ export const GROUND_UNIFORM_NAMES = [
   'uTrail',
   'uTrailRect',
   'uActor',
+  'uQuake',
   'uScorch',
   'uChargePath',
   'uChargeBend',

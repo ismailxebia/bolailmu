@@ -187,22 +187,57 @@ void main(){
   gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);
 }
 `;
-export const fieldFragment = /* glsl */`
-varying vec2 vUV;
-uniform float uClock,uBurst,uFade,uPower;
+// From the last neck sample to the gloves, the belly presses two torn
+// banks into the pitch. Only the leading edge moves. Soil stays in place.
+export const scrapeFragment = /* glsl */`
+uniform float uAge;
 uniform sampler2D uNoise;
+varying vec2 vUV;
 void main(){
-  vec2 p=(vUV-.5)*2.;
-  float d=length(p);
-  float a=atan(p.y,p.x);
-  float n=texture2D(uNoise,vec2(d*.62-uClock*.29,a*.48+d*1.2)).r;
-  float radius = .55 + .24*uBurst + .056*sin(4.*a+uClock*3.) + .09*n;
-  float burst = smoothstep(0.,.065,uBurst);
-  float wave = (1.-smoothstep(.009,.035,abs(d-radius)))*(.17+.79*burst);
-  float rays = pow(.5+.5*sin(a*21.+n*7.+uClock*5.),8.);
-  float haze = (1.-smoothstep(.05,.85,d))*(.12+burst);
-  vec3 col=vec3(1.,.41,.035)*(wave + haze*(.55+rays));
-  gl_FragColor=vec4(col,uFade*(.23+uPower*.31));
+  vec2 p = vec2(vUV.x - .5, .5 - vUV.y) * 2.;
+  vec3 dirt = texture2D(uNoise, p * .79).rgb;
+  vec3 grit = texture2D(uNoise, p * 3.8).rgb;
+  float z = p.y + .19 * (dirt.g - .5);
+  float press = smoothstep(.0,.19,uAge);
+  float nose = .44 + .29 * press;
+  float taper = smoothstep(-.97,-.27,z) * (1. - smoothstep(nose-.18,nose+.16,z));
+  float x = p.x + .058 * (dirt.r - .5) + .021 * (grit.b - .5);
+  float w = abs(x) - (.17 + .17 * (1.-smoothstep(-.61,.54,z))) * taper;
+  float groove = 1. - smoothstep(.0,.06,abs(w));
+  float bank = 1. - smoothstep(.0,.085,abs(w - .09));
+  float stria = texture2D(uNoise,vec2(x*4.3, p.y*.34)).g;
+  float edge = w + .29*(dirt.g-.5) + .18*(grit.r-.5);
+  float coverage = (1.-smoothstep(-.19,.31,edge)) * taper;
+  float light = .27 + .40*dirt.r + .23*grit.g + .21*stria;
+  vec3 soil = mix(vec3(.049,.024,.012),vec3(.29,.154,.062),light);
+  soil *= 1. - .71*groove - .27*(1.-smoothstep(-.38,.0,w));
+  soil += vec3(.108,.086,.031)*bank*(.27+grit.b);
+  float fade = smoothstep(.0,.065,uAge) * (1. - smoothstep(.43,.97,uAge));
+  gl_FragColor = vec4(soil,coverage*fade*(.63+.32*grit.b));
+}
+`;
+
+// Two uneven, low fans of dust shear away from the stopped head. Heavy
+// grains settle quickly. Fine particles hang just above the torn edges.
+export const impactDustVertex = /* glsl */`
+uniform float uAge, uPixels;
+varying vec4 vCloud;
+void main(){
+  float seed = position.x;
+  float side = position.z < .5 ? -1. : 1.;
+  float along = fract(2.*position.z);
+  float t = max(0.,uAge - .12*along - .05*position.y);
+  float f = clamp(t/(.39+.48*seed),0.,1.);
+  float spread = 1.-exp(-4.7*f);
+  vec3 p = vec3(side*(.09+spread*(.26+.64*position.y)), .04, -.09-.62*along);
+  p.z += (.31 - .58*along)*spread + .07*seed;
+  p.y += (.085+.33*seed)*spread - .084*f*f;
+  vec4 view=modelViewMatrix*vec4(p,1.);
+  gl_Position=projectionMatrix*view;
+  float size=(.12+.57*spread)*(.73+.48*along);
+  gl_PointSize=clamp(size*.5*uPixels*projectionMatrix[1][1]/max(.3,-view.z),1.,146.);
+  float density=smoothstep(0.,.12,f)*(1.-smoothstep(.24,1.,f));
+  vCloud=vec4(position.xy,f,density*(.42-.19*seed));
 }
 `;
 
@@ -327,26 +362,22 @@ void main(){
 }
 `;
 
-// Separate bursts at the breach and at impact.
+// The rising serpent lifts dust from the breach during the cast.
 export const dustVertex = /* glsl */`
-uniform float uClock,uWind,uPixels,uBurst,uFade;
+uniform float uClock,uPixels,uFade;
 uniform vec3 uBreach;
 varying float vFade;
 varying vec2 vSeed;
 void main(){
   float a=position.z*6.283185;
   float t=clamp((uClock-position.y*.30-.145)*1.02,0.,1.);
-  float life = mix(clamp(uBurst*1.39,0.,1.),t,uWind);
-  float radius = (position.x+.39)*(.18+life)*2.37;
-  vec3 p=vec3(cos(a)*radius,.09+life*position.x*1.57,sin(a)*radius-.42);
-  vec3 plume=uBreach+vec3(cos(a),0.,sin(a))*(.23+(.38+position.x)*t);
-  plume.y=.063+(.57+position.x*.82)*t*(1.-.52*t);
-  p=mix(p,plume,uWind);
-  vFade=mix(.285,.38,uWind)*sin(life*3.14159)*uFade;
+  vec3 p=uBreach+vec3(cos(a),0.,sin(a))*(.23+(.38+position.x)*t);
+  p.y=.063+(.57+position.x*.82)*t*(1.-.52*t);
+  vFade=.38*sin(t*3.14159)*uFade;
   vSeed=position.xy;
   vec4 pos=modelViewMatrix*vec4(p,1.);
   gl_Position=projectionMatrix*pos;
-  gl_PointSize=clamp(uPixels*(.094+.39*life+.21*uWind)*(.47+position.x)/max(-pos.z,.6),1.,124.);
+  gl_PointSize=clamp(uPixels*(.304+.39*t)*(.47+position.x)/max(-pos.z,.6),1.,124.);
 }
 `;
 export const dustFragment = /* glsl */`
@@ -382,6 +413,8 @@ void main(){
   p=mix(p,spray,smoothstep(0.,.14,uBurst));
   float light=mix(sin(life*3.14159),1.-b,smoothstep(0.,.12,uBurst));
   light=mix(light,sin(t*3.14159)*(1.7-.96*t),eject*uWind);
+  // Keep the impact readable against the dirt lifted by the gloves.
+  light*=1.-.50*smoothstep(.0,.14,uBurst);
   vTint=mix(vec3(.55,.25,.025),vec3(1.85,1.32,.41),r)*light*uFade;
   vec4 pos=modelViewMatrix*vec4(p,1.);
   gl_Position=projectionMatrix*pos;
@@ -401,11 +434,26 @@ void main(){
 // Stagger the particles along a few vortex arms. Depth testing keeps the
 // strands behind the shoe, between panels and in front of the serpent.
 export const drawVertex = /* glsl */`
-uniform float uDraw, uGlove;
+uniform float uDraw, uGlove, uWake, uRelease;
 varying vec2 vStrip;
 varying float vEnergy, vSeed;
 void main() {
   float seed = position.y;
+  if (uWake > 0.) {
+    float life = fract(2.6 * uRelease + position.z * 7.);
+    float t = uv.x * (.27 + .62 * seed) + .11 * life;
+    float a = position.x + position.z + t * 2.3 + uRelease * 3.;
+    float radius = .129 + t * (.07 + .15 * seed);
+    float width = uv.y * (.004 + .017 * seed) * (1. - t);
+    vec2 ring = vec2(cos(a), sin(a));
+    vec3 p = vec3(-t * uWake, ring * radius + vec2(-ring.y, ring.x) * width);
+    vStrip = uv;
+    vSeed = seed;
+    vEnergy = 1.75 * sin(3.14159 * life) * smoothstep(.0, .32, uWake)
+      * (1. - smoothstep(.47, 1., uRelease));
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.);
+    return;
+  }
   float t = uDraw + .40 * uDraw * uDraw;
   float age = fract(t * (.86 + seed * 1.17) + 5.1 * position.z);
   float tail = uv.x;

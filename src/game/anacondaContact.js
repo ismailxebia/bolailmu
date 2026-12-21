@@ -68,6 +68,7 @@ export function createAnacondaContact(scene, low, noise) {
   lines.setIndex(index);
   const uniforms = {
     uNoise: noise ?? { value: null }, uDraw: { value: 0 }, uRelease: { value: 0 }, uGlove: { value: 0 },
+    uWake: { value: 0 },
   };
   function layer(geometry, vertexShader, fragmentShader) {
     const m = new THREE.Mesh(geometry, new THREE.ShaderMaterial({
@@ -82,12 +83,15 @@ export function createAnacondaContact(scene, low, noise) {
   const rays = layer(lines, shader.drawVertex, shader.drawFragment);
   const aura = layer(new THREE.PlaneGeometry(1.9, 1.9), shader.pulseVertex, shader.pulseFragment);
   aura.renderOrder = 6;
+  const escape = new THREE.Vector3();
   let press, pressed = false;
   return (shot) => {
     const loading = shot.stage === 'windup' && shot.contactTime != null;
     const recoil = shot.stage === 'flight' && shot.cinematic && !shot.clash && shot.flightTime < .2;
     const grip = shot.resisting && shot.cinematic && shot.stage === 'flight';
-    const spill = shot.cinematic && shot.clash?.releasedAt > 0 && shot.releaseAge < .19;
+    const stop = shot.clash?.releasePoint;
+    const spill = shot.cinematic && !!stop && shot.releaseAge < .24;
+    const wake = spill && shot.clash.through;
     group.visible = loading || recoil || grip || spill;
     const t = shot.compression || 0;
     const pressure = smoothstep(t, 0, .32) * (1 - smoothstep(t, .86, 1));
@@ -100,12 +104,16 @@ export function createAnacondaContact(scene, low, noise) {
       pressed = false;
     }
     if (!group.visible) return;
-    group.position.copy(grip ? shot.position : spill ? shot.clash.point : shot.origin);
+    group.position.copy(wake ? shot.ball.pos : grip ? shot.position : spill ? stop : shot.origin);
     group.position.y += .004 * pressure;
-    group.rotation.y = Math.atan2(-shot.dir.z, shot.dir.x);
-    rays.visible = loading || grip;
+    // Reuse the glove filaments along the actual slip vector, including
+    // the sideways deflection. Never draw a tail past the point of release.
+    const dir = wake ? escape.subVectors(shot.ball.pos, stop) : shot.dir;
+    uniforms.uWake.value = wake ? Math.min(1.36, dir.length()) : 0;
+    group.rotation.set(0, Math.atan2(-dir.z, dir.x), Math.atan2(dir.y, Math.hypot(dir.x, dir.z)), 'YXZ');
+    rays.visible = loading || grip || wake;
     uniforms.uGlove.value = grip || spill ? 1 : 0;
     uniforms.uDraw.value = grip ? shot.pressure : loading ? t : 1;
-    uniforms.uRelease.value = recoil ? shot.flightTime / .2 : spill ? shot.releaseAge / .19 : 0;
+    uniforms.uRelease.value = recoil ? shot.flightTime / .2 : spill ? shot.releaseAge / .24 : 0;
   };
 }

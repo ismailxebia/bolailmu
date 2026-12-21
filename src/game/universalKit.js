@@ -56,7 +56,7 @@ float squadNumber(vec2 p) {
 vec3 footballKit(vec3 p, vec3 skin) {
   float x = abs(p.x), y = p.y, z = p.z;
   float sleeveEnd = isKeeper > .5 ? .672 : .355;
-  if (y > 1.56) {
+  if (y > 1.56 || (y > 1.52 && z > .061 && x < .075)) {
     if (uSmile > 0.001 && isKeeper < .5 && z > 0.092 && abs(p.x) < 0.048 && y > 1.584 && y < 1.635) {
       // Subtle happy cheek flush during goal celebrations (linear color space).
       float cheek = 1.0 - smoothstep(0.0, 0.022, length(vec2(abs(p.x) - 0.032, (y - 1.617) * 1.4)));
@@ -213,6 +213,7 @@ function applyKitShader(material, role = 'player') {
   };
   material.userData.uSmile = { value: 0 };
   material.onBeforeCompile = (shader) => {
+    shader.defines = { ...shader.defines, MATCH_KIT: 1 };
     for (const [key, color] of Object.entries(palette)) shader.uniforms[key] = { value: new THREE.Color(color) };
     shader.uniforms.isKeeper = { value: isKeeper ? 1 : 0 };
     shader.uniforms.isOpponent = { value: isOpponent ? 1 : 0 };
@@ -223,6 +224,12 @@ function applyKitShader(material, role = 'player') {
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvKit = position;');
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', '#include <common>\n' + kitShader)
+      .replace('#include <lights_physical_fragment>', `#include <lights_physical_fragment>
+        // Avoid white grazing highlights along the nostrils and upper lip.
+        float faceMask = (1. - smoothstep(.028, .055, abs(vKit.x))) * smoothstep(.068,.102,vKit.z)
+          * (1. - smoothstep(.033,.052,abs(vKit.y - 1.626)));
+        material.specularColor *= 1. - .88 * faceMask;
+        material.specularF90 *= 1. - .94 * faceMask;`)
       .replace('#include <map_fragment>', '#include <map_fragment>\ndiffuseColor.rgb = footballKit(vKit, diffuseColor.rgb);');
   };
   material.customProgramCacheKey = () => (isAllyKeeper ? 'universal-kit-ally-keeper-v1' : isKeeper ? 'universal-kit-keeper-v2' : isOpponent ? 'universal-kit-opponent-v1' : role === 'ujang' ? 'universal-kit-ujang-v1' : 'universal-kit-v4');

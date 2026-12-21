@@ -1,3 +1,4 @@
+import { fractureCell } from './fracture.js';
 import * as THREE from 'three';
 import { mulberry32 } from '../core/random.js';
 import * as shader from '../shaders/anaconda.js';
@@ -148,25 +149,7 @@ function brokenTurf(low) {
     const power=Math.max(near,lane);
     if(power<.08) continue;
 
-    const r=1.2*step;
-    let cell=[[-r,-r],[r,-r],[r,r],[-r,r]];
-    for(const other of sites) {
-      if(other===site) continue;
-      const dx=other.x-x, dz=other.z-z, limit=.5*(dx*dx+dz*dz);
-      if(limit>4*step*step) continue;
-      const clipped=[];
-      let a=cell[cell.length-1], h=a[0]*dx+a[1]*dz-limit;
-      for(const b of cell) {
-        const k=b[0]*dx+b[1]*dz-limit;
-        if((k<0)!==(h<0)){
-          const t=h/(h-k);
-          clipped.push([a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t]);
-        }
-        if(k<=0) clipped.push(b);
-        h=k; a=b;
-      }
-      cell=clipped;
-    }
+    const cell = fractureCell(site, sites, step);
     const time=(near>.1 ? .025+.15*lip : arrival(along)-.19)+.083*rand();
     const height=(.038+.051*rand())*power+near*.138*rand();
     const tilt=(rand()-.5)*.72;
@@ -425,7 +408,13 @@ export function createFurrow(scene,low,shared) {
 
 // A glove hit and a subsequent net hit can overlap. Keep their clocks
 // and anchors separate, and never parent either burst to the projectile.
-export function createEarthImpact(scene,low) {
+export function createEarthImpact(scene,low,shared) {
+  const seeds=new Float32Array((low ? 26 : 48)*3);
+  const rnd=mulberry32(162);
+  for (let j=0;j<seeds.length;j++) seeds[j]=rnd();
+  const clouds=new THREE.BufferGeometry();
+  clouds.setAttribute('position',new THREE.BufferAttribute(seeds,3));
+  const scrape=new THREE.PlaneGeometry(2.32,2.42);
   const random=mulberry32(3711);
   const pools=['glove','ground'].map(kind => {
     const root=new THREE.Group();
@@ -433,55 +422,53 @@ export function createEarthImpact(scene,low) {
     root.visible=false;
     scene.add(root);
     const throwSoil=debris(root,low ? 26 : 54,random,true);
-    const wave=new THREE.Mesh(new THREE.RingGeometry(.66,1,48),new THREE.ShaderMaterial({
-      uniforms:{uAge:{value:0}},
-      vertexShader:`
-        varying vec2 vP;
-        void main(){
-          vP=position.xy;
-          gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);
-        }
-      `,
-      fragmentShader:`
-        varying vec2 vP;
-        uniform float uAge;
-        void main(){
-          float a=atan(vP.y,vP.x);
-          float r=length(vP)-.85+.035*sin(8.*a)+.012*sin(21.*a);
-          float b=1.-smoothstep(.008,.12,abs(r));
-          float streak=.62+.38*cos(19.*a+sin(13.*a));
-          gl_FragColor=vec4(1.6,.86,.26,b*streak*(1.-smoothstep(.015,.28,uAge)));
-        }
-      `,
-      transparent:true,blending:THREE.AdditiveBlending,depthWrite:false,side:THREE.DoubleSide,forceSinglePass:true,
+    const uniforms={uAge:{value:0},uPixels:{value:1},uNoise:shared.uNoise};
+    const mark=new THREE.Mesh(scrape,new THREE.ShaderMaterial({
+      uniforms,vertexShader:shader.fieldVertex,fragmentShader:shader.scrapeFragment,
+      transparent:true,depthWrite:false,
     }));
-    wave.rotation.x=-Math.PI/2;
-    wave.position.y=.097;
-    wave.renderOrder=5;
-    root.add(wave);
-    return {root,throwSoil,wave,stamp:null};
+    mark.name='impact-scrape';
+    mark.rotation.x=-Math.PI/2;
+    mark.position.set(0,.034,-.59);
+    const dust=new THREE.Points(clouds,new THREE.ShaderMaterial({
+      uniforms,vertexShader:shader.impactDustVertex,fragmentShader:shader.wakeFragment,
+      transparent:true,depthWrite:false,
+    }));
+    dust.frustumCulled=false;
+    dust.renderOrder=4;
+    dust.name='impact-dust';
+    root.add(mark,dust);
+    const press={radius:.69,strength:1,outward:1.3,span:1.5};
+    return {root,throwSoil,dust,uniforms,press,stamp:null};
   });
-  return shot => {
+  return (shot,pixels,stamps) => {
     const exit=shot.stage==='outro';
     const time=shot.flightTime+(exit ? shot.age : 0);
     for (let i=0; i<pools.length; i++) {
       const pool=pools[i];
-      const {root,throwSoil,wave}=pool;
+      const {root,throwSoil,dust,uniforms,press}=pool;
       if (shot.stage==='idle' || shot.stage==='windup') pool.stamp=null;
       const hit=i===0 ? shot.clash?.point
         : exit && shot.flightTime>0 && (!shot.clash || shot.clash.through) ? shot.position : null;
       if (pool.stamp===null && hit) {
         pool.stamp=time;
         root.position.copy(hit).setY(0);
-        root.rotation.y=Math.atan2(shot.dir.x,shot.dir.z);
+        // Use the actual deflected lane for the second scuff at the net.
+        const dir=i===1 && shot.ball.goalEntry ? shot.ball.goalEntry.vel : shot.dir;
+        root.rotation.y=Math.atan2(dir.x,dir.z);
+        press.dx=Math.sin(root.rotation.y);
+        press.dz=Math.cos(root.rotation.y);
+        press.x=hit.x+.18*press.dx;
+        press.z=hit.z+.18*press.dz;
       }
       const t=time-pool.stamp;
       root.visible=pool.stamp!==null && t<1;
       if (!root.visible) continue;
       throwSoil(t,1-smoothstep(t,.28,.69));
-      wave.material.uniforms.uAge.value=t;
-      wave.visible=t<.38;
-      wave.scale.setScalar(.19+2.05*(1-Math.exp(-t*7)));
+      uniforms.uAge.value=t;
+      uniforms.uPixels.value=pixels;
+      dust.visible=t<.99;
+      if (t<.22) stamps?.push(press);
     }
   };
 }

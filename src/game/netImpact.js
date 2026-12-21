@@ -13,6 +13,7 @@ export function markUltimateGoal(ball, shot, fire) {
   const drive = shot.stage === 'flight' && shot.target.x * side > 0;
   ball.goalEntry.ultimate = drive || (fire.stage === 'flight' && fire.side === side);
   ball.goalEntry.anaconda = drive && shot.kind === 'anaconda' && shot.cinematic;
+  if (ball.goalEntry.anaconda) ball.goalEntry.entryRate = shot.rate;
 }
 
 // Find the first panel touched by the sphere. Village nets run straight
@@ -60,7 +61,7 @@ export class NetImpact {
     this.arrival = 0;
     if (ball.goalEntry.anaconda && !ball.impact) {
       this.entry = ball.pos.clone();
-      this.arrival = Math.min(.18, center.distanceTo(this.entry) / Math.max(1, vel.length() * .18));
+      this.arrival = Math.min(.18, center.distanceTo(this.entry) / Math.max(1, vel.length() * ball.goalEntry.entryRate));
     }
     ball.goalEntry.held = true;
     if (!this.arrival) ball.pos.copy(center);

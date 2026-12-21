@@ -29,6 +29,10 @@ if (uAnimeLight > 0.5) {
   float side = dot(normal, V);
   float sky = dot(normal, viewMatrix[1].xyz);
   float edge = 1. - smoothstep(0.06, 0.51, abs(side));
+  #ifdef MATCH_KIT
+    // Interior nose and lip contours are not backlit silhouettes.
+    edge *= 1. - faceMask;
+  #endif
   // Match the terminator to the shadowed material, keeping number,
   // stitches and existing fire emission intact.
   vec3 base = diffuseColor.rgb;

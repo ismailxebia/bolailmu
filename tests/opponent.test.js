@@ -6,7 +6,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { createCharacter, createOpponentCharacter } from '../src/game/character.js';
 import { Player } from '../src/game/player.js';
 import { Opponent } from '../src/game/opponent.js';
-import { Defense, STOMP_HIT, CAST_END, POOL_TIME, POOL_RADIUS } from '../src/game/defense.js';
+import { Defense, STOMP_HIT, CAST_END, POOL_TIME, POOL_RADIUS, TRAP_CD, QUAKE_RADIUS, QUAKE_CD, QUAKE_TRAVEL, QUAKE_TIME } from '../src/game/defense.js';
 import { ShotCamera } from '../src/camera/shotCamera.js';
 import { DuelSystem } from '../src/game/duel.js';
 import { Ball } from '../src/game/ball.js';
@@ -26,9 +26,9 @@ const loader = {
 };
 const idle = { x: 0, y: 0, sprint: false, charging: false };
 
-async function createMatch(map = parkMap) {
+async function createMatch(map = parkMap, hero = 'player') {
   const [playerChar, opponentChar] = await Promise.all([
-    createCharacter(loader),
+    createCharacter(loader, hero),
     createOpponentCharacter(loader),
   ]);
   const colliders = goalColliders([], map.field);
@@ -756,6 +756,7 @@ test('the right knee drives forward, left boot plants and the pool stays where t
     assert.equal(hits, 1);
     assert.equal(defense.rate, 1);
     assert.ok(Math.abs(defense.poolAge - (clock - STOMP_HIT)) < 0.0001);
+    assert.equal(defense.requestTrap(true), false);
     player.pos.x += 5;
     assert.deepEqual(defense.center, mark);
     opponent.pos.copy(mark);
@@ -771,8 +772,7 @@ test('the right knee drives forward, left boot plants and the pool stays where t
     defense.tick(0.01);
     assert.equal(defense.pace, 1);
     assert.equal(defense.radius, 0);
-    assert.equal(defense.requestTrap(true), false);
-    defense.tick(6);
+    defense.tick(TRAP_CD);
     assert.equal(defense.requestTrap(true), true);
     defense.reset();
     assert.equal(defense.poolAge, -1);
@@ -854,4 +854,58 @@ test('the pool speed limit slows dribbling with the ball, then releases without 
   defense.tick(1 / 60);
   assert.equal(defense.pace, 1);
   assert.equal(ball.speed, 17);
+});
+
+test('Gempa propagates from the boot, topples once and frees only a carried ball', async () => {
+  for (const [distance, carried, fps] of [[.42,true,24], [QUAKE_RADIUS,true,60], [QUAKE_RADIUS+.01,true,30], [2,false,30]]) {
+    const {player, duel, opponent, shot, ball} = await createMatch(kampungMap,'ujang');
+    const victim = opponent.player;
+    const d = new Defense(player,duel,shot,'ujang');
+    player.place(0,0,Math.PI/2);
+    assert.ok(d.requestTrap(true));
+    assert.equal(d.trapCD,QUAKE_CD);
+    d.tick(STOMP_HIT);
+    d.castStep(STOMP_HIT);
+    assert.equal(d.poolAge,-1);
+    assert.equal(d.quakeAge,0);
+    assert.equal(d.pace,1);
+    victim.place(d.center.x+distance,d.center.z,-Math.PI/2);
+    victim.hasBall = carried;
+    duel.owner = carried ? victim : null;
+    ball.pos.copy(victim.pos).setY(ball.R);
+    ball.vel.set(-2,0,1);
+    const original = ball.vel.clone();
+    let falls = 0;
+    victim.onReaction = () => falls++;
+    const hit = distance <= QUAKE_RADIUS;
+    for (let frame=0; d.casting; frame++) {
+      assert.ok(frame < fps*2);
+      d.tick(1/fps);
+      d.castStep(1/fps);
+      if (d.quakeAge < QUAKE_TRAVEL*distance/QUAKE_RADIUS) assert.equal(falls,0);
+    }
+    assert.equal(falls,hit ? 1 : 0);
+    assert.equal(duel.owner,hit ? null : victim);
+    assert.equal(victim.hasBall,carried && !hit);
+    if (hit) {
+      assert.equal(victim.reaction.type,'fall');
+      assert.ok(victim.controlLock>1);
+    }
+    if (hit && carried) assert.ok(ball.vel.y>1 && ball.speed>2);
+    else assert.deepEqual(ball.vel,original);
+    victim.pos.copy(d.center);
+    d.tick(.5);
+    assert.equal(falls,hit ? 1 : 0);
+    assert.equal(d.pace,1);
+    assert.ok(!d.requestTrap(true));
+    d.tick(QUAKE_TIME);
+    assert.equal(d.quakeAge,-1);
+    d.tick(QUAKE_CD);
+    assert.ok(d.requestTrap(false));
+    d.tick(.35);
+    d.castStep(.35);
+    applyReaction(player,'fall',new Vector3(1,0,0));
+    d.tick(.1);
+    assert.ok(!d.casting && d.quakeAge<0);
+  }
 });

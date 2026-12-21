@@ -15,7 +15,8 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 // sides run along the wall), so pieces of any size and rotation line up, and
 // they fade out before they would shimmer in the distance.
 
-export const WEAR = { PLASTER: 0, EARTH: 0.125, WOOD: 0.25, STONE: 0.5, RUST: 0.75, TILE: 1 };
+// PAINT: painted wood (reveal > .5: horizontal planks with seams)
+export const WEAR = { PLASTER: 0, EARTH: 0.125, WOOD: 0.25, PAINT: 0.42, STONE: 0.5, RUST: 0.75, TILE: 1 };
 
 // GLSL helpers shared with the ground shader
 export const WEAR_GLSL = /* glsl */ `
@@ -181,6 +182,29 @@ const FRAG_COLOR = /* glsl */ `
       alb *= 1.0 - split * 0.6;
       wH += stripes * 0.0012 - split * 0.004;
       wRough = 0.93;
+    } else if (ty < 0.46) {
+      // ---- painted wood: sun-faded, chalky paint chipped along the grain
+      // down to silvered wood; planks with dark seams (reveal > .5)
+      float gr = texture2D(uNoise, vec2(uv.x * 0.06, uv.y * 1.9) + so).r;
+      float gx = texture2D(uNoise, vec2(uv.x * 2.2, uv.y * 0.07) + so.yx).g;
+      vec3 paint = alb * (0.92 + 0.12 * nB.r);
+      paint = mix(paint, paint * 0.78 + vec3(0.17, 0.17, 0.16), age * (0.35 + 0.3 * nA.g));
+      float chipN = gx * 0.55 + nC.b * 0.3 + nB.g * 0.25;
+      float th = 0.95 - age * 0.42;
+      float chip = smoothstep(th, th + 0.025, chipN);
+      float rim = smoothstep(th - 0.05, th, chipN) * (1.0 - chip);
+      vec3 wood = vec3(0.46, 0.42, 0.36) * (0.75 + 0.4 * gr);
+      alb = mix(paint * (1.0 - rim * 0.25), wood, chip);
+      wH += (1.0 - chip) * 0.0012 - chip * 0.0008;
+      wRough = mix(0.62, 0.93, chip);
+      if (vWear.y > 0.5 && fine > 0.0) {
+        float pf = fract(uv.y / 0.19);
+        float seam = 1.0 - smoothstep(0.0, 0.06 + px * 6.0, min(pf, 1.0 - pf) * 1.6);
+        alb *= 1.0 - seam * 0.45;
+        wH -= seam * 0.004;
+        // each board a little lower than the one above (lap)
+        wH += pf * 0.003;
+      }
     } else if (ty < 0.62) {
       // ---- andesite: grainy, porous -----------------------------------------
       float gr = nC.r * 0.6 + texture2D(uNoise, uv * 7.3 + so).g * 0.4;
@@ -297,7 +321,7 @@ const FRAG_COLOR = /* glsl */ `
     // round dot), pale grey-green and now and then a yellow-orange one, with a
     // lighter growing rim and a darker, older centre
     if (!earth && age > 0.2 && fine > 0.0) {
-      float colony = smoothstep(0.6, 0.74, nB.b * 0.65 + nA.r * 0.35 + age * 0.12);
+      float colony = smoothstep(0.6, 0.74, nB.b * 0.65 + nA.r * 0.35 + age * 0.12) * min(1.0, uMossAmt * 3.0);
       if (colony > 0.0) {
         vec2 lq = uv * 6.0 + so * 21.0 + (texture2D(uNoise, uv * 0.8 + so).rg - 0.5) * 1.1;
         vec3 lv = wVoronoi(lq);
@@ -314,7 +338,7 @@ const FRAG_COLOR = /* glsl */ `
       }
     }
     // cracks through plaster, stone and tiles
-    if (age > 0.3 && !earth && (ty < 0.06 || (ty > 0.37 && ty < 0.62) || ty > 0.87)) {
+    if (age > 0.3 && !earth && (ty < 0.06 || (ty > 0.46 && ty < 0.62) || ty > 0.87)) {
       vec3 cv = wVoronoi(uv * 1.5 + so * 5.0 + (nC.rg - 0.5) * 0.3);
       float keep = step(0.7, texture2D(uNoise, uv * 0.21 + so).a + (age - 0.6) * 0.3);
       float cw = 0.0013 + px * 0.6;
@@ -352,7 +376,7 @@ export function createWearMaterial(shared, { side = THREE.FrontSide, key = 'wear
       .replace('#include <roughnessmap_fragment>', FRAG_ROUGH)
       .replace('#include <normal_fragment_maps>', FRAG_NORMAL);
   };
-  mat.customProgramCacheKey = () => `makam-${key}-v2`;
+  mat.customProgramCacheKey = () => `makam-${key}-v3`;
   mat.userData.wear = uniforms;
   return mat;
 }

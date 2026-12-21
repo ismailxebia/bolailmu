@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { CAST_END, STOMP_HIT } from '../game/defense.js';
+import { STOMP_HIT } from '../game/defense.js';
 import { CELEB_DURATION, CELEB_POSE_END } from '../game/celebration.js';
 import { SHIELD_CINEMA, SHIELD_ERUPT } from '../game/waterShield.js';
 import { CHARGE_LOAD } from '../game/fireCharge.js';
@@ -52,7 +52,7 @@ export class ShotCamera {
     // Descend before the last bend. Use distance along the shot so a
     // diagonal approach gets just as much time as a straight drive.
     const remaining = coil ? shot.origin.distanceTo(shot.target) - shot.travel : 0;
-    const nearNet = coil ? 1 - smoothstep(remaining, 2.6, 13.2)
+    const nearNet = coil ? 1 - smoothstep(remaining, 3.8, 15.6)
       : smoothstep(Math.abs(shot.position.x), goal.halfLength - 6.2, goal.halfLength + 0.7);
     // Keep the support boot to one side of the ball for either kicking foot.
     const approach = shot.player.strikeSide === side ? 0.5 : -0.4;
@@ -210,33 +210,44 @@ export class ShotCamera {
     }
     if (!clearance) return;
 
-    // Open the keeper's side of the frame before the gloves arrive. Hold
-    // the line of action on a save and let the ball lead on a breakthrough.
+    // Get low before the last bend. Leave space in front of the nose so
+    // the ball travels across the frame as the keeper comes into view.
     const parry = clash && !clash.through && clash.releasedAt != null;
-    const approach = (1 - smoothstep(remaining, 2.65, 9.6)) * clearance * amount;
+    const approach = (1 - smoothstep(remaining, 3.8, 12.4)) * clearance * amount;
     if (approach > 0) {
       const age = clash?.age ?? 0;
       const press = smoothstep(age, 0, .38);
-      const escape = smoothstep(shot.releaseAge, 0, parry ? .43 : .26);
+      const escape = smoothstep(shot.releaseAge, 0, parry ? .43 : .16);
       const recoil = .059 * Math.exp(-12 * age) * Math.sin(40 * age);
-      const angle = -.46 + .38 * press + (parry ? -.22 : .24) * escape - .12 * dir.z;
-      const pitch = .164 - .062 * press + .056 * escape + recoil * .27;
-      const height = 2.48 - .77 * press + (parry ? 1.62 : .56) * escape + recoil;
-      const width = 3.12 - .99 * press + (parry ? 2.1 : .88) * escape;
-      const fov = this.wide ? 34 : clamp(26 / cam.aspect, 35, 53);
+      // Arc behind the ball during the contest, looking through the gap
+      // beside the keeper. Stay on the field side of the crossbar.
+      const near = smoothstep(dir.z, 0, .30);
+      const far = smoothstep(-dir.z, 0, .5);
+      const angle = -.52 - .13 * near + .31 * far - (.56 - .18 * near - .28 * far) * press
+        + (parry ? .28 : -(.40 + .1 * far) * (1 - near)) * escape;
+      const pitch = .167 + (.15 + .1 * far) * press + (parry ? .03 : .15) * escape + recoil * .27;
+      const height = 2.42 - .54 * press + (parry ? 1.62 : .51) * escape + recoil;
+      const width = 3.46 - .99 * press + (parry ? 2.1 : .78) * escape;
+      const fov = (this.wide ? 34 : clamp(26 / cam.aspect, 35, 53)) + 12 * press;
       const range = Math.max(height, width / cam.aspect) * .5 / Math.tan(degToRad(fov * .5));
-      const lead = this.wide ? .73 : .49;
-      this.target.copy(shot.position).addScaledVector(dir, -.27 + .35 * press - lead * escape);
+      const lead = .74 * smoothstep(remaining, 1.6, 5.3);
+      this.target.copy(shot.position).addScaledVector(dir, lead - .08 + .14 * press);
+      // Let the ball outrun the camera, lifting over the falling shoulder.
+      // Keep the gloves and the gap to the net in the same shot.
+      if (clash?.through && clash.releasePoint) {
+        const span = this.target.distanceTo(clash.releasePoint);
+        this.target.lerp(clash.releasePoint, Math.min(.44, (this.wide ? .83 : .56) / Math.max(.01, span)));
+      }
       if (parry) this.target.lerp(clash.point, 1 - smoothstep(shot.releaseAge, 0, .15))
         .lerp(shot.ball.pos, .54 * escape);
-      this.target.y = .69 - .16 * press + .09 * escape + recoil;
+      this.target.y = .67 - .12 * press + .10 * escape + recoil;
       this.moveLens(cam, approach, angle, pitch, range, fov);
     }
     // The simulation reports the crossing one frame before the goal
     // director takes over. Carry that exact lens into the same entry.
     // A clean finish and a fingertip graze have no resistance interval.
     // Start clearing the post on approach even if neither glove connects.
-    const line = 1 - smoothstep(remaining, .20, 1.63);
+    const line = 1 - smoothstep(remaining, .14, 2.93);
     const weight = Math.max(line, clash ? smoothstep(clash.age, .02, .39) : 0) * clearance;
     if (shot.ball.goalEntry?.anaconda) {
       const view = this.netView;
@@ -255,17 +266,12 @@ export class ShotCamera {
   // Compensate with FOV so the ball keeps its apparent size across maps.
   clearPost(cam, ball, weight) {
     const v = this.eye.subVectors(cam.position, this.focus);
-    const room = ball.goal.goalHalfWidth + .12 - this.focus.z;
+    const room = ball.goal.goalHalfWidth - .11 - this.focus.z;
     if (v.z <= room || weight <= 0) return;
     const distance = v.length();
-    // On a near-side deflection, curve up over the cords instead of
-    // driving the near clipping plane through the spinning ball.
-    const margin = Math.max(1.15, room);
-    const lift = (1 - smoothstep(margin, .0, 2.47)) * smoothstep(v.z - margin, 0, .85);
-    const z = Math.min(margin, v.z);
-    const x = v.x * z / v.z + .90 * lift;
-    const y = v.y * z / v.z + 1.18 * lift;
-    v.lerp(this.target.set(x, y, z), weight);
+    // The near upright constrains the lateral rail only. Keep the height
+    // and the pitch-side standoff as the ball runs towards the corner.
+    v.z = lerp(v.z, room, weight);
     cam.position.copy(this.focus).add(v);
     cam.fov = Math.min(100, 2 * THREE.MathUtils.radToDeg(Math.atan(Math.tan(degToRad(cam.fov * .5)) * distance / v.length())));
     cam.updateProjectionMatrix();
@@ -335,8 +341,11 @@ export class ShotCamera {
     this.rotation.copy(cam.quaternion);
     this.fov = cam.fov;
     const t = defense.castTime;
-    const weight = smoothstep(t, 0, 0.42) * (1 - smoothstep(t, STOMP_HIT + 0.18, CAST_END));
-    const hit = smoothstep(t, STOMP_HIT - 0.08, STOMP_HIT + 0.27);
+    const pullback = defense.quake ? .64 : .18;
+    const weight = smoothstep(t, 0, 0.42) * (1 - smoothstep(t, STOMP_HIT + pullback, defense.castEnd));
+    const hit = defense.quake
+      ? smoothstep(t, STOMP_HIT - .09, STOMP_HIT + .42)
+      : smoothstep(t, STOMP_HIT - .08, STOMP_HIT + .27);
     // Approach from the right boot side and crane up as the wave spreads.
     const yaw = defense.player.yaw;
     // Interpolate in orbit space. A turn toward -X would otherwise
@@ -346,12 +355,22 @@ export class ShotCamera {
     const azimuth = Math.atan2(start.x, start.z);
     const turn = yaw - 1.66 - azimuth;
     const angle = azimuth + weight * (Math.atan2(Math.sin(turn), Math.cos(turn)) + 0.52 * smoothstep(t, 0, STOMP_HIT));
-    const pitch = lerp(Math.asin(start.y / far), 0.19 + hit * 0.48, weight);
-    const height = Math.max(2.88, 2.22 / cam.aspect) + hit * 2.3;
+    const pitch = lerp(Math.asin(start.y / far), 0.19 + hit * (defense.quake ? .45 : .48), weight);
+    const height = Math.max(2.88, 2.22 / cam.aspect) + hit * (defense.quake ? Math.max(2.82, 3.32 / cam.aspect) : 2.3);
     const closeFov = Math.max(42, THREE.MathUtils.radToDeg(2 * Math.atan(height / 16)));
     const distance = 0.5 * height / Math.tan(degToRad(closeFov * 0.5));
     this.target.copy(defense.pos).lerp(defense.center, 0.26 + hit * 0.6);
     this.target.y = 0.93 - 0.38 * hit;
+    if (defense.quake && defense.quakeAge >= 0) {
+      const victim = defense.duel.opponent.pos;
+      const toward = Math.min(.36, 1.12 / Math.max(.01, victim.distanceTo(defense.center))) * hit;
+      this.target.x += (victim.x - this.target.x) * toward;
+      this.target.z += (victim.z - this.target.z) * toward;
+      const age = defense.quakeAge;
+      const tremor = .061 * Math.exp(-age * 8);
+      this.target.y += tremor * Math.sin(age * 64);
+      this.target.x += tremor * .55 * Math.sin(age * 43);
+    }
     this.eye.set(Math.sin(angle) * Math.cos(pitch), Math.sin(pitch), Math.cos(angle) * Math.cos(pitch));
     this.focus.lerpVectors(rig.shadowFocus, this.target, weight);
     cam.position.copy(this.focus).addScaledVector(this.eye, far * Math.pow(distance / far, weight));
@@ -389,7 +408,8 @@ export class ShotCamera {
       const sweep = smoothstep(u, .02, .69);
       const push = smoothstep(u, 0, .47);
       const pull = smoothstep(u, .94, celebration.heroStart - arrival);
-      const azimuth = carry ? 1.23 - .65 * smoothstep(u, .51, 1.49)
+      const corner = carry ? 1 - smoothstep(goal.goalHalfWidth - celebration.impact.center.z, .18, 1.62) : 0;
+      const azimuth = carry ? 1.89 + 1.25 * corner + .58 * smoothstep(u, .51, 1.49)
         : 1.42 - .98 * smoothstep(t, .12, celebration.heroStart);
       const radius = 1.48 - .51 * push + .69 * pull;
       fx = ball.pos.x;

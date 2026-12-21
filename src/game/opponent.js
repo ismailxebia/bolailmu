@@ -174,6 +174,17 @@ export class Opponent extends TackleController {
 
     const ballDistance = Math.hypot(ball.pos.x - this.pos.x, ball.pos.z - this.pos.z);
     const humanDistance = Math.hypot(human.pos.x - this.pos.x, human.pos.z - this.pos.z);
+    // Once the seal is held, close down the shooting lane and face the
+    // ball. Extra animation time must not create a new tackle on a held boot.
+    const shot = human.ultimate;
+    if (shot?.kind === 'anaconda' && shot.casting && shot.holdTime > 0) {
+      const step = Math.max(0, 1 - 1.9 / Math.max(.01, ballDistance));
+      this.state = 'contain';
+      this.throttle = .55;
+      this.moveX = this.pos.x + (ball.pos.x - this.pos.x) * step;
+      this.moveZ = this.pos.z + (ball.pos.z - this.pos.z) * step;
+      return;
+    }
     if (!human.hasBall || humanDistance > this.engageRadius * 1.3) this.engaged = false;
     else if (humanDistance <= this.engageRadius && (human.pos.x > -2 || humanDistance < 4.5)) this.engaged = true;
     if (human.hasBall && this.engaged) {

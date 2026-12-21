@@ -92,13 +92,14 @@ const MOODS = {
   night: { v: [0.03, 0.48, 0.8, 0.6], color: '#2c3a52' },
 };
 
-// clear: { x, z, hx, hz } rectangle where the mist thins (the pitch)
-export function createMist(shared, clear = { x: 0, z: 0, hx: 0, hz: 0 }) {
+// clear: { x, z, hx, hz } rectangle where the mist thins (the pitch);
+// moods: per preset { v: [density, falloff, wisp, scatter], color } (a map's own)
+export function createMist(shared, clear = { x: 0, z: 0, hx: 0, hz: 0 }, moods = MOODS) {
   const uniforms = {
-    uMist: { value: new THREE.Vector4(...MOODS.day.v.slice(0, 2), 0, MOODS.day.v[2]) },
-    uMist2: { value: new THREE.Vector4(0, 0, WISP_SCALE, MOODS.day.v[3]) },
+    uMist: { value: new THREE.Vector4(...moods.day.v.slice(0, 2), 0, moods.day.v[2]) },
+    uMist2: { value: new THREE.Vector4(0, 0, WISP_SCALE, moods.day.v[3]) },
     uMistClear: { value: new THREE.Vector4(clear.x, clear.z, clear.hx, clear.hz) },
-    uMistColor: { value: new THREE.Color(MOODS.day.color) },
+    uMistColor: { value: new THREE.Color(moods.day.color) },
     uMistSun: { value: new THREE.Color() },
     uMistSunDir: { value: new THREE.Vector3(0, 1, 0) },
     uMistNoise: shared.uNoise,
@@ -108,7 +109,7 @@ export function createMist(shared, clear = { x: 0, z: 0, hx: 0, hz: 0 }) {
     uMistLamps: shared.uLamps,
   };
   const target = { v: new THREE.Vector4(), color: new THREE.Color() };
-  const cur = { v: new THREE.Vector4(...MOODS.day.v), color: new THREE.Color(MOODS.day.color), ready: false };
+  const cur = { v: new THREE.Vector4(...moods.day.v), color: new THREE.Color(moods.day.color), ready: false };
   const tmp = new THREE.Color();
 
   function patch(material) {
@@ -152,7 +153,7 @@ export function createMist(shared, clear = { x: 0, z: 0, hx: 0, hz: 0 }) {
     // follow the time of day; s = environment state, moonDir = where the moon
     // is drawn in the sky (the mist glows towards it at night)
     update(dt, preset, s, time, moonDir) {
-      const m = MOODS[preset] || MOODS.day;
+      const m = moods[preset] || moods.day;
       target.v.fromArray(m.v);
       target.color.set(m.color);
       const k = cur.ready ? 1 - Math.exp(-dt * 1.6) : 1;

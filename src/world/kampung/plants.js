@@ -456,7 +456,10 @@ export class PlantFactory {
   // and curves back up, a fibrous crown, 20+ arching fronds whose leaflets
   // hang from the rachis in a V, dead fronds hanging under the crown and
   // bunches of coconuts.
-  palm({ x, z, h = 10, seed = 1, lean = 0.12, yaw = 0 }) {
+  // Optional (coast map): crown scales the fronds, young (0..1) gives a
+  // short palm with an upright crown and no nuts, sweep bends the crown
+  // towards sweepYaw like a palm that has grown in the sea wind.
+  palm({ x, z, h = 10, seed = 1, lean = 0.12, yaw = 0, crown = 1, young = 0, sweep = 0, sweepYaw = 0 }) {
     const rng = new RNG(seed);
     const dir = V(Math.cos(yaw), 0, Math.sin(yaw));
     const across = V(-dir.z, 0, dir.x);
@@ -498,9 +501,10 @@ export class PlantFactory {
     const F = rng.int(22, 28);
     const mature = new THREE.Color('#5f8f35');
     for (let i = 0; i < F; i++) {
-      const r = i / (F - 1);
+      const r = (i / (F - 1)) * (1 - 0.4 * young);
       const spear = r < 0.05;
-      const fyaw = i * GOLDEN + rng.range(-0.25, 0.25);
+      let fyaw = i * GOLDEN + rng.range(-0.25, 0.25);
+      if (sweep) fyaw += sweep * Math.sin(sweepYaw - fyaw);
       const fd = V(Math.cos(fyaw), 0, Math.sin(fyaw));
       const b = top.clone().addScaledVector(fd, 0.08 + 0.14 * r);
       b.y += 0.2 - 0.5 * r;
@@ -513,12 +517,12 @@ export class PlantFactory {
       colLeaf.multiplyScalar(tone);
       const colRachis = new THREE.Color(r < 0.14 ? '#c4c47a' : '#a9a35c').lerp(_tmpC2.set('#b8a05a'), yel);
       this._frond(rng, b, fd, {
-        L: (spear ? 2.0 : lerp(3.3, 4.7, Math.min(1, r * 2))) * rng.range(0.92, 1.06),
+        L: (spear ? 2.0 : lerp(3.3, 4.7, Math.min(1, r * 2))) * rng.range(0.92, 1.06) * crown,
         el0: (spear ? 84 : lerp(64, -16, (r - 0.05) / 0.95) + rng.range(-8, 8)) * DEG,
         bend: (spear ? 6 : lerp(32, 88, r) + rng.range(-10, 10)) * DEG,
         vAng: (spear ? -60 : lerp(6, 50, r) + rng.range(-5, 5)) * DEG,
         aFwd: spear ? [10, 6] : [68, 34],
-        Lmax: (spear ? 0.6 : 0.95) * rng.range(0.92, 1.08),
+        Lmax: (spear ? 0.6 : 0.95) * rng.range(0.92, 1.08) * Math.sqrt(crown),
         droop: lerp(0.08, 0.42, r),
         colLeaf,
         colRachis,
@@ -528,7 +532,7 @@ export class PlantFactory {
       });
     }
     // dead fronds hanging under the crown
-    const dead = rng.int(2, 4);
+    const dead = Math.round(rng.int(2, 4) * (1 - young));
     for (let i = 0; i < dead; i++) {
       const fyaw = rng.range(0, Math.PI * 2);
       const fd = V(Math.cos(fyaw), 0, Math.sin(fyaw));
@@ -553,7 +557,7 @@ export class PlantFactory {
     // bunches of coconuts between the frond bases
     const nut = new THREE.SphereGeometry(0.135, 8, 6);
     nut.scale(1, 1.15, 1);
-    const bunches = rng.int(2, 3);
+    const bunches = young > 0.5 ? 0 : rng.int(2, 3);
     for (let k = 0; k < bunches; k++) {
       const a = rng.range(0, Math.PI * 2);
       const cx = top.x + Math.cos(a) * 0.36;

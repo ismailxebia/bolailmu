@@ -373,14 +373,14 @@ export class Ambience {
     voice.source.stop(now + fade + 0.05);
   }
 
-  async castSkill(timeToImpact) {
+  async castSkill(timeToImpact, quake = false) {
     if (!this.on || !this.ctx) return;
     this.stopCast();
     const ctx = this.ctx;
     const start = ctx.currentTime;
     const voice = { source: null, gain: null };
     this.castVoice = voice;
-    const buffer = await this.castReady;
+    const buffer = await (quake ? this.anacondaSamples?.earth : this.castReady);
     if (this.castVoice !== voice) return;
     const now = ctx.currentTime;
     const elapsed = now - start;
@@ -396,12 +396,18 @@ export class Ambience {
     const gain = voice.gain = ctx.createGain();
     source.buffer = buffer;
     gain.gain.setValueAtTime(0, now);
-    gain.gain.linearRampToValueAtTime(1, now + Math.min(0.19, timeToImpact - elapsed));
+    gain.gain.linearRampToValueAtTime(quake ? .36 : 1, now + Math.min(0.19, timeToImpact - elapsed));
+    if (quake) {
+      gain.gain.linearRampToValueAtTime(.31, start + timeToImpact + .8);
+      gain.gain.linearRampToValueAtTime(0, start + timeToImpact + 2.2);
+    }
     source.connect(gain).connect(this.master);
     source.onended = () => {
       if (this.castVoice === voice) this.castVoice = null;
     };
-    source.start(now, Math.max(0, CAST_TRANSIENT - timeToImpact + elapsed));
+    const peak = quake ? 2.56 : CAST_TRANSIENT;
+    source.start(now, Math.max(0, peak - timeToImpact + elapsed));
+    if (quake) source.stop(start + timeToImpact + 2.25);
   }
 
   stopCast() {

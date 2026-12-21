@@ -678,6 +678,8 @@ export class Goalkeeper {
     const { through, sideBias, relSpeed, isFingertipGraze, radius } = shot.clash;
     shot.clash.releasedAt = shot.clash.age;
     const contactPos = this._ballSnap.copy(ball.pos);
+    // The nose stops at the compressed gloves even if the ball slips free.
+    if (shot.kind === 'anaconda') shot.clash.releasePoint = contactPos.clone();
     if (through) {
       const power = (shot.breakthroughChance - 0.5) * 2;
       // Let it slip off one glove. The keeper rolls the other way,
@@ -1087,9 +1089,11 @@ export class Goalkeeper {
       this.diveFloorHit = this.diveLift === 0;
       this.vel.multiplyScalar(Math.exp(-dt * (this.diveFloorHit ? 6.2 : 0.85)));
       if (this._knockHeavy) {
-        // The hips travel back first. Shoulders settle onto the pitch after
-        // the feet leave it, then pause briefly before the keeper rolls up.
-        fall = smooth(0, 0.36, this.stateTime + dt);
+        // On a breakthrough, rotate fastest as the gloves give way. The
+        // regular rebound leaves the keeper time to brace before falling.
+        const thrown = this.drivenBack && shot?.kind === 'anaconda';
+        fall = thrown ? 1 - (1 - clamp((this.stateTime + dt) / .25, 0, 1)) ** 2
+          : smooth(0, .36, this.stateTime + dt);
         this.bodyPitch = -0.20 - 1.24 * fall;
         this.bodyRoll = -this.recoilSide * (0.14 + 0.22 * Math.sin(fall * Math.PI));
         this.torsoPitch = 0.15 * fall;
