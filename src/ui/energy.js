@@ -13,7 +13,7 @@ export function createEnergyMeter(button, hero = 'player', skill = 'Hiu Air') {
   const fill = button.querySelector('#energy-fill');
   const label = button.querySelector('#energy-level');
   let lastStatus;
-  return (shot) => {
+  return (shot, enabled = true, captain = true) => {
     const hidden = !shot.showMeter;
     if (button.hidden !== hidden) button.hidden = hidden;
     if (hidden) {
@@ -21,12 +21,16 @@ export function createEnergyMeter(button, hero = 'player', skill = 'Hiu Air') {
       if (!button.disabled) button.disabled = true;
       return;
     }
-    const { energy, ready } = shot;
+    const { energy } = shot;
+    const ready = enabled && shot.ready;
     const pct = Math.floor(energy * 100);
     const touch = document.body.classList.contains('touch');
     let status = pct + '%';
     let title = 'Giring bola untuk mengisi energi ' + skill;
-    if (ready) {
+    if (!captain) {
+      status = 'ST · ' + pct + '%';
+      title = 'Oper ke kapten (ST) untuk memakai ' + skill;
+    } else if (ready) {
       status = touch ? 'Ketuk' : 'Siap';
       title = touch ? 'Ketuk untuk menendang dengan ' + skill : skill + ' (Q)';
     } else if (pct === 100 && shot.cd > 0) {

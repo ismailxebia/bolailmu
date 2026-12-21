@@ -90,6 +90,7 @@ function attachKeeperGloves(body, kit = KEEPER_KIT) {
 export async function createCharacter(
   loader = new GLTFLoader(),
   variant = new URLSearchParams(globalThis.location?.search).get('player'),
+  number,
 ) {
   const classic = variant === 'classic';
   const opponent = variant === 'opponent';
@@ -102,7 +103,8 @@ export async function createCharacter(
   model.name = opponent ? 'opponent-model' : 'player-model';
   model.scale.setScalar(SCALE);
 
-  const { meshes, material } = classic ? dressClassic(model) : await dressUniversal(model, { role: opponent ? 'opponent' : ujang ? 'ujang' : 'player' });
+  const role = opponent || ujang || variant === 'partner' || variant === 'rivalPartner' || variant === 'greenPartner' ? variant : 'player';
+  const { meshes, material } = classic ? dressClassic(model) : await dressUniversal(model, { role, number });
   const activeMeshes = [...meshes];
   const updateBand = ujang ? fitHeadband(model, activeMeshes) : null;
   if (opponent) {
@@ -169,6 +171,7 @@ export async function createCharacter(
     snapFeet: () => rig.snapFeet(),
     getCapsules: (out) => rig.getCapsules(out),
     getFootContact: (side, out) => rig.getFootContact(side, out),
+    receive: rig.receive,
     getThighCenter: (side, out) => rig.getThighCenter(side, out),
     KICK_HIT: rig.KICK_HIT,
     set onFootDown(fn) {

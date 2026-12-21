@@ -46,7 +46,9 @@ export function createSharedUniforms({
     uChargeBend: { value: 0 }, // signed curvature of the charge lane
     uChargePath: { value: new THREE.Vector4() }, // dash origin xz, direction xz
     uChargeBurn: { value: new THREE.Vector4(0, 0, 0, 0) }, // distance, flame phase, char, heat
-    uQuake: { value: new THREE.Vector4() },
+    // Vector4() defaults w to 1. The ground shader discards a 4.14 m disc
+    // whenever w is positive, even in modes with no replacement quake mesh.
+    uQuake: { value: new THREE.Vector4(0, 0, 0, 0) },
     uScorch: { value: new THREE.Vector4() }, // launch xz, charring, live heat
     uFlood: { value: new THREE.Vector4() }, // centre xz, water radius, drainage
     uTrail: { value: null },

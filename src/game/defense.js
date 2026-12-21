@@ -69,8 +69,9 @@ export class Defense extends TackleController {
     return poolRadiusAt(this.poolAge);
   }
   get pace() {
-    const npc = this.duel.opponent;
-    if (this.poolAge < 0 || !npc.hasBall || this.duel.owner !== npc.player) return 1;
+    if (this.poolAge < 0) return 1;
+    const npc = this.duel.opponent.player;
+    if (!npc.hasBall || this.duel.owner !== npc) return 1;
     const d = Math.hypot(npc.pos.x - this.center.x, npc.pos.z - this.center.z);
     return 0.45 + 0.55 * smoothstep(d, this.radius * 0.82, this.radius);
   }
@@ -108,6 +109,7 @@ export class Defense extends TackleController {
     this.castTime = 0;
     this.trapCD = this.quake ? QUAKE_CD : TRAP_CD;
     this.quakeSpent = false;
+    this.quakeHits = new Set();
     this.cinematic = cinematic;
     this.center.copy(this.pos);
     this.character.getFootContact(-1, this.boot);
@@ -143,18 +145,29 @@ export class Defense extends TackleController {
 
   // One outward pulse per stomp. The broken pitch left behind is cosmetic.
   _quakeImpact() {
-    const victim = this.duel.opponent.player;
+    const targets = this.duel.rivals ?? [this.duel.opponent.player];
+    for (const victim of targets) {
+      if (!this.quakeHits.has(victim)) this._quakeHit(victim);
+    }
+    this.quakeSpent = this.quakeHits.size === targets.length || this.quakeAge >= QUAKE_TRAVEL;
+  }
+
+  _quakeHit(victim) {
     dir.subVectors(victim.pos, this.center);
     dir.y = 0;
     const distance = dir.length();
     const reached = distance <= this.radius;
-    this.quakeSpent = reached || this.quakeAge >= QUAKE_TRAVEL;
     if (!reached || victim.reaction?.type === 'fall' || this.duel.playState !== 'live') return;
+    this.quakeHits.add(victim);
     if (distance < .001) dir.set(this.facing.x, 0, this.facing.z);
     else dir.divideScalar(distance);
     const carrying = this.duel.owner === victim || (!this.duel.owner && victim.hasBall);
     const force = 1.32 - .5 * distance / QUAKE_RADIUS;
     victim.vel.multiplyScalar(.24);
+    if (victim.tackle?.action) {
+      victim.tackle.action = null;
+      victim.defending = false;
+    }
     applyReaction(victim, 'fall', dir, force);
     victim.controlAllowed = false;
     if (!carrying) return;

@@ -41,11 +41,11 @@ export function createFireChargeEffect(scene, shared, sky, quality, npc, player)
   group.visible = false;
   scene.add(group);
   const low = quality.tier === 'low';
-  const lead = anchors(npc);
-  const victim = anchors(player);
   const { u, makeMat } = createFireMaterials(shared, sky);
+  const lead = anchors(npc);
+  const victims = [player, ...(player.mates ?? [])].map(actor => ({ actor, bones: anchors(actor),
+    heat: heatKit(actor, shared.uNoise, u.uTime) }));
   const attackerHeat = heatKit(npc, shared.uNoise, u.uTime);
-  const playerHeat = heatKit(player, shared.uNoise, u.uTime);
   // The lane and shirt never overwrite the pitch's Fire Tornado scorch.
   u.uScorch = { value: new THREE.Vector4() };
   const joints = ['uLeft', 'uRight', 'uHips', 'uElbowL', 'uElbowR', 'uFootL', 'uFootR'];
@@ -78,14 +78,15 @@ export function createFireChargeEffect(scene, shared, sky, quality, npc, player)
   return function draw(dt, pixels, reduced, realDt = dt) {
     const a = npc.charge;
     const trail = npc.chargeTrail;
-    const r = player.reaction;
+    const victim = victims.find(v => v.actor.reaction?.fireOrigin);
+    const r = victim?.actor.reaction;
     const age = r?.fireOrigin ? r.t + (r.phase === 'getup' ? r.duration : 0) : Infinity;
     const burn = 1 - smoothstep(age, 0.34, 0.88);
     const build = a ? 0.42 * smoothstep(a.t, 0, 0.38) + 0.58 * smoothstep(a.t, 0.38, CHARGE_LOAD) : 0;
     const attack = a ? build * (1 - smoothstep(a.brake, 0, 0.94)) : 0;
     const intensity = reduced ? 0.62 : 1;
     attackerHeat.value = attack * intensity;
-    playerHeat.value = burn * intensity * 0.68;
+    for (const v of victims) v.heat.value = v === victim ? burn * intensity * .68 : 0;
 
     track.visible = !!trail && trail.age < TRACK_FLAME_TIME;
     const lane = shared.uChargeBurn.value;
@@ -111,7 +112,7 @@ export function createFireChargeEffect(scene, shared, sky, quality, npc, player)
     u.uDrive.value = a ? a.drive * (1 - a.brake) : 0;
     u.uBurn.value = burn > 0 ? 1 : 0;
     u.uScorch.value.w = (burn || attack) * intensity;
-    const bones = burn ? victim : lead;
+    const bones = burn ? victim.bones : lead;
     for (let i = 0; i < bones.length; i++) bones[i].getWorldPosition(u[joints[i]].value);
     if (a) {
       u.uFlightDir.value.copy(a.dir);

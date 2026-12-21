@@ -91,6 +91,9 @@ export class WaterShield {
       && !this.active
       && play === 'live'
       && !this.keeper.holdingBall
+      && this.keeper.state !== 'dive'
+      && this.keeper.state !== 'knockback'
+      && this.keeper.state !== 'recover'
       && this.keeper.state !== 'slump'
       && this.keeper.state !== 'retrieve_goal';
   }

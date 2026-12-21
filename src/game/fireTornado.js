@@ -23,7 +23,7 @@ export const FIRE_CLASH_TIME = 0.40;
 export const FIRE_REACTION_TIME = 3;
 export const FIRE_RESIDUAL = 5;
 export const FIRE_CHAR = 5;
-const REACTION_RANGE = 9.5;
+const REACTION_RANGE = 6.8;
 const BOOT_CLEARANCE = 0.50;
 const WALL_FRONT = SHIELD_OFFSET + SHIELD_CURVE + SHIELD_THICKNESS * 0.5;
 const FULL_DRIBBLE_DIST = 8.5;
@@ -220,8 +220,9 @@ export class FireTornado {
     }
     this.decision = 'offered';
     this.remaining = FIRE_REACTION_TIME;
-    // Spend at most 55% of the available distance on the decision.
-    this.approachRate = Math.min(0.045, 0.55 * runway / FIRE_REACTION_TIME);
+    // Only translation pauses. Preserve the incident velocity for a
+    // normal save, including the first physics frame after timeout.
+    this.approachRate = 0;
   }
 
   _secondsToWall() {
@@ -687,7 +688,7 @@ export class FireTornado {
       }
 
       // Roaring aerial spin + live flight position tracking.
-      this._spinBall(realDt * 6 + dt * 13);
+      this._spinBall(this.choosing ? realDt * 19 : realDt * 6 + dt * 13);
       this.position.copy(b.impact || b.pos);
       this.travel = this.position.distanceTo(this.origin);
 

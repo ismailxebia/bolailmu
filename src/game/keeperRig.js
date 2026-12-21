@@ -619,6 +619,9 @@ export function createKeeperRig({ root, model, clips }) {
 
     const rawSpeed = st.speed ?? 0;
     const isGuardMode = mode === 'alert' || mode === 'brace' || mode === 'guard';
+    const rise = mode === 'rise' ? st.rise : 0;
+    const secure = st.secure ?? 0;
+    const lateral = rise > 0 && st.diveStyle !== 'two_high';
     const kneeling = mode === 'knee_scoop' || mode === 'pickup';
     const fall = st.fall ?? 0;
     const getUp = st.getUp ?? 0;
@@ -629,7 +632,7 @@ export function createKeeperRig({ root, model, clips }) {
     const wind = smooth(0, 0.40, throwPhase) * (1 - smooth(0.45, 0.70, throwPhase));
     const drive = smooth(0.37, 0.69, throwPhase) * (1 - smooth(0.76, 1, throwPhase));
     const bend = rolling ? smooth(0.08, 0.62, throwPhase) * (1 - smooth(0.70, 1, throwPhase)) : 0;
-    const setMode = throwing || st.backstep || (mode === 'hold' && rawSpeed < 0.08)
+    const setMode = rise > 0 || throwing || st.backstep || (mode === 'hold' && rawSpeed < 0.08)
       || onBack || isGuardMode || mode === 'relaxed' || kneeling || mode === 'gather' || mode === 'water_shield';
     // The keeper handles all set-position footwork, including small forward
     // and diagonal corrections. Only a genuine run uses the locomotion clips.
@@ -681,10 +684,11 @@ export function createKeeperRig({ root, model, clips }) {
       kneeW = damp(kneeW, 0, 12, dt);
     }
     // Blend arm toward IK target smoothly: ramp diveW briskly so arms open cleanly without mid-blend folding.
-    diveW = damp(diveW, mode === 'dive' ? 1 : 0, 26, dt);
+    const extension = mode === 'dive' ? 1 : rise ? 1 - smooth(.08, .68, rise) : 0;
+    diveW = damp(diveW, extension, 26, dt);
     recoilW = damp(recoilW, mode === 'knockback' || mode === 'recover' ? (st.recoilAmount ?? 1) : 0, 16, dt);
     slumpW = damp(slumpW, mode === 'slump' ? 1 : 0, 9, dt);
-    holdW = damp(holdW, mode === 'hold' || mode === 'gather' ? 1 : 0, 14, dt);
+    holdW = damp(holdW, mode === 'hold' || mode === 'gather' || secure ? 1 : 0, 14, dt);
     pickupW = damp(pickupW, mode === 'pickup' ? 1 : 0, 14, dt);
     throwW = damp(throwW, mode === 'throw' ? 1 : 0, 16, dt);
     shieldW = damp(shieldW, mode === 'water_shield' ? 1 : 0, 14, dt);
@@ -693,14 +697,23 @@ export function createKeeperRig({ root, model, clips }) {
 
     // Subtle athletic spring-bounce on the balls of the feet only when tense (brace & planted).
     const time = st.time ?? 0;
-    const braceBounce = braceW * (1 - isMoving * 0.85) * (Math.sin(time * 7.2) * 0.5 + 0.5) * 0.01;
+    // Weight moves between planted cleats. Breathing, scanning and
+    // anticipation overlap at different periods for the two keepers.
+    const planted = 1 - smooth(.08, 1.1, rawSpeed);
+    const inhale = Math.sin(2.18 * time + .21 * Math.sin(.9 * time));
+    const shift = planted * (relaxedW * .009 * Math.sin(1.32 * time)
+      + alertW * .014 * Math.sin(2.18 * time) + braceW * .011 * Math.sin(3.67 * time));
+    const pulse = .5 + .5 * Math.sin(time * 6.1 + .47 * Math.sin(time * 1.3));
+    const braceBounce = planted * (braceW * pulse * .014 + (relaxedW + alertW) * (.006 + .005 * inhale));
+    const cushion = st.cushion ?? 0;
+    const lowReach = (st.gloveReach ?? 0) * (1 - smooth(.53, 1.1, st.handTarget?.y ?? 1.1));
     const shufW = isGuardMode ? smooth(0.15, 2.6, rawSpeed) : 0;
     const targetDrop = kicking
       ? 0
       : kneeW * 0.415
         + alertW * 0.045 * (1 - shufW * 0.3)
         + braceW * 0.135 * (1 - shufW * 0.25)
-        + braceBounce
+        + braceBounce + .095 * lowReach + .046 * cushion
         + slumpW * 0.04
         + shieldW * lerp(0.19, 0.12, shieldPush);
     dropCur = damp(dropCur, Math.max(0, targetDrop), kneeling ? 23 : 12, dt);
@@ -709,7 +722,8 @@ export function createKeeperRig({ root, model, clips }) {
       ? 0
       : kneeW * 0.86
         + alertW * 0.04
-        + braceW * 0.115
+        + braceW * 0.115 + .17 * lowReach + .09 * cushion
+        + relaxedW * (.024 + .012 * inhale) + alertW * (.028 + .013 * inhale)
         + slumpW * 0.18
         + shieldW * lerp(-0.08, 0.15 * (1 - smooth(0.72, 1, shieldPhase)) + 0.05, shieldPush);
     leanCur = damp(leanCur, targetLean, kneeling ? 23 : 10, dt);
@@ -720,7 +734,10 @@ export function createKeeperRig({ root, model, clips }) {
     // Body pitch/roll/lift for physics-driven dives, knockbacks, and get-up.
     const tPitch = st.bodyPitch ?? 0;
     const tRoll = st.bodyRoll ?? 0;
-    const tLift = st.bodyLift ?? 0;
+    // Keep the hip loaded over the near knee as the torso rotates back
+    // upright. The last part of the rise transfers support to both boots.
+    const load = smooth(.23, .65, rise) * (1 - smooth(.62, .98, rise));
+    const tLift = (st.bodyLift ?? 0) - load * (lateral ? .32 : .105);
     pitchCur = damp(pitchCur, tPitch, st.bodyRate ?? 14, dt);
     rollCur = damp(rollCur, tRoll, st.bodyRate ?? 14, dt);
     liftCur = damp(liftCur, tLift, st.bodyRate ?? 18, dt);
@@ -739,7 +756,7 @@ export function createKeeperRig({ root, model, clips }) {
     const drop = dropCur + 0.062 * wind + 0.045 * drive + 0.26 * bend;
     const yaw = torsoYaw + twist;
     const pitch = torsoPitch + 0.36 * bend + 0.14 * drive - (rolling ? 0 : 0.11 * wind);
-    const roll = torsoRoll + 0.24 * bend + (rolling ? 0 : 0.10 * wind - 0.12 * drive);
+    const roll = torsoRoll + shift * .85 + 0.24 * bend + (rolling ? 0 : 0.10 * wind - 0.12 * drive);
 
     // Snapshot foot world transforms before lowering hips so planted cleats stay on turf.
     const grounded = !kicking && diveW < 0.15 && Math.abs(pitchCur) < 0.45 && Math.abs(rollCur) < 0.45 && liftCur < 0.08;
@@ -829,7 +846,7 @@ export function createKeeperRig({ root, model, clips }) {
     if ((grounded || onBack) && (drop > 1e-4 || solveGuardFeet)) {
       if (drop > 1e-4) {
         hips.getWorldPosition(_va);
-        _va.add(_vb.set(0.044 * drive - 0.05 * wind, -drop, forward).applyQuaternion(root.quaternion));
+        _va.add(_vb.set(shift + 0.044 * drive - 0.05 * wind, -drop, forward).applyQuaternion(root.quaternion));
         hips.parent.worldToLocal(_va);
         hips.position.copy(_va);
         hips.updateMatrixWorld(true);
@@ -898,6 +915,14 @@ export function createKeeperRig({ root, model, clips }) {
       }
     }
 
+    if (lateral) {
+      const tuck = smooth(.12, .52, rise) * (1 - smooth(.62, .97, rise));
+      for (const L of legs) {
+        const down = L.side === st.diveSide;
+        poseLegFK(L, down ? .43 : 1.28, down ? 1.96 : 1.56, down ? .68 : .25, .18, tuck);
+      }
+    }
+
     // Fold the hips on impact, tuck a foot under the body as it rolls
     // upright, then transfer weight into the planted-leg IK.
     if (onBack) {
@@ -926,6 +951,15 @@ export function createKeeperRig({ root, model, clips }) {
     spine[2].getWorldPosition(_chest);
 
     const ballTarget = st.handTarget || null;
+    if (secure && ballTarget) {
+      // Follow the posed chest through the roll, then meet the standing
+      // cradle exactly. Both palm solves and the live ball share one point.
+      _va.copy(_chest).addScaledVector(_f, .335).addScaledVector(_up, -.04);
+      _vb.set(0, 1.18, .235).applyQuaternion(root.quaternion).add(root.position);
+      _va.lerp(_vb, smooth(.68, 1, rise));
+      _va.y = Math.max(.225, _va.y);
+      ballTarget.lerp(_va, secure);
+    }
     const leadSide = st.diveSide ?? 1;
 
     // Arm IK weights & targets per state.
@@ -938,34 +972,44 @@ export function createKeeperRig({ root, model, clips }) {
       if (readyBlend > 0.005 && diveW < 0.5 && holdW < 0.5 && pickupW < 0.5 && throwW < 0.5 && recoilW < 0.4 && slumpW < 0.6 && shieldW < 0.5) {
         const tense = clamp(braceW / Math.max(readyBlend, 1e-4), 0, 1);
         const w = readyBlend * (1 - clamp(diveW * 1.4 + holdW + pickupW + throwW + recoilW * 1.2 + slumpW + shieldW, 0, 1));
-        const spread = lerp(0.32, 0.39, tense);
-        const fwd = lerp(0.25, 0.33, tense);
+        const spread = lerp(.285, .36, tense) + inhale * .012;
+        const fwd = lerp(.22, .32, tense) + .016 * pulse;
         const height = lerp(-0.29, -0.17, tense);
         const breath = lerp(Math.sin(time * 2.6) * 0.008, Math.sin(time * 5.8) * 0.015, tense);
         for (const A of arms) {
           const t = A.side > 0 ? _targetL : _targetR;
           t.copy(chestC)
             .addScaledVector(_lt, A.side * spread)
-            .addScaledVector(_f, fwd)
-            .addScaledVector(_up, height + breath * A.side * 0.5);
+            .addScaledVector(_f, fwd - A.side * shift)
+            .addScaledVector(_up, height + breath * .7 + shift * A.side);
           if (st.gloveReach && ballTarget) {
             const lane = clamp((ballTarget.z - root.position.z) * _lt.z, -0.33, 0.33);
             _pole.copy(chestC).addScaledVector(_lt, lane + A.side * 0.135)
               .addScaledVector(_f, 0.46);
-            _pole.y = ballTarget.y - 0.06;
+            _pole.y = ballTarget.y + (ballTarget.y < 1.04 ? .043 : -.062);
             t.lerp(_pole, st.gloveReach);
           }
           _pole.copy(_lt).multiplyScalar(A.side * 0.9).addScaledVector(_f, -0.25).addScaledVector(_up, -0.58);
           solveArm(A, t, _pole, w * lerp(0.68, 1.0, tense), false);
           if (st.gloveReach) {
             dorsal.copy(_f).negate();
-            fingersDir.copy(_up).addScaledVector(_lt, A.side * 0.22).normalize();
+            fingersDir.copy(_up).multiplyScalar(ballTarget.y < 1.04 ? -1 : 1).addScaledVector(_lt, A.side * .22).normalize();
             orientGlove(A, w * st.gloveReach);
           }
         }
         desiredCurl = lerp(desiredCurl, lerp(0.24, 0.08, tense), w);
-      } else if (relaxedW > 0.5 && alertW < 0.1 && braceW < 0.1) {
-        desiredCurl = 0.08;
+      }
+      if (relaxedW > .01 && mode === 'relaxed') {
+        // Keep the palms just clear of the shorts with elbows unlocked.
+        for (const A of arms) {
+          const t = A.side > 0 ? _targetL : _targetR;
+          t.copy(_hip).addScaledVector(_lt, .265 * A.side)
+            .addScaledVector(_f, .052 + .018 * inhale - shift * A.side)
+            .addScaledVector(_up, -.012 + .009 * inhale);
+          _pole.copy(_lt).multiplyScalar(A.side * .45).addScaledVector(_f, -.88);
+          solveArm(A, t, _pole, relaxedW * .8, false);
+        }
+        desiredCurl = .18;
       }
 
       // 2. Goal-conceded slump: hands droop slightly near hips/thighs.
@@ -983,8 +1027,8 @@ export function createKeeperRig({ root, model, clips }) {
       }
 
       // Use the same two hand frames from first contact through the lift.
-      const gripW = clamp(Math.max(kneeW, pickupW) + holdW, 0, 1) * (1 - throwW);
-      if (ballTarget && gripW > 0.001 && diveW < 0.5) {
+      const gripW = clamp(Math.max(kneeW, pickupW, mode === 'gather' ? st.gloveReach ?? 0 : 0) + holdW, 0, 1) * (1 - throwW);
+      if (!secure && ballTarget && gripW > 0.001 && diveW < 0.5) {
         for (const A of arms) cupBall(A, ballTarget, kneeW, st.grip, gripW);
         desiredCurl = lerp(0.08, 0.32, st.grip);
       }
@@ -1137,6 +1181,11 @@ export function createKeeperRig({ root, model, clips }) {
         desiredCurl = style === 'mid_catch' ? 0.35 : parryPush > 0.1 ? -0.35 : -0.24;
       }
 
+      if (secure && ballTarget) {
+        for (const A of arms) cupBall(A, ballTarget, 0, st.grip, smooth(0, .34, secure));
+        desiredCurl = .32;
+      }
+
       // Reach out to break the fall. Keep one hand on the turf while
       // the opposite arm reaches over the knees to balance the rise.
       if (onBack) {
@@ -1227,6 +1276,7 @@ export function createKeeperRig({ root, model, clips }) {
     }
     if (minY < 0.085) {
       model.position.y += 0.085 - minY;
+      if (secure) ballTarget.y += (0.085 - minY) * secure;
       root.updateMatrixWorld(true);
     }
   }

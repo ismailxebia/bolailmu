@@ -440,7 +440,7 @@ async function playShot(map, { dt = 1 / 60, choice, cooldown = 0, wing = 0, cine
         assert.ok(fire.travel > 1.5);
         assert.ok(ball.pos.distanceTo(allyKeeper.pos) < 10);
       }
-      assert.ok(step > 0 && step < dt);
+      assert.equal(step, 0);
       distance += prev.distanceTo(ball.pos);
       spin += rotation.angleTo(ball.mesh.quaternion);
       frames++;
@@ -449,10 +449,10 @@ async function playShot(map, { dt = 1 / 60, choice, cooldown = 0, wing = 0, cine
   return { fire, shield, duration: frames * dt, distance, spin };
 }
 
-test('early presses are ignored, the ball keeps moving for 3s, then the keeper saves normally', async () => {
+test('early presses are ignored, the ball spins in place for 3s, then the keeper saves normally', async () => {
   const { fire, shield, duration, distance, spin } = await playShot(parkMap);
   assert.equal(duration, 3);
-  assert.ok(distance > 1 && spin > 2 * Math.PI);
+  assert.ok(distance === 0 && spin > 2 * Math.PI);
   assert.equal(fire.decision, 'ordinary');
   assert.equal(fire.impactKind, 'parry');
   assert.equal(shield.casts, 0);

@@ -12,6 +12,13 @@ import { createSharkEffect } from '../src/game/sharkEffect.js';
 import { createWaterShieldEffect } from '../src/game/waterShieldEffect.js';
 import { createWhirlpool } from '../src/game/whirlpool.js';
 
+test('kickoff leaves the centre turf intact before any quake effect exists', () => {
+  for (const map of MAP_LIST) {
+    const shared = createSharedUniforms({ ...map.ground, parkMap: {}, lampMap: {} });
+    assert.equal(shared.uQuake.value.w, 0, map.id);
+  }
+});
+
 test('Kampung opens first and the other map IDs are still selectable', () => {
   assert.equal(MAP_LIST[0], MAPS.kampung);
   assert.deepEqual(MAP_LIST.map(map => map.id), ['kampung', 'park', 'makam', 'pesisir']);

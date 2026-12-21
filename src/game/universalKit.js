@@ -7,7 +7,7 @@ import { KIT } from './outfit.js';
 const kitShader = /* glsl */ `
 varying vec3 vKit;
 uniform vec3 jersey, navy, shorts, whiteKit, cleats, sole, gloveMain, gloveAccent;
-uniform float isKeeper, isOpponent, isUjang, uSmile;
+uniform float isKeeper, isOpponent, isUjang, isPartner, uSmile, shirtNo;
 
 float edgeAt(float x, float at) {
   float aa = max(fwidth(x) * .65, .0001);
@@ -21,6 +21,15 @@ float octagon(vec2 p, vec2 size, float cut) {
   return max(max(d.x, d.y), (d.x + d.y + cut) * .7071);
 }
 float squadNumber(vec2 p) {
+  if (shirtNo == 2. || shirtNo == 5.) {
+    vec2 q = p - vec2(0., 1.27);
+    q.x += .04 * q.y;
+    float bars = octagon(vec2(q.x, abs(q.y) - .075), vec2(.056, .014), .005);
+    float center = octagon(q, vec2(.056, .014), .003);
+    float side = (q.y > 0.) == (shirtNo == 2.) ? .042 : -.042;
+    float stem = octagon(vec2(q.x - side, abs(q.y) - .038), vec2(.014, .043), .003);
+    return min(min(bars, center), stem);
+  }
   if (isKeeper > .5) {
     // Bold goalkeeper #1 centered on the back.
     p.x += .04 * (p.y - 1.27);
@@ -30,7 +39,7 @@ float squadNumber(vec2 p) {
     float base = octagon(q - vec2(0., -.082), vec2(.042, .014), .002);
     return min(min(stem, flag), base);
   }
-  if (isOpponent > .5) {
+  if (isOpponent > .5 && isPartner < .5) {
     p.x += .04 * (p.y - 1.27);
     vec2 q = p - vec2(.004, 1.27);
     float stem = octagon(q - vec2(.035, 0.), vec2(.014, .089), .002);
@@ -38,7 +47,7 @@ float squadNumber(vec2 p) {
     float diagonal = max(abs(q.x + .027 + .53 * (q.y - .01)) - .014, abs(q.y - .04) - .079);
     return min(min(stem, bar), diagonal);
   }
-  if (isUjang > .5) {
+  if (shirtNo != 10. && (isUjang > .5 || isPartner > .5)) {
     vec2 q = p - vec2(0., 1.27);
     float bar = octagon(q - vec2(0., .074), vec2(.061,.015),.002);
     return min(bar, max(abs(q.x - .55 * q.y) - .016, abs(q.y + .008) - .081));
@@ -196,17 +205,18 @@ export const OPPONENT_KIT = {
   eyes: 0xa9c2ad,
 };
 
-function applyKitShader(material, role = 'player') {
+function applyKitShader(material, role = 'player', number = 0) {
+  const green = role === 'ujang' || role === 'greenPartner';
   const isAllyKeeper = role === 'ally_keeper';
   const isKeeper = role === 'keeper' || isAllyKeeper;
-  const isOpponent = role === 'opponent';
-  const src = isAllyKeeper ? ALLY_KEEPER_KIT : isKeeper ? KEEPER_KIT : isOpponent ? OPPONENT_KIT : role === 'ujang' ? UJANG_KIT : KIT;
+  const isOpponent = role === 'opponent' || role === 'rivalPartner';
+  const src = isAllyKeeper ? ALLY_KEEPER_KIT : isKeeper ? KEEPER_KIT : isOpponent ? OPPONENT_KIT : green ? UJANG_KIT : KIT;
   const palette = {
     jersey: src.shirt,
     navy: src.trim,
     shorts: src.shorts,
     whiteKit: src.sock,
-    cleats: src.boot,
+    cleats: role === 'partner' ? '#215bab' : role === 'rivalPartner' ? '#f4eacb' : src.boot,
     sole: src.sole,
     gloveMain: src.gloveMain ?? '#ffffff',
     gloveAccent: src.gloveAccent ?? src.shirt,
@@ -216,8 +226,10 @@ function applyKitShader(material, role = 'player') {
     shader.defines = { ...shader.defines, MATCH_KIT: 1 };
     for (const [key, color] of Object.entries(palette)) shader.uniforms[key] = { value: new THREE.Color(color) };
     shader.uniforms.isKeeper = { value: isKeeper ? 1 : 0 };
+    shader.uniforms.shirtNo = { value: number };
     shader.uniforms.isOpponent = { value: isOpponent ? 1 : 0 };
-    shader.uniforms.isUjang = { value: role === 'ujang' ? 1 : 0 };
+    shader.uniforms.isUjang = { value: green ? 1 : 0 };
+    shader.uniforms.isPartner = { value: role === 'partner' || role === 'rivalPartner' ? 1 : 0 };
     shader.uniforms.uSmile = material.userData.uSmile;
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vKit;')
@@ -232,7 +244,7 @@ function applyKitShader(material, role = 'player') {
         material.specularF90 *= 1. - .94 * faceMask;`)
       .replace('#include <map_fragment>', '#include <map_fragment>\ndiffuseColor.rgb = footballKit(vKit, diffuseColor.rgb);');
   };
-  material.customProgramCacheKey = () => (isAllyKeeper ? 'universal-kit-ally-keeper-v1' : isKeeper ? 'universal-kit-keeper-v2' : isOpponent ? 'universal-kit-opponent-v1' : role === 'ujang' ? 'universal-kit-ujang-v1' : 'universal-kit-v4');
+  material.customProgramCacheKey = () => (isAllyKeeper ? 'universal-kit-ally-keeper-v1' : isKeeper ? 'universal-kit-keeper-v2' : isOpponent ? 'universal-kit-opponent-v1' : green ? 'universal-kit-ujang-v1' : 'universal-kit-v4');
 }
 
 // The shared mesh ends its short sleeves with a flared hem at |x|=.35.
@@ -265,17 +277,17 @@ export function fitLongSleeves(geometry) {
   }
 }
 
-export async function dressUniversal(model, { role = 'player' } = {}) {
+export async function dressUniversal(model, { role = 'player', number } = {}) {
   const isAllyKeeper = role === 'ally_keeper';
   const isKeeper = role === 'keeper' || isAllyKeeper;
-  const isOpponent = role === 'opponent';
+  const isOpponent = role === 'opponent' || role === 'rivalPartner';
   const keeperKit = isAllyKeeper ? ALLY_KEEPER_KIT : KEEPER_KIT;
   const meshes = [];
   model.traverse((o) => {
     if (o.isSkinnedMesh) meshes.push(o);
   });
   const textures = typeof document === 'undefined' ? null : new THREE.TextureLoader();
-  const custom = isOpponent ? OPPONENT_KIT : role === 'ujang' ? UJANG_KIT : null;
+  const custom = isOpponent ? OPPONENT_KIT : (role === 'ujang' || role === 'greenPartner') ? UJANG_KIT : null;
   const parts = {
     'player-kit': [new URL('../assets/universal/skin.jpg', import.meta.url), isKeeper ? keeperKit.skin : custom?.skin ?? 0xffffff, .72],
     'player-hair': [new URL('../assets/universal/hair.jpg', import.meta.url), isKeeper ? keeperKit.hair : custom?.hair ?? 0x594238, .78],
@@ -302,7 +314,7 @@ export async function dressUniversal(model, { role = 'player' } = {}) {
 
   const body = model.getObjectByName('player-body');
   if (isKeeper) fitLongSleeves(body.geometry);
-  applyKitShader(body.material, role);
+  applyKitShader(body.material, role, number);
   // Preserve the same bind-space head reference as the classic player.
   const { bones, boneInverses } = body.skeleton;
   const i = bones.findIndex((bone) => bone.name === 'DEF-head');

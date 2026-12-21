@@ -40,6 +40,8 @@ export class Player {
     this.pos = character.root.position;
     this.pos.set(start.x, 0, start.z);
     this.vel = new THREE.Vector3();
+    this.bump = new THREE.Vector3();
+    this.contactPose = { age: 1, pitch: 0, roll: 0, weight: 0 };
     this.yaw = start.yaw;
     this.walkSpeed = 4.0; // default run (keyboard / full joystick)
     this.sprintSpeed = 6.4;
@@ -90,6 +92,9 @@ export class Player {
 
   // teleport (tests, restored state): stand still on the spot
   place(x, z, yaw = this.yaw) {
+    this.throwFollow = 0;
+    this.bump.set(0, 0, 0);
+    this.contactPose.age = 1;
     this.pos.set(x, 0, z);
     this.vel.set(0, 0, 0);
     this.speedF = 0;
@@ -110,6 +115,16 @@ export class Player {
     this.character.snapFeet();
   }
 
+  braceAgainst(normal, sign, speed) {
+    const pose = this.contactPose;
+    if (pose.age < .18 || this.character.kicking) return;
+    const f = this.facing;
+    const strength = sign * clamp(speed / 6, .22, 1);
+    pose.age = 0;
+    pose.pitch = (normal.x * f.x + normal.z * f.z) * strength * .115;
+    pose.roll = (normal.z * f.x - normal.x * f.z) * strength * .155;
+  }
+
   // kick on the next chance: runs onto a ball that is a step or two ahead
   requestKick(opts) {
     if (this.defending || this.reaction || this.character.kicking || this.kickQueue) return false;
@@ -122,6 +137,8 @@ export class Player {
     this.struck = false;
     this.controlLock = Math.max(0, this.controlLock - dt);
     if (this.reaction) {
+      this.bump.set(0, 0, 0);
+      this.contactPose.age = 1;
       updateReaction(this, dt, ball, input, camera);
       return;
     }
@@ -332,6 +349,11 @@ export class Player {
       this.vel.set(f.x * this.speedF, 0, f.z * this.speedF);
     }
 
+    if (this.bump.lengthSq() > .00001) {
+      const decay = Math.exp(-7 * dt);
+      this.pos.addScaledVector(this.bump, (1 - decay) / 7);
+      this.bump.multiplyScalar(decay);
+    }
     this.pos.x += this.vel.x * dt;
     this.pos.z += this.vel.z * dt;
     if (resolveCollisions(this.pos, this.radius, this.colliders, this.vel, 0) | clampToBounds(this.pos, this.radius, this.bounds, this.vel, 0)) {
@@ -364,6 +386,14 @@ export class Player {
     st.action = this.strikeTarget && this.strikeTarget === this.ultimate?.target
       && this.ultimate.kind === 'anaconda' && ch.kicking
       && this.ultimate.cinematic ? this.ultimate.summonPose : null;
+    if (this.throwFollow > 0 && !st.action && !ch.kicking) {
+      this.throwFollow = Math.max(0, this.throwFollow - dt);
+      st.action = { type: 'throwIn', phase: 2 - this.throwFollow / .32 };
+    }
+    const pose = this.contactPose;
+    pose.age += dt;
+    pose.weight = THREE.MathUtils.smoothstep(pose.age, 0, .07) * (1 - THREE.MathUtils.smoothstep(pose.age, .07, .36));
+    st.contact = pose.weight && !st.action && !ch.kicking ? pose : null;
     ch.update(dt, st);
   }
 

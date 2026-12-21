@@ -23,31 +23,7 @@ export class DuelSystem {
   }
 
   inKeeperZone(pos = this.ball.pos) {
-    const f = this.ball.goal;
-    const k = this.keeper;
-    const kState = k?.state;
-    const keeperClaiming = !!k && (
-      k.holdingBall
-      || kState === 'rush'
-      || kState === 'pickup'
-      || kState === 'gather'
-      || kState === 'knee_scoop'
-      || kState === 'retrieve_goal'
-      || kState === 'dive'
-      || kState === 'kick_clear'
-    );
-    const inPenaltyBox = pos.x >= f.halfLength - f.penaltyDepth
-      && pos.x <= f.halfLength + f.goalDepthBottom
-      && Math.abs(pos.z) <= f.penaltyHalfWidth;
-    if (keeperClaiming && inPenaltyBox) return true;
-    if (kState === 'rush' && pos === this.ball.pos && this.ball.onGround) {
-      const next = this.ball.predict(0.32, _n);
-      if (next.x >= f.halfLength - f.penaltyDepth && next.x <= f.halfLength
-        && Math.abs(next.z) <= f.penaltyHalfWidth) return true;
-    }
-    return pos.x >= f.halfLength - f.goalAreaDepth - 0.5
-      && pos.x <= f.halfLength + f.goalDepthBottom
-      && Math.abs(pos.z) <= f.goalAreaHalfWidth + 0.5;
+    return inKeeperZone(this.ball, this.keeper, pos);
   }
 
   get playState() {
@@ -150,39 +126,98 @@ export class DuelSystem {
     this.owner = null;
   }
 
-  resolveBodies() {
+  resolveBodies(dt = 1 / 60) {
     const actors = [this.player, this.opponent];
     if (this.keeper) actors.push(this.keeper);
     if (this.allyKeeper) actors.push(this.allyKeeper);
-    for (let i = 0; i < actors.length; i++) {
-      for (let j = i + 1; j < actors.length; j++) {
-        const a = actors[i], b = actors[j];
-        if (((a === this.keeper || a === this.allyKeeper) && a.diveLift >= 0.35)
-          || ((b === this.keeper || b === this.allyKeeper) && b.diveLift >= 0.35)) continue;
-        _n.set(b.pos.x - a.pos.x, 0, b.pos.z - a.pos.z);
-        const minD = a.radius + b.radius;
-        const d2 = _n.lengthSq();
-        if (d2 >= minD * minD) continue;
-        let d = Math.sqrt(d2);
-        if (d < 1e-5) {
-          _n.set(1, 0, 0);
-          d = 1e-5;
-        } else _n.multiplyScalar(1 / d);
-        const invA = a.reaction?.phase === 'getup' ? 0.45 : 1;
-        const invB = b.reaction?.phase === 'getup' ? 0.45 : 1;
-        const total = invA + invB;
-        const correction = (minD - d) * 0.72;
-        a.pos.addScaledVector(_n, -correction * invA / total);
-        b.pos.addScaledVector(_n, correction * invB / total);
-        const rel = (a.vel.x - b.vel.x) * _n.x + (a.vel.z - b.vel.z) * _n.z;
-        if (rel > 0) {
-          const impulse = -(1.05 * rel) / total;
-          a.vel.addScaledVector(_n, impulse * invA);
-          b.vel.addScaledVector(_n, -impulse * invB);
-        }
-        if (a.speedF !== undefined) a.speedF = Math.max(0, a.vel.x * a.facing.x + a.vel.z * a.facing.z);
-        if (b.speedF !== undefined) b.speedF = Math.max(0, b.vel.x * b.facing.x + b.vel.z * b.facing.z);
-      }
+    resolvePlayerBodies(actors, this.keeper, this.allyKeeper, dt);
+  }
+}
+
+// Preserve lateral momentum across the running controller's next velocity
+// solve. At a square face-off a small sidestep lets each player escape along
+// the tangent. A stationary pair has no input energy and stays at rest.
+function shoulderContact(a, b, n, closing, dt) {
+  if (!a.bump || !b.bump || a.reaction || b.reaction || a.defending || b.defending) return;
+  const forwardA = a.wish.x * n.x + a.wish.y * n.z;
+  const forwardB = -b.wish.x * n.x - b.wish.y * n.z;
+  const tangent = (a.vel.z - b.vel.z) * n.x - (a.vel.x - b.vel.x) * n.z;
+  const slide = (a.bump.z - b.bump.z) * n.x - (a.bump.x - b.bump.x) * n.z;
+  const turn = Math.abs(slide) > .08 ? Math.sign(slide) : Math.abs(tangent) > .05 ? Math.sign(tangent) : 1;
+  const drive = Math.max(forwardA, forwardB, 0);
+  const side = drive * turn * Math.min(1.05, 9 * dt + closing * .072);
+  const recoil = Math.min(.83, Math.max(0, closing - .6) * .105);
+  if (closing > .05) {
+    a.bump.x -= n.x * recoil + n.z * side;
+    a.bump.z += n.x * side - n.z * recoil;
+    b.bump.x += n.x * recoil + n.z * side;
+    b.bump.z -= n.x * side - n.z * recoil;
+    a.bump.clampLength(0, 1.35);
+    b.bump.clampLength(0, 1.35);
+    if (closing > 1.1) {
+      a.braceAgainst(n, -1, closing);
+      b.braceAgainst(n, 1, closing);
     }
   }
+}
+
+export function resolvePlayerBodies(actors, keeper = null, allyKeeper = null, dt = 1 / 60) {
+  for (let i = 0; i < actors.length; i++) {
+    for (let j = i + 1; j < actors.length; j++) {
+      const a = actors[i].player ?? actors[i], b = actors[j].player ?? actors[j];
+      if (((a === keeper || a === allyKeeper) && a.diveLift >= 0.35)
+        || ((b === keeper || b === allyKeeper) && b.diveLift >= 0.35)) continue;
+      _n.set(b.pos.x - a.pos.x, 0, b.pos.z - a.pos.z);
+      const minD = a.radius + b.radius;
+      const d2 = _n.lengthSq();
+      if (d2 >= minD * minD) continue;
+      let d = Math.sqrt(d2);
+      if (d < 1e-5) {
+        _n.set(1, 0, 0);
+        d = 1e-5;
+      } else _n.multiplyScalar(1 / d);
+      const invA = a.reaction?.phase === 'getup' ? 0.45 : 1;
+      const invB = b.reaction?.phase === 'getup' ? 0.45 : 1;
+      const total = invA + invB;
+      const correction = (minD - d) * 0.72;
+      a.pos.addScaledVector(_n, -correction * invA / total);
+      b.pos.addScaledVector(_n, correction * invB / total);
+      const rel = (a.vel.x - b.vel.x) * _n.x + (a.vel.z - b.vel.z) * _n.z;
+      shoulderContact(a, b, _n, rel, dt);
+      if (rel > 0) {
+        const impulse = -(1.05 * rel) / total;
+        a.vel.addScaledVector(_n, impulse * invA);
+        b.vel.addScaledVector(_n, -impulse * invB);
+      }
+      if (a.speedF !== undefined) a.speedF = Math.max(0, a.vel.x * a.facing.x + a.vel.z * a.facing.z);
+      if (b.speedF !== undefined) b.speedF = Math.max(0, b.vel.x * b.facing.x + b.vel.z * b.facing.z);
+    }
+  }
+}
+
+export function inKeeperZone(ball, k, pos = ball.pos) {
+  const f = ball.goal;
+  const kState = k?.state;
+  const keeperClaiming = !!k && (
+    k.holdingBall
+    || kState === 'rush'
+    || kState === 'pickup'
+    || kState === 'gather'
+    || kState === 'knee_scoop'
+    || kState === 'retrieve_goal'
+    || kState === 'dive'
+    || kState === 'kick_clear'
+  );
+  const inPenaltyBox = pos.x >= f.halfLength - f.penaltyDepth
+    && pos.x <= f.halfLength + f.goalDepthBottom
+    && Math.abs(pos.z) <= f.penaltyHalfWidth;
+  if (keeperClaiming && inPenaltyBox) return true;
+  if (kState === 'rush' && pos === ball.pos && ball.onGround) {
+    const next = ball.predict(0.32, _n);
+    if (next.x >= f.halfLength - f.penaltyDepth && next.x <= f.halfLength
+      && Math.abs(next.z) <= f.penaltyHalfWidth) return true;
+  }
+  return pos.x >= f.halfLength - f.goalAreaDepth - 0.5
+    && pos.x <= f.halfLength + f.goalDepthBottom
+    && Math.abs(pos.z) <= f.goalAreaHalfWidth + 0.5;
 }

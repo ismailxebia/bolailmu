@@ -197,13 +197,13 @@ export function createHud({ skill, quake = false, rig, env, ambience, modes, pre
   signal?.addEventListener('abort', () => clearTimeout(fadeT));
 
   return {
-    defense(actions) {
-      const available = actions.available;
+    defense(actions, enabled = true) {
+      const available = enabled && actions.available;
       slide(available, actions.slideCD);
       trap(available, actions.trapCD);
     },
-    waterShield(ws, fire) {
-      shield(ws.available && !fire.active, ws.cd);
+    waterShield(ws, fire, enabled = true) {
+      shield(enabled && ws.available && !fire.active, ws.cd);
       if (choice.hidden === fire.choosing) {
         choice.hidden = ordinary.disabled = counter.disabled = !fire.choosing;
         hud.classList.toggle('choosing-save', fire.choosing);

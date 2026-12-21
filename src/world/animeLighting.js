@@ -87,7 +87,7 @@ function lightMaterial(mat, hair, uniforms) {
   mat.needsUpdate = true;
 }
 
-// The anime pass receives eight boot contacts and one ball contact. Sample
+// The anime pass receives one contact per boot and one for the ball. Sample
 // the final posed bones, including dives and volleys that override gait IK.
 export function createAnimeLighting(shared, sky, actors, ball) {
   const uniforms = {
@@ -110,7 +110,10 @@ export function createAnimeLighting(shared, sky, actors, ball) {
     toe: actor.root.getObjectByName('DEF-toe' + side),
   })));
   const anchor = new THREE.Vector3(), tip = new THREE.Vector3();
+  // Set the shader array size before post-processing compiles for this mode.
   const contacts = shared.uContacts.value;
+  while (contacts.length <= boots.length) contacts.push(new THREE.Vector4());
+  contacts.length = boots.length + 1;
   const water = shared.uCoolBounce.value, heat = shared.uWarmBounce.value;
   return function update(shot, shield, opponent) {
     for (let i = 0; i < boots.length; i++) {
@@ -122,8 +125,9 @@ export function createAnimeLighting(shared, sky, actors, ball) {
       contacts[i].set(anchor.x, anchor.z, 1 / (0.23 + lift * 0.19), 0.52 * (1 - lift));
     }
     const height = Math.max(0, ball.pos.y - ball.R);
-    contacts[8].set(ball.pos.x, ball.pos.z, 1 / (ball.R * 1.46 + 0.32 * height),
+    contacts[boots.length].set(ball.pos.x, ball.pos.z, 1 / (ball.R * 1.46 + 0.32 * height),
       0.64 * (1 - smoothstep(height, 0, 1.45)));
+    if (!shot) return; // Passing practice only needs the boot and ball contacts.
 
     const flood = shared.uFlood.value;
     shared.uVenom.value = shot.kind === 'anaconda' && shot.stage !== 'idle' ? 1 : 0;

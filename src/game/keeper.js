@@ -1,9 +1,24 @@
+import { guardTier, pushOff, flightStep } from './keeperMotion.js';
 import * as THREE from 'three';
 import { resolveCollisions, clampToBounds } from './colliders.js';
 import { rollDistance, rollSpeedFor } from './ball.js';
 import { SHARK_SPEED } from './sharkShot.js';
 
 const G = 9.8;
+// Air time for a freely aimed throw, shared with the projected guide.
+export const throwDuration = d => Math.min(2.04, .82 + .055 * d);
+export const throwProgress = (t, duration) => Math.expm1(-.05 * duration * t) / Math.expm1(-.05 * duration);
+export const throwHeight = (t, duration, start, end) =>
+  lerp(start, end, t) + .5 * G * duration * duration * t * (1 - t);
+// Aim for the first bounce from the actual hand position, including air drag.
+export function launchThrow(ball, target) {
+  const dx = target.x - ball.pos.x, dz = target.z - ball.pos.z;
+  const t = throwDuration(Math.hypot(dx, dz));
+  const scale = .05 / -Math.expm1(-.05 * t);
+  ball.vel.set(dx * scale, (ball.R - ball.pos.y) / t + .5 * G * t, dz * scale);
+  ball.impact = null;
+  return t;
+}
 const CRADLE_HEIGHT = 1.18;
 const CRADLE_REACH = 0.235;
 const THROW_RELEASE = 0.68;
@@ -78,7 +93,7 @@ export class Goalkeeper {
     this.yawRate = 0;
     this.accelFwd = 0;
     this.accelSide = 0;
-    this.time = 0;
+    this.time = side < 0 ? 1.91 : 0;
 
     this.state = 'guard';
     this.stateTime = 0;
@@ -99,7 +114,9 @@ export class Goalkeeper {
     this.diveLift = 0;
     this.diveVy = 0;
     this.diveFloorHit = false;
-    this.parryTimer = 0;
+    this.securedDive = false;
+    this.diveRecovery = false;
+    this.parryTimer = this.catchReach = 0;
     this.parryDir = new THREE.Vector3(-this.side, 0, 0);
     this.bodyPitch = 0;
     this.bodyRoll = 0;
@@ -123,6 +140,11 @@ export class Goalkeeper {
 
     // Pickup / hold / throw state.
     this.teammate = null;
+    this.outletPlanner = null;
+    this.humanDistribution = false;
+    this.aiming = false;
+    this.orderedThrow = null;
+    this.outlet = null;
     this.throwTarget = new THREE.Vector3(0, 0, 0);
     this.holdSpot = new THREE.Vector3();
     this.settledTime = 0;
@@ -205,7 +227,7 @@ export class Goalkeeper {
   }
 
   get holdingBall() {
-    return this.state === 'resist' || this.state === 'gather' || this.state === 'hold' || (this.state === 'throw' && !this.throwReleased) || (this.state === 'pickup' && this.stateTime > 0.22);
+    return this.securedDive || this.state === 'resist' || this.state === 'gather' || this.state === 'hold' || (this.state === 'throw' && !this.throwReleased) || (this.state === 'pickup' && this.stateTime > 0.22);
   }
 
   get inGoalZone() {
@@ -225,6 +247,9 @@ export class Goalkeeper {
   }
 
   reset() {
+    this.outlet = null;
+    this.orderedThrow = null;
+    this.aiming = this.securedDive = this.diveRecovery = false;
     this.pos.set(this.homeX, 0, 0);
     this.vel.set(0, 0, 0);
     this.yaw = this.baseYaw;
@@ -245,7 +270,7 @@ export class Goalkeeper {
     this.diveFloorHit = false;
     this.diveStyle = 'full_parry';
     this.kneeSide = -1;
-    this.parryTimer = 0;
+    this.parryTimer = this.catchReach = 0;
     this.alertTier = 'relaxed';
     this.adjusting = false;
     this.bodyPitch = this.bodyRoll = 0;
@@ -263,6 +288,20 @@ export class Goalkeeper {
     this.character.root.rotation.y = this.yaw;
     this.character.root.updateMatrixWorld(true);
     this.character.snapFeet();
+  }
+
+  // Dead balls and keeper choices allow breathing and gaze only. Never
+  // run the predictor, sweep gloves, or change possession on this clock.
+  watch(dt, ball, mode = 'relaxed') {
+    if (this.state === 'dive' || this.state === 'knockback' || this.state === 'recover') {
+      // A shot can miss while the keeper is still in the air.
+      this.update(dt, ball, null, null, null, null, false, true);
+      return;
+    }
+    this.time += dt;
+    if (this.state === 'knee_scoop') {
+      this.character.update(dt, { ...this._rigState, mode: 'knee_scoop', speed: 0, time: this.time, look: ball.pos, scoop: 1 });
+    } else this.character.update(dt, { speed: 0, time: this.time, mode, look: ball.pos });
   }
 
   _setState(next) {
@@ -392,7 +431,6 @@ export class Goalkeeper {
     this.diveSide = latDot >= 0 ? 1 : -1;
 
     const absDz = Math.abs(dz);
-    const reachT = clamp(pred.t, 0.16, 0.65);
     const isLow = dy < 0.58;
     const isCenterHigh = absDz <= 0.65 && dy >= 1.1;
     const isCatchableMid = !isShark && !isLow && !isCenterHigh && dy <= 1.38 && ballSpeed < 15.5;
@@ -409,11 +447,6 @@ export class Goalkeeper {
           ? 'mid_catch'
           : 'full_parry';
 
-    // Physically limited dive speed so corner rockets & close-range ultimates remain beatable.
-    const maxDiveSpeed = isShark ? 8.4 : 7.6;
-    const needVz = clamp(dz / Math.max(0.18, reachT), -maxDiveSpeed, maxDiveSpeed);
-    const fwdStep = clamp((pred.x - this.pos.x) * this.side * 0.35, -0.8, 0.65) * this.side;
-    this.vel.set(fwdStep / Math.max(0.2, reachT), 0, needVz * (absDz < 0.25 ? 0.32 : 0.96));
     this.diveDir.set(0, 0, sideZ);
     this.diveTarget.set(pred.x, clamp(dy, 0.16, this.field.goalHeight - 0.1), pred.z);
 
@@ -451,6 +484,7 @@ export class Goalkeeper {
     this.torsoRoll = 0;
     this.handTarget.copy(this.diveTarget);
     this.hasHandTarget = true;
+    pushOff(this, dz, pred.t, isShark);
     this._setState('dive');
   }
 
@@ -520,7 +554,6 @@ export class Goalkeeper {
     // Keep the actual contact point while the keeper gathers the ball.
     this.lowCatch = this.state === 'knee_scoop' || ball.pos.y < 0.62;
     this._catchStart.copy(ball.pos);
-    this._setState('gather');
     ball.vel.set(0, 0, 0);
     ball.impact = null;
     this.hasHandTarget = true;
@@ -528,14 +561,25 @@ export class Goalkeeper {
     this.stats.saves++;
     this.stats.catches++;
     this.saveCD = 0.5;
+    this._prepareThrowTarget();
+    // Contact only arrests the ball. Keep integrating the keeper's jump
+    // and slide, then rise from the actual landing side with both gloves.
+    if (this.state === 'dive') {
+      this.securedDive = true;
+      this.caughtAt = this.time;
+      return;
+    }
+    this._setState('gather');
     this.bodyPitch = this.bodyRoll = 0;
     this.torsoYaw = this.torsoPitch = this.torsoRoll = 0;
     this.diveLift = 0;
     this.diveVy = 0;
-    this._prepareThrowTarget();
   }
 
   _prepareThrowTarget() {
+    this.orderedThrow = null;
+    this.aiming = false;
+    this.outlet = null;
     const spread = (this.rng() - 0.5) * 3.4;
     this.throwTarget.set(0, 0, clamp(spread, -this.field.halfWidth * 0.25, this.field.halfWidth * 0.25));
     this.throwStyle = 'overarm';
@@ -546,6 +590,14 @@ export class Goalkeeper {
   // Decide once, after settling. Prefer a crisp short pass to an unblocked
   // NPC teammate when the lane is open; otherwise clear toward midfield.
   _chooseThrow(player, teammate = this.teammate) {
+    if (this.orderedThrow || this.outletPlanner) {
+      const { receiver, target, style } = this.orderedThrow ?? this.outletPlanner(this);
+      this.outlet = receiver;
+      this.throwPass = !!receiver;
+      this.throwStyle = style;
+      this.throwTarget.copy(target);
+      return;
+    }
     const s = this.side;
     if (teammate && !teammate.reaction && !teammate.action) {
       const tx = s * clamp(teammate.pos.x * s - 0.35, 1.5, this.field.halfLength - 2.5);
@@ -603,12 +655,17 @@ export class Goalkeeper {
     const dx = this.throwTarget.x - ball.pos.x;
     const dz = this.throwTarget.z - ball.pos.z;
     const dist = Math.hypot(dx, dz) || 1;
+    this.flightTime = this.throwStyle === 'roll' ? 2.6 : 1.85;
     if (this.throwStyle === 'roll') {
       // Release just above the grass. Let gravity cover the last centimeters
       // and account for that free travel before grass friction takes over.
       const fallTime = Math.sqrt(2 * Math.max(0, ball.pos.y - ball.R) / G);
       const speed = rollSpeedFor(dist, this.throwPass ? 2.6 : 4) / (1 + 0.85 * fallTime);
       ball.vel.set(dx / dist * speed, 0, dz / dist * speed);
+    } else if (this.orderedThrow) {
+      // The manual marker denotes the first bounce. Solve from the actual
+      // palm at release, including the airborne drag used by Ball.update.
+      this.flightTime = launchThrow(ball, this.throwTarget);
     } else {
       // First landing ~74% of the way to center, with room for bounce and roll.
       const airDist = dist * 0.74;
@@ -733,6 +790,7 @@ export class Goalkeeper {
 
   // Swept continuous collision test against every live skeleton bone capsule.
   _collideBall(dt, ball, shot, prevBallPos) {
+    if (this.securedDive) return false;
     if (this.throwCD > 0 || this.impactCD > 0 || this.drivenBack) return false;
     if (this.state === 'gather' || this.state === 'hold' || this.state === 'pickup' || this.state === 'throw' || this.state === 'retrieve_goal' || this.state === 'slump') return false;
     if (this.state === 'kick_clear' && this.character.kicking) return false;
@@ -889,7 +947,7 @@ export class Goalkeeper {
     return true;
   }
 
-  update(dt, ball, player, shot = null, prevBallPos = null, fire = null, awaitingKickoff = false) {
+  update(dt, ball, player, shot = null, prevBallPos = null, fire = null, awaitingKickoff = false, deadBall = false) {
     if (dt <= 0) return;
     this.time += dt;
     this.stateTime += dt;
@@ -902,7 +960,7 @@ export class Goalkeeper {
     const s = this.side;
     const prevVx = this.vel.x;
     const prevVz = this.vel.z;
-    const allowBallCollide = !fire?.attacking && !ball.goalEntry?.held;
+    const allowBallCollide = !deadBall && !fire?.attacking && !ball.goalEntry?.held;
     const fireFlight = fire?.stage === 'flight';
     const isSharkFlight = !!(shot && shot.stage === 'flight' && shot.dir.x * s > 0.2);
     const isSharkWindup = !!(shot && shot.stage === 'windup' && shot.dir.x * s > 0.2);
@@ -985,6 +1043,8 @@ export class Goalkeeper {
     let scoop = 0;
     let fall = 0;
     let getUp = 0;
+    let rise = 0;
+    const secured = this.securedDive;
     if (this.followRebound && (controlled || isSharkWindup || inOwnGoal || ball.speed > 5
       || ball.pos.x * s < this.field.halfLength - this.field.penaltyDepth
       || Math.abs(ball.pos.z) > this.field.penaltyHalfWidth)) {
@@ -997,6 +1057,7 @@ export class Goalkeeper {
       this._setState('knee_scoop');
     }
 
+    let moveTime = dt;
     let gloveReach = 0;
     // 3. State machine update.
     if (this.state === 'resist') {
@@ -1024,27 +1085,9 @@ export class Goalkeeper {
     } else if (this.state === 'dive') {
       rigMode = 'dive';
       handTarget = this.handTarget;
-      // Airborne vertical gravity + grass landing & slide friction.
-      this.diveVy -= G * dt;
-      this.diveLift += this.diveVy * dt;
-      if (this.diveLift <= 0) {
-        this.diveLift = 0;
-        if (!this.diveFloorHit) {
-          this.diveFloorHit = true;
-          this.diveVy = this.diveVy < -2.4 ? -this.diveVy * 0.16 : 0;
-        } else {
-          this.diveVy = 0;
-        }
-        const drag = Math.exp(-dt * 5.8);
-        this.vel.x *= drag;
-        this.vel.z *= drag;
-      } else {
-        const airDrag = Math.exp(-dt * 0.55);
-        this.vel.x *= airDrag;
-        this.vel.z *= airDrag;
-      }
+      moveTime = flightStep(this, dt);
       // Track ball in dive lane (clamped so outstretched arm sweeps right onto the shot).
-      if (!this.diveFloorHit && ball.pos.x * s < this.field.halfLength + 0.5) {
+      if (!secured && !this.diveFloorHit && ball.pos.x * s < this.field.halfLength + 0.5) {
         const yMax = this.diveStyle === 'low_collapse' ? 0.56 : this.field.goalHeight;
         const minX = this.pos.x - (s > 0 ? 0.55 : 0.45);
         const maxX = this.pos.x + (s > 0 ? 0.45 : 0.55);
@@ -1057,9 +1100,9 @@ export class Goalkeeper {
           clamp(dt * 12, 0, 1),
         );
       }
-      if (this.stateTime > 0.64 || (this.diveFloorHit && this.stateTime > 0.30 && this.speed < 1.1)) {
-        this.bodyPitch = 0;
-        this.bodyRoll = 0;
+      if (this.diveFloorHit && this.diveLift === 0 && this.stateTime > .30 && (this.speed < 1.1 || this.stateTime > .64)) {
+        this.diveRecovery = true;
+        this.landingRoll = this.bodyRoll;
         this._setState('recover');
       }
     } else if (this.state === 'knee_scoop') {
@@ -1105,6 +1148,27 @@ export class Goalkeeper {
         this.torsoYaw = this.torsoPitch = this.torsoRoll = 0;
         this.recoilLegs = 0;
         this._setState('recover');
+      }
+    } else if (this.state === 'recover' && this.diveRecovery) {
+      rigMode = 'rise';
+      this.vel.multiplyScalar(Math.exp(-dt * 9));
+      const high = this.diveStyle === 'two_high';
+      rise = Math.min(1, this.stateTime / (high ? .46 : .95));
+      const push = smooth(.15, .68, rise);
+      const bend = push * (1 - smooth(.62, .98, rise));
+      this.bodyRoll = this.landingRoll * (1 - push);
+      this.bodyPitch = .05 * (1 - push);
+      this.torsoPitch = (high ? .16 : .34) * bend;
+      this.torsoYaw = this.diveSide * (high ? 0 : .21) * bend;
+      this.kneeSide = this.diveSide;
+      if (rise >= 1) {
+        this.diveRecovery = this.securedDive = false;
+        if (secured) {
+          this.holdSpot.copy(this.pos);
+          if (this.inGoalZone) this.holdSpot.x = s * (goalX - 1.6);
+          this.settledTime = 0;
+          this._setState('hold');
+        } else this._setState(inOwnGoal ? 'slump' : this.followRebound ? 'rush' : 'guard');
       }
     } else if (this.state === 'recover') {
       rigMode = 'recover';
@@ -1226,13 +1290,18 @@ export class Goalkeeper {
       this.settledTime = planted ? this.settledTime + dt : 0;
       // Keep the pickup and walk out of the net visible in the background,
       // but never restart play with a throw during the scorer's close-up.
-      if (!awaitingKickoff && this.settledTime >= 0.52) {
+      const ready = this.humanDistribution
+        ? (this.orderedThrow ? this.settledTime > .08 || this.stateTime > 1.8 : !this.aiming && this.stateTime > 3)
+        : this.settledTime >= 0.52 || (this.outletPlanner && this.stateTime > 2.6);
+      if (!awaitingKickoff && ready) {
         this.goalClaimed = false;
         this._chooseThrow(player);
         this._setState('throw');
       }
     } else if (this.state === 'throw') {
       rigMode = 'throw';
+      // Recheck moving lanes before the arm commits to the release.
+      if (!this.orderedThrow && this.outletPlanner && this.stateTime >= .24 && this.stateTime - dt < .24) this._chooseThrow(player);
       this.vel.multiplyScalar(Math.exp(-dt * 12));
       const targetYaw = Math.atan2(this.throwTarget.x - this.pos.x, this.throwTarget.z - this.pos.z);
       this.yaw = wrap(this.yaw + wrap(targetYaw - this.yaw) * clamp(dt * 14, 0, 1));
@@ -1322,16 +1391,7 @@ export class Goalkeeper {
       const urgent = fire?.attacking || isSharkWindup || isSharkFlight || !!(player && player.settingShot);
       // A short dribble touch can be as fast as a shot for a few frames.
       const incoming = controlled ? 0 : ball.vel.x * s;
-      if (urgent || ballGoalDist < 10.0 || (incoming > 6.5 && ballGoalDist < 16.0)) {
-        this.alertTier = 'brace';
-      } else if (this.alertTier === 'brace') {
-        if (ballGoalDist > 12.2 && incoming < 4.5) this.alertTier = 'alert';
-      } else if (ballGoalDist < 17.0 || playerDist < 8.5 || (incoming > 3.5 && ballGoalDist < 22.0)) {
-        this.alertTier = 'alert';
-      } else if (this.alertTier === 'alert') {
-        if (ballGoalDist > 19.5 && playerDist > 10.5 && incoming < 2.2) this.alertTier = 'relaxed';
-      }
-
+      this.alertTier = guardTier(this.alertTier, ballGoalDist, playerDist, incoming, urgent);
       const danger = this.alertTier === 'brace';
       rigMode = this.alertTier;
       if (danger && this.state !== 'brace') this._setState('brace');
@@ -1391,6 +1451,21 @@ export class Goalkeeper {
           // A chest-height drive calls for two raised gloves, not a low scoop.
           handTarget = this.handTarget.set(pred.x, pred.y, pred.z);
           gloveReach = 1 - smooth(0.04, 0.25, pred.t);
+        } else if (!isSharkFlight && absDz <= .56 && pred.y < 1.42 && pred.t <= .34) {
+          // Set at the actual glove plane. Low drives get a knee barrier,
+          // while waist/chest shots draw both hands together before contact.
+          this.shotSig = '';
+          this.reactionTimer = 0;
+          if (pred.y < .53) {
+            this.kneeSide = (pred.z >= this.pos.z ? -1 : 1) * s;
+            this._setState('knee_scoop');
+          } else {
+            const ahead = clamp(((this.pos.x - ball.pos.x) * s - .43) / Math.max(1, ball.vel.x * s), 0, pred.t);
+            const height = ball.pos.y + ball.vel.y * ahead - .5 * G * ahead * ahead;
+            handTarget = this.handTarget.set(this.pos.x - s * .43, clamp(height, .49, 1.55), ball.pos.z + ball.vel.z * ahead);
+            gloveReach = 1 - smooth(.05, .30, ahead);
+            this.vel.multiplyScalar(Math.exp(-dt * 9));
+          }
         } else if (canStepOnFeet) {
           // Stay upright on both feet and shuffle crisply into the ball's line!
           this._moveToward(this.homeX, clamp(pred.z, -(this.field.goalHalfWidth - 0.35), this.field.goalHalfWidth - 0.35), 5.6, 18, dt, ball.pos.x, ball.pos.z);
@@ -1429,8 +1504,8 @@ export class Goalkeeper {
     }
 
     // 4. Integrate horizontal motion & resolve static obstacles (goalposts, nets, trees).
-    this.pos.x += this.vel.x * dt;
-    this.pos.z += this.vel.z * dt;
+    this.pos.x += this.vel.x * moveTime;
+    this.pos.z += this.vel.z * moveTime;
     resolveCollisions(this.pos, this.radius, this.colliders, this.vel, 0);
     clampToBounds(this.pos, this.radius, this.bounds, this.vel, 0);
 
@@ -1463,6 +1538,13 @@ export class Goalkeeper {
     // Update character rig.
     this.character.root.rotation.y = this.yaw;
     const rs = this._rigState;
+    rs.rise = rise;
+    rs.secure = secured ? smooth(0, .20, this.time - this.caughtAt) : 0;
+    if (secured) {
+      ball.vel.set(0, 0, 0);
+      handTarget = ball.pos.copy(this._catchStart);
+      this.grip = smooth(0, .14, this.time - this.caughtAt);
+    }
     rs.speed = Math.hypot(this.vel.x, this.vel.z);
     rs.yawRate = this.yawRate;
     rs.accelFwd = clamp(this.accelFwd, -10, 10);
@@ -1491,7 +1573,10 @@ export class Goalkeeper {
     rs.kneeSide = this.kneeSide;
     rs.parryPush = this.parryTimer > 0 ? Math.sin((this.parryTimer / 0.24) * Math.PI) : 0;
     rs.parryDir = this.parryDir;
-    rs.gloveReach = gloveReach;
+    // Let the catch retain the incoming reach as the elbows cushion the ball.
+    this.catchReach = rigMode === 'gather' ? this.catchReach * Math.exp(-dt * 9) : gloveReach;
+    rs.gloveReach = this.catchReach;
+    rs.cushion = rigMode === 'gather' ? Math.sin(Math.PI * clamp(this.stateTime / .36, 0, 1)) : 0;
     rs.handTarget = handTarget;
     rs.throwPhase = throwPhase;
     rs.throwStyle = this.throwStyle;
@@ -1510,7 +1595,7 @@ export class Goalkeeper {
       if (throwPhase >= THROW_RELEASE) this._releaseThrow(ball);
     }
     // Gloves can also reach a nearly stationary ball between physics ticks.
-    if (allowBallCollide && (this.state === 'dive' || this.state === 'knee_scoop')) {
+    if (allowBallCollide && (this.state === 'dive' || this.state === 'knee_scoop' || gloveReach > .1)) {
       this._collideBall(dt, ball, shot, ball.pos);
     }
   }
@@ -1537,6 +1622,7 @@ export class Goalkeeper {
     this.character.root.rotation.y = this.yaw;
 
     const rs = this._rigState;
+    rs.rise = rs.secure = 0;
     rs.speed = 0;
     rs.yawRate = 0;
     rs.accelFwd = 0;
@@ -1544,7 +1630,7 @@ export class Goalkeeper {
     rs.look = ball ? ball.pos : null;
     rs.lookWeight = 1;
     rs.mode = 'water_shield';
-    rs.gloveReach = 0;
+    rs.gloveReach = rs.cushion = 0;
     rs.backstep = false;
     rs.time = this.time;
     rs.moveFactor = 0;

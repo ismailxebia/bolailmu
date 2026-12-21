@@ -1,3 +1,4 @@
+import { flightStep } from '../src/game/keeperMotion.js';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
@@ -980,4 +981,83 @@ test('both gloves stay loosely closed through the run, then cradle the ball agai
     }
   }
   assert.ok(runningFrames > 30 && holdingFrames > 10);
+});
+
+test('a lateral catch preserves roll through landing, then rises with the ball between the gloves', async () => {
+  const { keeper, keeperChar, ball, player } = await createMatch();
+  const hip = keeperChar.root.getObjectByName('DEF-hips');
+  const v = new Vector3();
+  for (const fps of [20, 60]) {
+    keeper.reset();
+    ball.reset();
+    player.place(-10, 0);
+    ball.pos.set(19.5, .9, .5);
+    ball.vel.set(13, 1.5, 2.2);
+    let lastY, caught, rose = false;
+    for (let i = 0; i < fps * 3; i++) {
+      const before = ball.pos.clone();
+      if (!keeper.holdingBall) ball.update(1 / fps);
+      keeper.update(1 / fps, ball, player, null, before);
+      if (!keeper.holdingBall) {
+        assert.equal(caught, undefined);
+        continue;
+      }
+      const y = hip.getWorldPosition(v).y;
+      if (caught === undefined) {
+        assert.equal(keeper.state, 'dive');
+        assert.ok(Math.abs(keeper.bodyRoll) > .8);
+        caught = i;
+      } else assert.ok(Math.abs(y - lastY) * fps < 3.2, 'hip snapped upright');
+      lastY = y;
+      if (keeper.state === 'recover') rose = true;
+      if (i - caught > fps * .25) {
+        for (const hand of [-1, 1]) assert.ok(keeperChar.getHandPos(hand, v).distanceTo(ball.pos) < .24);
+      }
+      if (keeper.state === 'hold') break;
+    }
+    assert.ok(rose);
+    assert.equal(keeper.state, 'hold');
+  }
+});
+
+test('a lateral push-off accounts for arm reach and caps the skid at different frame rates', async () => {
+  const { keeper } = await createMatch();
+  for (const y of [.18, 1, 1.65]) {
+    const results = [];
+    for (const fps of [20, 30, 60, 120]) {
+      keeper.reset();
+      keeper._startDive({ t: .2, x: keeper.homeX, z: 1.65, y }, false, 17);
+      for (let i = 0; i < fps; i++) {
+        const dt = flightStep(keeper, 1 / fps);
+        keeper.pos.addScaledVector(keeper.vel, dt);
+        assert.ok(keeper.diveLift >= 0);
+        assert.ok(keeper.pos.z <= 1.65);
+      }
+      assert.ok(keeper.diveFloorHit && keeper.diveLift === 0);
+      assert.ok(keeper.pos.z > .60);
+      results.push(keeper.pos.z);
+    }
+    assert.ok(Math.max(...results) - Math.min(...results) < .001);
+  }
+});
+
+test('a central chest shot brings the gloves together before contact without a lateral dive', async () => {
+  for (const fps of [20, 60]) {
+    const { keeper, keeperChar, ball, player } = await createMatch();
+    player.place(0, 0);
+    ball.pos.set(keeper.homeX - 5.4, 1.0, 0);
+    ball.vel.set(13, 2.2, 0);
+    const point = ball.pos.clone();
+    let reach = 0;
+    for (let i = 0; i < fps; i++) {
+      const before = ball.pos.clone();
+      if (!keeper.holdingBall) ball.update(1 / fps);
+      keeper.update(1 / fps, ball, player, null, before);
+      assert.notEqual(keeper.state, 'dive');
+      if (!keeper.holdingBall) reach = Math.max(reach, keeper._rigState.gloveReach);
+    }
+    assert.ok(reach > .75);
+    assert.ok(keeper.holdingBall);
+    for (const side of [1,-1]) assert.ok(keeperChar.getHandPos(side, point).distanceTo(ball.pos) < .22);
+  }
 });

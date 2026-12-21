@@ -2,15 +2,14 @@ import * as THREE from 'three';
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { waterLevel } from '../shaders/whirlpool.js';
 
-const MAX_STAMPS = 8;
-
 // Trampling field for the grass: a small ping-pong render target over the
 // playable area. Every frame the old values relax towards upright grass and
 // the player/ball "stamp" where they are. Stored per texel:
 //   rg = direction the blades are pushed * amount, b = amount (0..1),
 //   a = remaining moisture (0..1), independent of footsteps.
 // The grass and ground shaders read it through shared.uTrail / uTrailRect.
-export function createTrail(renderer, shared, { rect, texel = 0.125, recover = 3.4 }) {
+export function createTrail(renderer, shared, { rect, texel = 0.125, recover = 3.4, maxStamps = 8 }) {
+  const MAX_STAMPS = maxStamps;
   const ext = renderer.extensions;
   if (!(ext.has('EXT_color_buffer_half_float') || ext.has('EXT_color_buffer_float'))) {
     console.warn('[trail] half-float render targets unsupported; grass trampling disabled');

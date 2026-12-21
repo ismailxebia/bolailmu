@@ -172,6 +172,42 @@ export function createOutfieldRig({ root, model, clips }) {
   }) : [];
   const wrist=new THREE.Vector3(), shoulder=new THREE.Vector3();
   const reach=new THREE.Vector3(), pole=new THREE.Vector3();
+  // Both wrists track one ball over the crown. Solve the elbow on its
+  // outward side, then follow through beyond the instant of release.
+  function throwIn(action) {
+    const t = action.phase;
+    const load = smooth(t, 0, .44);
+    const drive = smooth(t, .38, 1);
+    const follow = smooth(t, 1, 1.65);
+    const w = 1 - smooth(t, 1.3, 2);
+    const z = .08 - .28 * load + .68 * drive + .13 * follow;
+    const y = 1.925 - .055 * load + .10 * Math.sin(drive * Math.PI) - .154 * drive - .44 * follow;
+    rotRootAxis(lumbar, X, (-.14 * load + .28 * drive) * w);
+    if (action.ball) action.ball.set(0, 0, 0);
+    for (const A of arms) {
+      const s = A.side;
+      A.upper.getWorldPosition(shoulder);
+      const upper = shoulder.distanceTo(A.fore.getWorldPosition(_a));
+      const fore = _a.distanceTo(A.hand.getWorldPosition(_b));
+      root.localToWorld(wrist.set(s * .138, y - .078 + .052 * drive, z - .063 * drive));
+      reach.subVectors(wrist, shoulder);
+      const d = clamp(reach.length(), .05, (upper + fore) * .997);
+      reach.normalize();
+      const along = (upper*upper - fore*fore + d*d) / (2*d);
+      pole.copy(_l).multiplyScalar(.76 * s).addScaledVector(_f, .82 - .74 * drive).addScaledVector(Y, -.65);
+      pole.addScaledVector(reach, -pole.dot(reach)).normalize();
+      _dir.copy(reach).multiplyScalar(along).addScaledVector(pole, Math.sqrt(Math.max(0, upper*upper - along*along)));
+      swingTo(A.upper, A.fore, _dir, w);
+      swingTo(A.fore, A.hand, _dir.subVectors(wrist, A.fore.getWorldPosition(_a)), w);
+      relaxHand(A, .82 * w);
+      _dir.copy(Y).multiplyScalar(1 - .7 * drive).addScaledVector(_f, .78 * drive).addScaledVector(_l, -.19 * s);
+      swingTo(A.hand, A.knuckle, _dir, w);
+      // The shoulders move with the idle and loading clips. Follow the
+      // midpoint of the two posed palms, even at full elbow extension.
+      if (action.ball) action.ball.addScaledVector(A.knuckle.getWorldPosition(_a), .5);
+    }
+  }
+
   function handSeal(t, weight) {
     const part=smooth(t,1.85,2.61);
     const gather=1-smooth(t,-CAST.seal+.07,-.38);
@@ -920,7 +956,15 @@ export function createOutfieldRig({ root, model, clips }) {
     restoreHands();
     model.position.set(0, 0, 0);
     baseRig.update(dt, st);
-    if (st.action && (st.action.weight ?? 1) > 0) actionPose(st.action);
+    if (st.contact) {
+      const { pitch, roll, weight } = st.contact;
+      rotRootAxis(lumbar, X, pitch * weight);
+      rotRootAxis(chest, Z, roll * weight);
+      rotRootAxis(neck, X, -.42 * pitch * weight);
+      for (const A of arms) rotRootAxis(A.upper, Z, A.side * .16 * weight);
+    }
+    if (st.action?.type === 'throwIn') throwIn(st.action);
+    else if (st.action && (st.action.weight ?? 1) > 0) actionPose(st.action);
   }
 
   function getFootContact(side, out = new THREE.Vector3()) {
@@ -971,6 +1015,12 @@ export function createOutfieldRig({ root, model, clips }) {
     api: baseRig.api,
     KICK_HIT: baseRig.KICK_HIT,
     getFootContact,
+    // Roll the receiving instep forward and yield as the ball arrives.
+    // The other leg keeps its existing plant from the locomotion rig.
+    receive(side, lateral, weight, yieldBack) {
+      baseRig.poseFoot(side > 0 ? 0 : 1, .19 - .11 * yieldBack,
+        side * clamp(lateral, .075, .31), .055, -.13, weight);
+    },
     getThighCenter(side, out) {
       const leg = legs[side > 0 ? 0 : 1];
       leg.thigh.getWorldPosition(out);

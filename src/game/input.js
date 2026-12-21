@@ -12,7 +12,7 @@ export function pitchInput(input, camera, out) {
 // Player input: keyboard (WASD / arrows, Shift = sprint, Space = kick: hold
 // it for more power, R = reset). Touch uses a dedicated stick so another
 // finger can orbit or zoom on the canvas, including in free-camera mode.
-export function createInput(canvas, { joyEl, knobEl, kickBtn, resetBtn, ultimateBtn, slideBtn, trapBtn, shieldBtn, counterBtn, ordinaryBtn, isFreeCamera, signal, rng = Math.random }) {
+export function createInput(canvas, { joyEl, knobEl, kickBtn, resetBtn, ultimateBtn, slideBtn, trapBtn, shieldBtn, counterBtn, ordinaryBtn, isFreeCamera, signal, rng = Math.random, passing }) {
   const on = { signal };
   const keys = new Set();
   const state = {
@@ -24,6 +24,9 @@ export function createInput(canvas, { joyEl, knobEl, kickBtn, resetBtn, ultimate
     kick: false, // a kick was let go this frame...
     ultimate: false,
     slide: false,
+    challenge: false,
+    switchPlayer: false,
+    contain: false,
     trap: false,
     shield: false,
     ordinary: false,
@@ -36,6 +39,14 @@ export function createInput(canvas, { joyEl, knobEl, kickBtn, resetBtn, ultimate
   const CHARGE_FULL = 0.8;
   const CHARGE_MAX = 1.2;
   let chargeAt = -1;
+  let heldBy = null;
+  let press = null;
+  const cancelPress = () => {
+    press = null;
+    state.contain = state.switchPlayer = state.challenge = false;
+    if (passing?.pairs) state.slide = false;
+  };
+  const actions = passing ? { ' ': 'shot', j: 'pass', k: 'through' } : { ' ': 'shot' };
   let variation = 0;
   // A thumb or a direction key can lift one frame before the shoot
   // button. Keep that direction for the shot only, never for locomotion.
@@ -48,16 +59,38 @@ export function createInput(canvas, { joyEl, knobEl, kickBtn, resetBtn, ultimate
   }
   const aim = (live) => !live.x && !live.y && performance.now() < aimUntil ? lastAim : live;
   const held = () => (performance.now() - chargeAt) / 1000;
-  const startCharge = () => {
-    if (chargeAt >= 0) return;
+  const startCharge = (kind, source) => {
+    if (chargeAt >= 0 || (passing && state.kick) || passing?.locked) return;
+    if (passing?.directing) {
+      if (kind === 'through') return;
+      kind = kind === 'shot' ? 'throw' : 'outlet';
+    }
+    if (passing?.defending) {
+      if (kind === 'through') state.switchPlayer = true;
+      else if (kind === 'shot') state.slide = true;
+      else if (!press) press = { source, actor: passing.active, start: performance.now() };
+      return;
+    }
+    state.kickKind = kind;
+    state.kickActor = passing?.active;
+    heldBy = source;
     aimUntil = -1;
     // One sample per press, shared by the live arrow and the eventual shot.
     variation = rng() * 2 - 1;
     chargeAt = performance.now();
   };
-  const releaseCharge = () => {
-    if (chargeAt < 0) return;
-    state.kickPower = Math.min(1, held() / CHARGE_FULL);
+  const chargeFull = () => state.kickKind === 'throw' ? 1.05 : state.kickKind === 'shot' ? CHARGE_FULL : .65;
+  const releaseCharge = (source = heldBy) => {
+    if (press && source === press.source) {
+      if (passing.defending && passing.active === press.actor && performance.now() - press.start < 170) {
+        state.challenge = true;
+      }
+      press = null;
+      state.contain = false;
+      return;
+    }
+    if (chargeAt < 0 || source !== heldBy) return;
+    state.kickPower = Math.min(1, held() / chargeFull());
     // Direction can change between a release and the next animation frame.
     readMovement(state.kickInput);
     Object.assign(state.kickInput, aim(state.kickInput));
@@ -71,13 +104,14 @@ export function createInput(canvas, { joyEl, knobEl, kickBtn, resetBtn, ultimate
     const k = e.key.toLowerCase();
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (MOVE_KEYS.includes(k)) e.preventDefault();
-    if (k === ' ' && !e.repeat) {
-      if (ordinaryBtn && !ordinaryBtn.disabled) state.ordinary = true;
-      else startCharge();
+    if (Object.hasOwn(actions, k) && !e.repeat) {
+      if (ordinaryBtn && !ordinaryBtn.disabled) {
+        if (k === ' ') state.ordinary = true;
+      } else startCharge(actions[k], k);
     }
     if (k === 'r' && !e.repeat) state.reset = true;
     if (k === 'q' && !e.repeat) state.ultimate = true;
-    if (k === 'x' && !e.repeat) state.slide = true;
+    if (k === 'x' && !e.repeat && (!passing || passing.defending)) state.slide = true;
     if (k === 'e' && !e.repeat) state.trap = true;
     if (k === 'z' && !e.repeat) state.shield = true;
     if (DIRECTIONS.includes(k) && !e.repeat) aimUntil = -1;
@@ -87,12 +121,13 @@ export function createInput(canvas, { joyEl, knobEl, kickBtn, resetBtn, ultimate
     const k = e.key.toLowerCase();
     if (keys.has(k) && DIRECTIONS.includes(k)) saveAim();
     keys.delete(k);
-    if (k === ' ') releaseCharge();
+    if (Object.hasOwn(actions, k)) releaseCharge(k);
   }, on);
   window.addEventListener('blur', () => {
     keys.clear();
     pointers.clear();
     release();
+    cancelPress();
     chargeAt = -1;
     state.kick = state.ultimate = state.slide = state.trap = state.shield = state.ordinary = false;
   }, on);
@@ -182,20 +217,25 @@ export function createInput(canvas, { joyEl, knobEl, kickBtn, resetBtn, ultimate
   signal?.addEventListener('abort', release, { once: true });
   window.addEventListener('resize', release, on);
 
-  if (kickBtn) {
-    kickBtn.addEventListener('pointerdown', (e) => {
+  for (const [button, kind] of [[kickBtn, 'shot'], [passing?.passBtn, 'pass'], [passing?.throughBtn, 'through']]) {
+    if (!button) continue;
+    button.addEventListener('pointerdown', (e) => {
       e.stopPropagation();
       e.preventDefault();
-      kickBtn.setPointerCapture?.(e.pointerId);
-      startCharge();
+      if (e.button > 0) return;
+      button.setPointerCapture?.(e.pointerId);
+      startCharge(kind, e.pointerId);
     }, on);
     const up = (e) => {
       e.stopPropagation();
-      releaseCharge();
+      if (passing && e.type !== 'pointerup') {
+        if (heldBy === e.pointerId) chargeAt = -1;
+        if (press?.source === e.pointerId) cancelPress();
+      } else releaseCharge(e.pointerId);
     };
-    kickBtn.addEventListener('pointerup', up, on);
-    kickBtn.addEventListener('pointercancel', up, on);
-    kickBtn.addEventListener('lostpointercapture', up, on);
+    button.addEventListener('pointerup', up, on);
+    button.addEventListener('pointercancel', up, on);
+    button.addEventListener('lostpointercapture', up, on);
   }
 
   // Each action owns its pointer independently of the stick and camera.
@@ -215,7 +255,13 @@ export function createInput(canvas, { joyEl, knobEl, kickBtn, resetBtn, ultimate
 
   // call once per frame
   function poll() {
-    if (chargeAt >= 0 && held() >= CHARGE_MAX) releaseCharge();
+    if (passing && (state.kickActor !== passing.active || passing.defending || passing.locked)) {
+      chargeAt = -1;
+      state.kick = false;
+    }
+    if (passing?.pairs && (!passing.defending || (press && press.actor !== passing.active))) cancelPress();
+    state.contain = !!press && performance.now() - press.start >= 170;
+    if (chargeAt >= 0 && held() >= (passing?.directing ? 3 : CHARGE_MAX)) releaseCharge();
     state.charging = chargeAt >= 0;
     readMovement(state);
     return state;
@@ -262,6 +308,7 @@ export function createInput(canvas, { joyEl, knobEl, kickBtn, resetBtn, ultimate
     cancelCharge() {
       chargeAt = -1;
       state.charging = state.kick = false;
+      if (passing?.pairs) cancelPress();
     },
     get aim() {
       return aim(state);
@@ -271,7 +318,7 @@ export function createInput(canvas, { joyEl, knobEl, kickBtn, resetBtn, ultimate
     },
     // how far a kick being held has charged (0..1), or -1 (none), and for how long
     get charge() {
-      return chargeAt < 0 ? -1 : Math.min(1, held() / CHARGE_FULL);
+      return chargeAt < 0 ? -1 : Math.min(1, held() / chargeFull());
     },
     get chargeHeld() {
       return chargeAt < 0 ? 0 : held();

@@ -34,6 +34,11 @@ import { createHud } from './ui/hud.js';
 import { Ambience } from './audio/ambience.js';
 import { createTrail } from './game/trail.js';
 import { createCharacter, createGoalkeeperCharacter } from './game/character.js';
+import { teams } from './game/squads.js';
+import { TeamSkills } from './game/teamSkills.js';
+import { SmallMatch } from './game/smallMatch.js';
+import { PassingLab } from './game/passingLab.js';
+import { createPassingHud } from './ui/passingHud.js';
 import { Player } from './game/player.js';
 import { Opponent } from './game/opponent.js';
 import { DuelSystem } from './game/duel.js';
@@ -62,12 +67,18 @@ const hot = window.claude?.hot;
 
 // one audio engine for the whole visit (a map switch rebuilds everything else)
 let ambience = null;
-let showGuide = params.get('guide') !== '0';
+let showGuide = params.has('guide') ? params.get('guide') !== '0' : undefined;
 
 // Builds one map from scratch. Switching maps tears all of it down (listeners,
 // GPU resources, the WebGL context) and calls init again with the new map.
 async function init(saved = {}) {
-  const hero = saved.hero ?? await choosePlayer(saved.lastHero);
+  const choice = saved.home ?? (saved.pairs ? 'pairs' : saved.passing ? 'passing' : saved.hero ?? await choosePlayer(saved.lastHero, saved.lastTeam));
+  const home = Object.hasOwn(teams, choice) ? choice : null;
+  const pairs = !!home || choice === 'pairs';
+  const drillOnly = choice === 'passing';
+  const passing = pairs || drillOnly;
+  const hero = home ? teams[home].captain : passing ? 'player' : choice;
+  let guideVisible = showGuide ?? !passing;
   const red = hero === 'opponent';
   const snake = hero === 'ujang';
   const map = MAPS[saved.map] || MAPS[params.get('map')] || MAP_LIST[0];
@@ -118,11 +129,11 @@ async function init(saved = {}) {
     bark: T.barkTexture(),
     awning: T.awningTexture(),
   };
-  const cutInReady = createCutIn(renderer, tex.noise, hero).catch((error) => {
+  const cutInReady = drillOnly ? null : createCutIn(renderer, tex.noise, hero).catch((error) => {
     console.warn('[init] Ultimate art unavailable, skipping the cut-in', error);
     return null;
   });
-  const goalBannerReady = createGoalBanner(renderer).catch((error) => {
+  const goalBannerReady = drillOnly ? null : createGoalBanner(renderer).catch((error) => {
     console.warn('[init] GOOOAL banner unavailable, skipping 3D banner', error);
     return null;
   });
@@ -140,9 +151,14 @@ async function init(saved = {}) {
   await step('Memanggil pemain…');
   const colliders = world.colliders;
   const bounds = map.bounds;
-  const [character, opponentCharacter] = await Promise.all([
-    hero === 'player' ? createCharacter() : createCharacter(undefined, hero),
+  const firstKit = teams[home ?? 'yellow'], otherKit = teams[home === 'red' ? 'yellow' : 'red'];
+  const [character, opponentCharacter, partnerCharacter, rivalPartner, ...backs] = await Promise.all([
+    hero === 'player' && !passing ? createCharacter() : createCharacter(undefined, hero),
     createCharacter(undefined, rivalOf(hero)),
+    passing ? createCharacter(undefined, firstKit.partner, firstKit.numbers[1]) : null,
+    pairs ? createCharacter(undefined, otherKit.partner, otherKit.numbers[1]) : null,
+    ...(home ? [firstKit, otherKit].flatMap(kit => kit.numbers.slice(2, 4)
+      .map(number => createCharacter(undefined, kit.partner, number))) : []),
   ]);
   scene.add(opponentCharacter.root);
   // The crowd uses both hair variants from the red player's skeleton.
@@ -154,109 +170,146 @@ async function init(saved = {}) {
   scene.add(character.root);
   const player = new Player(character, colliders, bounds, map.start);
   const ball = new Ball(world.ballMesh, colliders, bounds, map.field);
-  const keeperCharacter = await createGoalkeeperCharacter();
-  scene.add(keeperCharacter.root);
-  const keeper = new Goalkeeper(keeperCharacter, colliders, bounds, map.field);
-  const allyKeeperCharacter = await createGoalkeeperCharacter(undefined, 'ally');
-  scene.add(allyKeeperCharacter.root);
-  const allyKeeper = new Goalkeeper(allyKeeperCharacter, colliders, bounds, map.field, { side: -1 });
-  const opponent = new Opponent(opponentCharacter, colliders, bounds, map.field);
-  const duel = new DuelSystem(player, opponent, ball, keeper, allyKeeper);
-  const celebration = new GoalCelebration(player, map.field, bounds, colliders);
-  const waterShield = new WaterShield(allyKeeper, duel, map.field);
-  const drawWaterShield = createWaterShieldEffect(scene, shared, env.skyUniforms);
-  // Both teams have one attack. The ball and the two keepers stay in
-  // world space when the human takes control of the red striker.
-  opponent.fireChargeEnabled = !red;
-  const fireKeeper = red ? keeper : allyKeeper;
-  const fireTornado = new FireTornado(red ? player : opponent, ball, duel, map.field, {
-    side: red ? 1 : -1, energy: red ? saved.energy ?? 0 : 0.65,
-  });
-  const drawFireTornado = createFireTornadoEffect(scene, shared, env.skyUniforms, quality, [
-    ...fireTornado.actor.character.meshes, ...fireKeeper.character.meshes, ball.mesh,
-  ]);
-  const drawCharge = red ? null : createFireChargeEffect(scene, shared, env.skyUniforms, quality, opponent, player);
-  const shot = snake ? new AnacondaShot(player, ball, saved.energy)
-    : red ? new SharkShot(opponent.player, ball, 0.65, -1) : new SharkShot(player, ball, saved.energy);
-  const ultimate = red ? fireTornado : shot;
-  shot.player.ultimate = shot;
-  const cancelShotForLoss = () => {
-    if (shot.stage === 'windup' || shot.stage === 'idle') shot.cancel();
-  };
-  shot.player.onReaction = cancelShotForLoss;
-  shot.player.onBallLost = cancelShotForLoss;
-  const defense = new Defense(player, duel, ultimate, hero);
-  const drawDefense = snake ? createQuake(scene, shared, quality) : createWhirlpool(scene, shared, env.skyUniforms);
-  const quakeActors = snake ? [player.pos, opponent.pos, ball.pos, keeper.pos, allyKeeper.pos].map(pos => ({pos, height:0})) : null;
-  const shotCamera = new ShotCamera();
   const drawGuide = createShotGuide(scene);
-  const drawShot = snake ? createAnacondaEffect(scene, shared, quality) : createSharkEffect(scene, shared, env.skyUniforms);
-  const puddles = createPuddles(scene, shared, env.skyUniforms, bounds);
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
   const trail = createTrail(renderer, shared, {
     rect: map.trailRect,
+    maxStamps: home ? 34 : pairs ? 22 : 8,
     texel: quality.tier === 'low' ? 0.2 : 0.125,
   });
   if (!ambience) ambience = new Ambience();
   ambience.setMap?.(map.id);
   ambience.setAnaconda(snake);
   ball.onKick = (power) => ambience.kickBall(power);
-  if (snake) {
-    shot.onSummon = () => ambience.anacondaCue('earth');
-    shot.onFracture = () => ambience.anacondaFracture();
-    shot.onHiss = () => ambience.anacondaHiss();
-    shot.onCompress = (duration) => ambience.anacondaCompress(duration);
+
+  // Keep the three-rig drill lightweight. Only competitive modes need keepers.
+  const [keeperCharacter, allyKeeperCharacter] = drillOnly ? [] : await Promise.all([
+    createGoalkeeperCharacter(), createGoalkeeperCharacter(undefined, 'ally'),
+  ]);
+  const keeper = keeperCharacter && new Goalkeeper(keeperCharacter, colliders, bounds, map.field);
+  const allyKeeper = allyKeeperCharacter && new Goalkeeper(allyKeeperCharacter, colliders, bounds, map.field, { side: -1 });
+  for (const k of [keeper, allyKeeper]) {
+    if (!k) continue;
+    scene.add(k.character.root);
+    k.onImpact = kind => ambience.glove(kind);
+    k.onGoal = () => ambience.goalNet();
   }
-  shot.onTear = () => {
-    ambience.cutIn();
-    if (snake) ambience.anacondaCue('growl');
-  };
-  shot.onLaunch = () => {
-    if (!snake) return ambience.surge();
-    ambience.stopAnacondaCast();
-    ambience.anaconda();
-    ambience.anacondaCue('shout');
-  };
-  shot.onSplash = () => {
-    if (snake) return ambience.anaconda(true);
-    ambience.surge(true);
-    puddles.spawn(shot);
-  };
-  defense.onCast = () => ambience.castSkill(STOMP_HIT, snake);
-  defense.onCancelCast = () => ambience.stopCast();
-  defense.onImpact = () => snake ? ambience.anaconda(true) : ambience.surge(true);
-  keeper.onImpact = (kind) => ambience.glove(kind);
-  keeper.onGoal = () => ambience.goalNet();
-  allyKeeper.onImpact = (kind) => ambience.glove(kind);
-  allyKeeper.onGoal = () => ambience.goalNet();
-  waterShield.onCast = () => ambience.waterShieldCast(SHIELD_ERUPT);
-  waterShield.onErupt = (pos) => {
-    ambience.surge(true);
-    puddles.spawnAt(pos.x + waterShield.outDir * 0.65, pos.z, waterShield.outDir, 0, 2.8);
-  };
-  waterShield.onBlock = (pos) => {
-    ambience.waterShieldHit();
-    puddles.spawnAt(pos.x + waterShield.outDir * 0.45, pos.z, waterShield.outDir, 0, 2.2);
-  };
-  waterShield.onCollapse = (pos) => puddles.spawnAt(pos.x + waterShield.outDir * 0.55, pos.z, waterShield.outDir, 0, 3.0);
-  opponent.onCharge = () => ambience.fireTornadoWindup();
-  opponent.onChargeCancel = () => ambience.stopFireCast();
-  opponent.onChargeLaunch = () => {
-    ambience.stopFireCast();
-    ambience.fireCharge();
-  };
-  opponent.onChargeHit = () => {
-    input.cancelCharge();
-    ambience.glove('ultimate_charge');
-  };
-  fireTornado.onWindup = () => ambience.fireTornadoWindup();
-  fireTornado.onCancelWindup = () => ambience.stopFireCast();
-  fireTornado.onStrike = () => ambience.fireTornadoStrike();
-  fireTornado.onClash = (kind) => ambience.glove(kind === 'steam' ? 'ultimate_block' : 'ultimate_contact');
-  fireTornado.onImpact = (kind, pos) => {
-    ambience.fireTornadoImpact(kind);
-    if (kind === 'steam') puddles.spawnAt(pos.x + waterShield.outDir * 0.65, pos.z, waterShield.outDir, 0, 3.2);
-  };
+  let lab = null;
+  if (passing) {
+    const partner = new Player(partnerCharacter, colliders, bounds);
+    const rival = new Player(opponentCharacter, colliders, bounds);
+    scene.add(partnerCharacter.root);
+    if (pairs) {
+      scene.add(rivalPartner.root);
+      const defenders = backs.map(body => {
+        scene.add(body.root);
+        return new Player(body, colliders, bounds);
+      });
+      lab = new SmallMatch([player, partner, ...defenders.slice(0, 2)],
+        [rival, new Player(rivalPartner, colliders, bounds), ...defenders.slice(2)],
+        [allyKeeper, keeper], ball, home ?? 'yellow');
+    } else lab = new PassingLab(player, partner, rival, ball, saved.drill);
+  }
+  const {
+    opponent, duel, celebration,
+    waterShield, fireKeeper, fireTornado, shot, ultimate, defense, quakeActors, shotCamera,
+    drawWaterShield, drawFireTornado, drawCharge, drawDefense, drawShot, puddles,
+  } = drillOnly ? {} : await setupSkills();
+
+  const skills = pairs ? new TeamSkills(lab, opponent, shot, fireTornado, defense, waterShield, celebration, world.goalNet) : null;
+
+  async function setupSkills() {
+    const opponent = new Opponent(opponentCharacter, colliders, bounds, map.field, null, lab?.rivals[0]);
+    const duel = lab ?? new DuelSystem(player, opponent, ball, keeper, allyKeeper);
+    const celebration = new GoalCelebration(player, map.field, bounds, colliders);
+    const waterShield = new WaterShield(allyKeeper, duel, map.field);
+    const drawWaterShield = createWaterShieldEffect(scene, shared, env.skyUniforms);
+    // Both teams have one attack. The ball and the two keepers stay in
+    // world space when the human takes control of the red striker.
+    opponent.fireChargeEnabled = !red;
+    const fireKeeper = red ? keeper : allyKeeper;
+    const fireTornado = new FireTornado(red ? player : opponent, ball, duel, map.field, {
+      side: red ? 1 : -1, energy: red ? saved.energy ?? 0 : 0.65,
+    });
+    const drawFireTornado = createFireTornadoEffect(scene, shared, env.skyUniforms, quality, [
+      ...fireTornado.actor.character.meshes, ...fireKeeper.character.meshes, ball.mesh,
+    ]);
+    const drawCharge = red ? null : createFireChargeEffect(scene, shared, env.skyUniforms, quality, opponent, player);
+    const shot = snake ? new AnacondaShot(player, ball, saved.energy)
+      : red ? new SharkShot(opponent.player, ball, 0.65, -1) : new SharkShot(player, ball, saved.energy);
+    const ultimate = red ? fireTornado : shot;
+    shot.player.ultimate = shot;
+    const cancelShotForLoss = () => {
+      if (shot.stage === 'windup' || shot.stage === 'idle') shot.cancel();
+    };
+    shot.player.onReaction = cancelShotForLoss;
+    shot.player.onBallLost = cancelShotForLoss;
+    const defense = new Defense(player, duel, ultimate, hero);
+    const drawDefense = snake ? createQuake(scene, shared, quality) : createWhirlpool(scene, shared, env.skyUniforms);
+    const quakeActors = snake ? [...(lab?.actors ?? [player, opponent, keeper, allyKeeper]), ball]
+      .map(({ pos }) => ({ pos, height: 0 })) : null;
+    const shotCamera = new ShotCamera();
+    const drawShot = snake ? createAnacondaEffect(scene, shared, quality) : createSharkEffect(scene, shared, env.skyUniforms);
+    const puddles = createPuddles(scene, shared, env.skyUniforms, bounds);
+    if (snake) {
+      shot.onSummon = () => ambience.anacondaCue('earth');
+      shot.onFracture = () => ambience.anacondaFracture();
+      shot.onHiss = () => ambience.anacondaHiss();
+      shot.onCompress = (duration) => ambience.anacondaCompress(duration);
+    }
+    shot.onTear = () => {
+      ambience.cutIn();
+      if (snake) ambience.anacondaCue('growl');
+    };
+    shot.onLaunch = () => {
+      if (!snake) return ambience.surge();
+      ambience.stopAnacondaCast();
+      ambience.anaconda();
+      ambience.anacondaCue('shout');
+    };
+    shot.onSplash = () => {
+      if (snake) return ambience.anaconda(true);
+      ambience.surge(true);
+      puddles.spawn(shot);
+    };
+    defense.onCast = () => ambience.castSkill(STOMP_HIT, snake);
+    defense.onCancelCast = () => ambience.stopCast();
+    defense.onImpact = () => snake ? ambience.anaconda(true) : ambience.surge(true);
+    waterShield.onCast = () => ambience.waterShieldCast(SHIELD_ERUPT);
+    waterShield.onErupt = (pos) => {
+      ambience.surge(true);
+      puddles.spawnAt(pos.x + waterShield.outDir * 0.65, pos.z, waterShield.outDir, 0, 2.8);
+    };
+    waterShield.onBlock = (pos) => {
+      ambience.waterShieldHit();
+      puddles.spawnAt(pos.x + waterShield.outDir * 0.45, pos.z, waterShield.outDir, 0, 2.2);
+    };
+    waterShield.onCollapse = (pos) => puddles.spawnAt(pos.x + waterShield.outDir * 0.55, pos.z, waterShield.outDir, 0, 3.0);
+    opponent.onCharge = () => ambience.fireTornadoWindup();
+    opponent.onChargeCancel = () => ambience.stopFireCast();
+    opponent.onChargeLaunch = () => {
+      ambience.stopFireCast();
+      ambience.fireCharge();
+    };
+    opponent.onChargeHit = () => {
+      input.cancelCharge();
+      ambience.glove('ultimate_charge');
+    };
+    fireTornado.onWindup = () => ambience.fireTornadoWindup();
+    fireTornado.onCancelWindup = () => ambience.stopFireCast();
+    fireTornado.onStrike = () => ambience.fireTornadoStrike();
+    fireTornado.onClash = (kind) => ambience.glove(kind === 'steam' ? 'ultimate_block' : 'ultimate_contact');
+    fireTornado.onImpact = (kind, pos) => {
+      ambience.fireTornadoImpact(kind);
+      if (kind === 'steam') puddles.spawnAt(pos.x + waterShield.outDir * 0.65, pos.z, waterShield.outDir, 0, 3.2);
+    };
+    return {
+      opponent, duel, celebration,
+      waterShield, fireKeeper, fireTornado, shot, ultimate, defense, quakeActors, shotCamera,
+      drawWaterShield, drawFireTornado, drawCharge, drawDefense, drawShot, puddles,
+    };
+  }
+
   const birds = createBirds({ colliders, bounds, ambience, area: map.birdArea });
   scene.add(birds.group);
 
@@ -266,18 +319,18 @@ async function init(saved = {}) {
   world.prepareScene?.(scene);
   // Apply lighting before assigning the alpha tags used for anime outlines.
   const lightMatch = createAnimeLighting(shared, env.skyUniforms,
-    [character, opponentCharacter, keeperCharacter, allyKeeperCharacter], ball);
+    lab ? lab.actors.map(a => a.character) : [character, opponentCharacter, keeperCharacter, allyKeeperCharacter], ball);
   tagScene(scene);
 
   // ---- camera, post, ui ----------------------------------------------------
   const rig = new CameraRig(camera, renderer.domElement, { signal, limitX: map.field.halfLength });
   if (params.has('still')) rig.autoDrift = false;
   // ?nofollow: old free-roaming broadcast camera (drag to pan) without a player focus
-  if (!params.has('nofollow')) rig.follow = { pos: player.pos, vel: player.vel };
+  if (!params.has('nofollow')) rig.follow = lab?.follow ?? { pos: player.pos, vel: player.vel };
   const startMode = params.get('cam');
   if (startMode && MODES[startMode]) rig.setMode(startMode);
   const startX = parseFloat(params.get('x'));
-  if (!Number.isNaN(startX)) {
+  if (!lab && !Number.isNaN(startX)) {
     player.place(THREE.MathUtils.clamp(startX, bounds.x0 + 1, bounds.x1 - 1), player.pos.z);
     rig.goal.x = rig.focus.x = startX;
   }
@@ -289,11 +342,13 @@ async function init(saved = {}) {
   if (PRESETS[saved.time]) env.setPreset(saved.time, true);
   ambience.setNight(env.preset === 'night');
   const sameMap = !saved.map || saved.map === map.id;
-  if (sameMap && Number.isFinite(saved.px) && Number.isFinite(saved.pz)) player.place(saved.px, saved.pz);
-  if (sameMap && Number.isFinite(saved.bx) && Number.isFinite(saved.bz)) ball.pos.set(saved.bx, ball.R, saved.bz);
+  if (!lab && sameMap && Number.isFinite(saved.px) && Number.isFinite(saved.pz)) player.place(saved.px, saved.pz);
+  if (!lab && sameMap && Number.isFinite(saved.bx) && Number.isFinite(saved.bz)) ball.pos.set(saved.bx, ball.R, saved.bz);
   rig.snapToFollow();
   const $ = (id) => document.getElementById(id);
+  const labView = lab && createPassingHud(lab, signal);
   const input = createInput(renderer.domElement, {
+    passing: labView,
     joyEl: $('joy'),
     knobEl: document.querySelector('#joy .joy-knob'),
     kickBtn: $('btn-kick'),
@@ -310,7 +365,7 @@ async function init(saved = {}) {
   const chargeLabel = $('charge-label');
   const hudRoot = $('hud');
   const gauge = createPowerGauge($('power'));
-  const meter = createEnergyMeter($('btn-ultimate'), hero, roster[hero].skill);
+  const meter = drillOnly ? null : createEnergyMeter($('btn-ultimate'), hero, roster[hero].skill);
   let cinematic = false;
   function cinema(on) {
     if (cinematic === on) return;
@@ -325,7 +380,7 @@ async function init(saved = {}) {
     zoom: +rig.zoomGoal.toFixed(3),
     time: env.preset,
     style: post.style,
-    hero, energy: ultimate.energy,
+    hero, passing, pairs, home, drill: lab?.drill, energy: ultimate?.energy,
     px: +player.pos.x.toFixed(2),
     pz: +player.pos.z.toFixed(2),
     bx: +ball.pos.x.toFixed(2),
@@ -344,7 +399,7 @@ async function init(saved = {}) {
   async function switchMap(id) {
     if (switching || !MAPS[id] || id === map.id) return;
     switching = true;
-    const state = { map: id, hero, energy: ultimate.energy, mode: rig.mode === 'free' ? 'side' : rig.mode, zoom: rig.zoomGoal, time: env.preset, style: post.style };
+    const state = { map: id, hero, passing, pairs, home, drill: lab?.drill, energy: ultimate?.energy, mode: rig.mode === 'free' ? 'side' : rig.mode, zoom: rig.zoomGoal, time: env.preset, style: post.style };
     loader.classList.remove('done');
     loaderText.textContent = MAPS[id].loading;
     await nextFrame();
@@ -356,14 +411,14 @@ async function init(saved = {}) {
   $('btn-roster').addEventListener('click', () => {
     if (switching) return;
     switching = true;
-    const state = { map: map.id, lastHero: hero, style: post.style, time: env.preset };
+    const state = { map: map.id, lastHero: hero, lastTeam: home, style: post.style, time: env.preset };
     destroy();
     boot(state);
   }, { signal });
 
   const hud = createHud({
     skill: roster[hero].skill,
-    quake: defense.quake,
+    quake: defense?.quake,
     rig,
     env,
     ambience,
@@ -375,9 +430,12 @@ async function init(saved = {}) {
     onMap: switchMap,
     style: post.style,
     onStyle: setStyle,
-    showGuide,
-    onGuide: (visible) => { showGuide = visible; },
+    showGuide: guideVisible,
+    onGuide: (visible) => { showGuide = guideVisible = visible; },
   });
+
+  if (lab) labView.showControls();
+  if (lab) window.addEventListener('blur', () => { lab.buffer = null; }, { signal });
 
   async function setStyle(name) {
     try {
@@ -494,7 +552,7 @@ async function init(saved = {}) {
   let firstFrames = 0;
   const api = {
     ready: false,
-    hero, ultimate,
+    hero, ultimate, lab,
     map: map.id,
     get fps() {
       return fps;
@@ -548,6 +606,66 @@ async function init(saved = {}) {
     renderer.info.reset();
 
     // player, ball, birds and the grass they press down
+    if (lab) playPassing(realDt, frameDt);
+    else playDuel(realDt, frameDt);
+    if (api.ready) adapt(frameDt);
+    if (firstFrames < 3 && ++firstFrames === 3) {
+      loader.classList.add('done');
+      api.ready = true;
+    }
+  }
+
+  function playPassing(dt, frameDt) {
+    const allowCinema = !reduced.matches && rig.mode !== 'free' && !!rig.follow;
+    const inp = input.poll();
+    if (input.consume('reset') || labView.nextDrill !== null) {
+      lab.reset(labView.nextDrill ?? lab.drill);
+      labView.nextDrill = null;
+      input.cancelCharge();
+      crowd.reset();
+    }
+    if (pairs) {
+      skills.begin(dt, frameDt, input, allowCinema);
+      if (input.consume('switchPlayer') && !skills.locked && lab.switchPlayer(inp, camera)) input.cancelCharge();
+      if (input.consume('challenge') && !skills.locked) lab.challenge(lab.active);
+      if (input.consume('slide') && !skills.locked && lab.defending) lab.challenge(lab.active, true);
+    }
+    if (input.consume('kick') && !skills?.locked && lab.request(camera, inp.kickKind, inp.kickInput, inp.kickPower)) {
+      gauge.release(inp.kickPower);
+    }
+    const directing = lab.directing;
+    const preview = inp.charging && (directing
+      ? lab.aimKeeper(camera, input.aim, input.charge, inp.kickKind === 'outlet')
+      : lab.preview(camera, inp.kickKind, input.aim, input.charge));
+    const worldDt = pairs ? skills.advance(dt, frameDt, inp, camera) : dt;
+    if (!pairs && dt > 0) lab.step(dt, inp, camera);
+    if (labView.locked || (inp.charging && (inp.kickActor !== labView.active || lab.defending))) input.cancelCharge();
+    shared.uTime.value += worldDt;
+    drawGuide(guideVisible && !directing && preview, ball, post.style);
+    const actor = labView.active;
+    birdCtx.player = actor;
+    stamps.length = 0;
+    if (pairs) {
+      drawSkills(dt, worldDt);
+      celebration.stamps(stamps);
+    }
+    for (const a of lab.actors) a.stamps(stamps);
+    if (crowd.observeGoal(ball.goalSide)) ambience.goalCheer();
+    updateField(worldDt, dt, actor, celebration?.active ? celebration.player.pos : ball.pos);
+    const tracking = pairs && skillCamera(shotCamera.applyGoalCelebration(rig, celebration), allowCinema, dt, opponent.victim ?? actor);
+    camera.updateMatrixWorld();
+    const lane = preview || lab.pending || lab.flight;
+    labView.update(camera, guideVisible && !directing && (!pairs || lane?.receiver?.attack === 1) && lane,
+      directing && inp.kickKind === 'throw' && preview);
+    _head.set(actor.pos.x, 2.55, actor.pos.z).project(camera);
+    gauge.update(dt, input.charge, input.chargeHeld, (_head.x * .5 + .5) * innerWidth, (-_head.y * .5 + .5) * innerHeight);
+    renderWorld(worldDt, tracking ? shotCamera.focus : rig.shadowFocus);
+    if (pairs && allowCinema) cutIn?.render(ultimate.cutIn, ultimate.dir.x < 0, shotCamera.wide);
+    goalBanner?.render(celebration.bannerProgress, shared.uTime.value);
+    if (tracking) shotCamera.restore(camera);
+  }
+
+  function playDuel(realDt, frameDt) {
     const inp = input.poll();
     const doKickoff = () => {
       defense.reset();
@@ -668,11 +786,17 @@ async function init(saved = {}) {
           opponent.update(otherDt, player, ball, camera, duel, prevBallPos, defense.pace, castingSnake ? otherDt : frameDt);
         }
         if (defense.action) defense.slideStep(dt, prevBallPos);
-        if (dt > 0 && !fireTornado.animating) duel.resolveBodies();
+        if (dt > 0 && !fireTornado.animating) duel.resolveBodies(dt);
       }
     }
     // Keep the exact contact pose on screen for one frame. Sweeps must
     // begin at the instep, never at the previous frame's airborne ball.
+    if (fireTornado.choosing) {
+      allyKeeper.watch(realDt, ball, 'brace');
+      keeper.watch(realDt, ball);
+      if (!player.reaction && !player.defending) player.character.update(realDt, { speed: 0, look: ball.pos });
+      if (!fireTornado.animating) opponent.character.update(realDt, { speed: 0, look: ball.pos });
+    }
     const fireHoldsBall = fireTornado.stage === 'windup' || fireTornado.resisting;
     if (fireTornado.animating) {
       if (!red) opponent.tickCharge(worldDt);
@@ -707,34 +831,42 @@ async function init(saved = {}) {
     // Capture the attack before its flight can switch to the impact outro.
     if (ball.goalSide && !celebration.active) markUltimateGoal(ball, shot, fireTornado);
     shot.update(realDt, dt);
-    if (snake && (shot.stage === 'idle' || (shot.stage === 'windup' && !shot.cinematic)
-        || (shot.stage === 'outro' && !shot.flightTime))) ambience.stopAnacondaCast();
     fireTornado.update(realDt, dt, frameDt);
     stamps.length = 0;
+    drawSkills(realDt, worldDt);
+    celebration.stamps(stamps);
+    opponent.stamps(stamps);
+    keeper.stamps(stamps);
+    allyKeeper.stamps(stamps);
+    drawGuide(guideVisible && preview && duel.canPlayBall(player) && inReach(player, ball) ? preview : null, ball, post.style);
+    updateField(worldDt, realDt, player, celebration.active ? celebration.player.pos : ball.pos);
+    const celebCam = shotCamera.applyGoalCelebration(rig, celebration);
+    const tracking = skillCamera(celebCam, allowCinema, realDt, player);
+    _head.set(player.pos.x, 1.9, player.pos.z).project(camera);
+    gauge.update(dt, celebration.active ? 0 : input.charge, !celebration.active && input.chargeHeld, (_head.x * 0.5 + 0.5) * innerWidth, (-_head.y * 0.5 + 0.5) * innerHeight);
+    const focus = tracking ? shotCamera.focus : rig.shadowFocus;
+    renderWorld(worldDt, focus);
+    if (allowCinema) cutIn?.render(ultimate.cutIn, ultimate.dir.x < 0, shotCamera.wide);
+    goalBanner?.render(celebration.bannerProgress, shared.uTime.value);
+    if (tracking) shotCamera.restore(camera);
+  }
+
+  // Render the existing skill effects once for either match format.
+  function drawSkills(realDt, worldDt) {
+    if (snake && (shot.stage === 'idle' || (shot.stage === 'windup' && !shot.cinematic)
+        || (shot.stage === 'outro' && !shot.flightTime))) ambience.stopAnacondaCast();
     drawShot(shot, post.target.height, stamps);
     drawDefense(defense, post.target.height);
     drawWaterShield(waterShield, realDt, post.target.height);
     drawFireTornado(fireTornado, realDt, post.target.height);
     drawCharge?.(worldDt, post.target.height, reduced.matches, realDt);
-    hud.defense(defense);
-    hud.waterShield(waterShield, fireTornado);
-    drawGuide(showGuide && preview && duel.canPlayBall(player) && inReach(player, ball) ? preview : null, ball, post.style);
+    hud.defense(defense, !pairs || skills.canDefend);
+    hud.waterShield(waterShield, skills?.choice.choosing ? skills.choice : fireTornado, !pairs || (lab.started && skills.canCast));
     puddles.update(realDt, player, ball);
-    meter(ultimate);
-    crowd.update(worldDt, celebration.active ? celebration.player.pos : ball.pos, reduced.matches);
-    birdCtx.focus = rig.shadowFocus;
-    if (worldDt > 0) birds.update(worldDt, birdCtx);
-    celebration.stamps(stamps);
-    defense.stamps(stamps);
-    opponent.stamps(stamps);
-    keeper.stamps(stamps);
-    allyKeeper.stamps(stamps);
+    meter(ultimate, !pairs || skills.canShoot, !pairs || skills.captain);
+    if (!pairs) defense.stamps(stamps);
     waterShield.stamps(stamps);
     fireTornado.stamps(stamps);
-    const bs = ball.speed;
-    if (ball.onGround && bs > 0.4) {
-      stamps.push({ x: ball.pos.x, z: ball.pos.z, radius: 0.28, strength: Math.min(0.75, bs * 0.15), dx: ball.vel.x / bs, dz: ball.vel.z / bs, outward: 0.5 });
-    }
     if (shot.charge > 0) {
       const x = (shot.player.pos.x + ball.pos.x) * 0.5;
       const z = (shot.player.pos.z + ball.pos.z) * 0.5;
@@ -745,20 +877,15 @@ async function init(saved = {}) {
       stamps.push({ x: shot.position.x, z: shot.position.z, radius, strength: 1, outward: 1 });
     }
     puddles.stamps(stamps);
-    birds.stamps(stamps);
-    if (worldDt > 0) trail.update(worldDt, stamps, realDt);
-    const anime = post.style === 'anime';
-    shared.uActor.value.set(player.pos.x, player.pos.z, 0.42, anime ? 0.12 : 0.3);
-    if (anime) lightMatch(shot, waterShield, opponent);
+  }
 
-    rig.update(worldDt);
-    const celebCam = shotCamera.applyGoalCelebration(rig, celebration);
+  function skillCamera(celebCam, allowCinema, realDt, carrier) {
     const shieldCam = !celebCam && shotCamera.applyWaterShield(rig, waterShield);
     const fireCam = !celebCam && !shieldCam && shotCamera.applyFireTornado(rig, fireTornado);
     const tracking = celebCam || shieldCam || fireCam || shotCamera.applyStomp(rig, defense) || shotCamera.apply(rig, shot);
     cinema(celebCam || shieldCam || fireCam || (tracking && (shot.stage !== 'outro' || shot.age < 0.63)));
     // The defensive camera leaves the joystick, kick and shot meter live.
-    const chargeCam = shotCamera.applyFireCharge(rig, opponent, player, ball, realDt,
+    const chargeCam = shotCamera.applyFireCharge(rig, opponent, carrier, ball, realDt,
       allowCinema && !tracking && !celebration.active && duel.playState === 'live');
     const charge = opponent.charge;
     const warning = !!charge && !charge.brake && !charge.travel && !tracking && !celebration.active;
@@ -767,9 +894,27 @@ async function init(saved = {}) {
       hudRoot.classList.toggle('duel-cast', warning);
     }
     if (warning) chargeLabel.style.setProperty('--charge', Math.min(1, charge.t / CHARGE_LOAD));
-    _head.set(player.pos.x, 1.9, player.pos.z).project(camera);
-    gauge.update(dt, celebration.active ? 0 : input.charge, !celebration.active && input.chargeHeld, (_head.x * 0.5 + 0.5) * innerWidth, (-_head.y * 0.5 + 0.5) * innerHeight);
-    const focus = tracking || chargeCam ? shotCamera.focus : rig.shadowFocus;
+    return tracking || chargeCam;
+  }
+
+  function updateField(worldDt, realDt, actor, crowdFocus) {
+    crowd.update(worldDt, crowdFocus, reduced.matches);
+    birdCtx.focus = rig.shadowFocus;
+    if (worldDt > 0) birds.update(worldDt, birdCtx);
+    const bs = ball.speed;
+    if (ball.onGround && bs > 0.4) {
+      stamps.push({ x: ball.pos.x, z: ball.pos.z, radius: 0.28, strength: Math.min(0.75, bs * 0.15), dx: ball.vel.x / bs, dz: ball.vel.z / bs, outward: 0.5 });
+    }
+    birds.stamps(stamps);
+    if (worldDt > 0) trail.update(worldDt, stamps, realDt);
+    const anime = post.style === 'anime';
+    shared.uActor.value.set(actor.pos.x, actor.pos.z, 0.42, anime ? 0.12 : 0.3);
+    if (anime) lightMatch(shot, waterShield, opponent);
+
+    rig.update(worldDt);
+  }
+
+  function renderWorld(worldDt, focus) {
     env.update(worldDt, focus, camera);
     world.grass?.update(camera);
     worldCtx.frame++;
@@ -779,21 +924,16 @@ async function init(saved = {}) {
     particles.update(focus, pixelRatio / post.scale);
     if (snake && shared.uQuake.value.w > 0) renderQuake(post, worldDt, focus, shared.uQuake.value, quakeActors);
     else post.render(worldDt, focus);
-    if (allowCinema) cutIn?.render(ultimate.cutIn, ultimate.dir.x < 0, shotCamera.wide);
-    goalBanner?.render(celebration.bannerProgress, shared.uTime.value);
-    if (tracking || chargeCam) shotCamera.restore(camera);
-    if (api.ready) adapt(frameDt);
-    if (firstFrames < 3 && ++firstFrames === 3) {
-      loader.classList.add('done');
-      api.ready = true;
-    }
   }
   renderer.setAnimationLoop(frame);
 
   // ---- teardown (map switch) -------------------------------------------------------
   function destroy() {
     renderer.setAnimationLoop(null);
-    celebration.reset();
+    celebration?.reset();
+    $('power').classList.remove('on', 'max');
+    chargeLabel.hidden = true;
+    hudRoot.classList.remove('duel-cast');
     ambience.stopCast();
     ambience.stopAnacondaCast();
     ambience.stopFireCast();

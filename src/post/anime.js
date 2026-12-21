@@ -38,7 +38,7 @@ uniform vec3 uSunColor;
 uniform float uMix;
 uniform float uNight;
 uniform mat4 uViewToWorld;
-uniform vec4 uContacts[9]; // xy ground position, inverse radius, contact weight
+uniform vec4 uContacts[CONTACT_COUNT]; // xy ground position, inverse radius, contact weight
 uniform vec4 uCoolBounce, uWarmBounce;
 uniform float uVenom;
 uniform sampler2D uCloudNoise;
@@ -130,8 +130,8 @@ void main() {
   vec3 world = (uViewToWorld * vec4(viewRay * zc, 1.)).xyz;
   float day = 1. - smoothstep(0.12, 0.86, uNight);
   if (world.y < 0.45 && tag < ${0.5 + (TERRAIN_ID + 0.4) / TAG_STEP}) {
-    float shade = contact(world.xz, uContacts[8]);
-    for (int i = 0; i < 8; ++i) shade = max(shade, contact(world.xz, uContacts[i]));
+    float shade = 0.;
+    for (int i = 0; i < CONTACT_COUNT; ++i) shade = max(shade, contact(world.xz, uContacts[i]));
     col *= 1. - shade * vec3(1., 0.94, 0.78);
     // Slow, world-anchored breaks in the cloud cover. Keep white chalk
     // and the bare centre spot legible even in the darkest band.
@@ -214,6 +214,7 @@ export class AnimePass extends Pass {
       vertexShader: VERT,
       fragmentShader: FRAG,
       defines: {
+        CONTACT_COUNT: shared.uContacts.value.length,
         RAY_STEPS: quality.tier === 'low' ? 6 : 12,
         RAY_FALLOFF: quality.tier === 'low' ? 0.80 : 0.895,
       },

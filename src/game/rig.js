@@ -483,8 +483,8 @@ export function createRig({ root, model, clips }) {
     // ball prediction and the contact callback still use the kick clock.
     const swing = kick && ku < KICK_HIT ? st.action?.backswing ?? 1 : 1;
     const kw = smooth(0, 0.14, ku) * (1 - smooth(0.38, KICK_END, ku)) * swing;
-    leanF = damp(leanF, clamp(st.accelFwd * 0.018, -0.1, 0.12) * (1 - kickBase), 6, dt);
-    bank = damp(bank, clamp(Math.atan(st.accelSide / 9.8) * 0.6, -0.32, 0.32), 6, dt);
+    leanF = damp(leanF, clamp((st.accelFwd ?? 0) * 0.018, -0.1, 0.12) * (1 - kickBase), 6, dt);
+    bank = damp(bank, clamp(Math.atan((st.accelSide ?? 0) / 9.8) * 0.6, -0.32, 0.32), 6, dt);
     model.rotation.set(leanF, 0, bank + (kick ? curve(K.bank, ku) * kw * kick.mirror : 0));
     root.updateMatrixWorld(true);
     model.getWorldQuaternion(_qm);

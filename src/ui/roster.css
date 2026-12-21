@@ -20,7 +20,23 @@
 .roster header { font:italic 900 clamp(16px,2vw,26px)/1 'Arial Black',system-ui; letter-spacing:-1px; }
 .pick-brand svg { width:1.65em; margin-right:6px; color:#ffdc44; }
 .pick-brand span,.roster em { color:#ffdc44; }
-.roster header b { padding:.35em .92em; font-size:.72em; letter-spacing:1px; transform:skew(-10deg); background:#25457a; border-right:4px solid #79d8ff; }
+.roster nav { display:flex; gap:10px; }
+.roster nav button {
+  display:flex; align-items:center; gap:.55em; padding:.64em .95em; min-height:44px;
+  font-size:clamp(11px,1.22vw,17px); letter-spacing:.015em; transform:skew(-7deg);
+  background:#25457a; border-right:4px solid #79d8ff;
+}
+.roster nav svg { width:1.7em; color:#94e6ff; }
+.roster nav .pairs { background:#067367; border-color:#62f3c6; }
+.roster nav .pairs svg { color:#91ffdf; }
+.roster nav .pairs:hover { background:#098878; }
+.roster .practice:hover { background:#3264aa; }
+@media(max-width:535px) {
+ .roster header { flex-direction:column; gap:1.7vh; }
+ .roster nav { width:100%; }
+ .roster nav button { flex:1; justify-content:center; padding:0 5px; }
+}
+@media(max-width:360px) { .roster nav svg { display:none; } }
 .roster h1,.roster button,.pair { font-family:'Arial Black',system-ui,sans-serif; font-weight:1000; font-style:italic; text-transform:uppercase; }
 .roster h1 { text-align:center; font-size:min(6.1vw,8.8vh,85px); line-height:1; letter-spacing:-.055em; margin:3vh 0 5vh; text-shadow:0 .07em #04112c; }
 .lineup { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:1.1%; width:96%; margin:0 auto; }
@@ -84,3 +100,48 @@
 .touch .ultimate[data-hero]:not([data-hero=player]) { background:conic-gradient(var(--glint) var(--energy),#ffffff50 0); }
 .touch .ultimate[data-hero]:not([data-hero=player])::before { background:var(--wash); }
 @media(max-width:405px) { .touch .hud-controls { gap:2px; right:6px; } .touch .hud-controls .pill { max-width:39px; padding:0 7px; } }
+.roster [hidden] { display:none; }
+.roster .change-format { background:#44347f; border-color:#bfabff; }
+.roster .change-format:hover { background:#5946a1; }
+.team-pick { display:grid; grid-template-columns:repeat(3, 1fr); gap:12px; width:97%; margin:auto; }
+.team-pick button {
+  isolation:isolate; position:relative; height:clamp(136px,min(28vw,36vh),365px);
+  transform:skew(-6deg); background:#6d85a8; font-size:clamp(20px, min(3.32vw, 5.2vh), 46px);
+  box-shadow:0 8px 0 #040d25a3; transition:background .18s;
+}
+.team-pick button[aria-pressed=true] { background:#ffdf50; box-shadow:0 5px 0 #e9950d,0 0 26px #ffce3929; }
+.team-pick button:hover { background:#fff; }
+.team-pick button[data-team=yellow] { --wash:#00478e; --glint:#78ebff; }
+.team-pick button[data-team=green] { --wash:#00634a; --glint:#adff67; }
+.team-pick button[data-team=red] { --wash:#9a1903; --glint:#ffad7e; }
+.team-pick .player-art img { object-position:61% 45%; }
+.team-pick .pick-copy { left:6%; }
+.formation { grid-column:1/-1; display:flex; justify-content:space-evenly; gap:5px; margin:14px 0 0; }
+.formation span { display:grid; grid-template-columns:auto auto; gap:.3em .45em; justify-items:center; align-items:center; justify-content:center; flex:1; font:900 clamp(13px,1.65vw,22px) system-ui; }
+.formation b { background:#ffdf50; color:#102149; min-width:1.8em; padding:.1em; border-radius:4px; font-size:.8em; }
+.formation small { grid-column:span 2; font:600 .76em system-ui; color:#c2d9ff; text-align:center; }
+@media(max-width:850px) { .roster nav button { padding:0 .65em; } .roster nav svg { display:none; } }
+@media(max-width:665px) { .roster header { flex-direction:column; gap:1.6vh; } }
+@media(max-width:535px) {
+  .roster nav { gap:6px; }
+  .roster nav button { padding:0 3px; font-size:10px; }
+  .team-pick { grid-template-columns:1fr; gap:1.7vh; }
+  .team-pick button { height:clamp(69px,12.6vh,34vw); font-size:clamp(20px,6.7vw,36px); }
+  .formation { grid-column:auto; gap:2px; }
+  .formation span { font-size:12px; gap:.4em .25em; align-content:start; }
+  .formation small { font-size:10px; }
+}
+@media(max-height:490px) and (orientation:landscape) {
+ .roster header { flex-direction:row; }
+ .roster nav { width:auto; gap:5px; }
+ .roster nav button { padding:0 .5em; }
+ .full h1 { font-size:7vh; margin:1vh auto 2vh; }
+ .team-pick button { height:32vh; }
+ .formation { margin-top:5px; }
+}
+.ultimate[data-hero]:not([data-hero=player]) { color:white; }
+@media (max-height:650px) and (orientation:portrait) {
+  .full h1 { margin:2vh 0; }
+  .full .formation { margin-top:6px; }
+  .full footer { margin-top:2vh; gap:1.5vh; }
+}

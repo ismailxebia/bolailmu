@@ -48,6 +48,7 @@ export class Ball {
     this.onKick = null;
     this.impact = null;
     this._point = new THREE.Vector3();
+    this._edge = new THREE.Vector3();
   }
 
   get speed() {
@@ -59,6 +60,7 @@ export class Ball {
   }
 
   clearGoal() {
+    this.edge = null;
     this.goalSide = 0;
     this.goalEntry = null;
     this._mouthSide = 0;
@@ -70,10 +72,15 @@ export class Ball {
   interceptAt(x) {
     if (this.goalSide && (!this._scoredThisStep || x * this.goalSide >= this.goalLine)) return false;
     if (this._mouthSide && x * this._mouthSide <= this.goal.halfLength) this._mouthSide = 0;
+    this.edge = null;
     this.goalSide = 0;
     this.goalEntry = null;
     this._scoredThisStep = false;
     return true;
+  }
+
+  get touchLine() {
+    return this.goal.halfWidth + (this.goal.lineHalf ?? 0) + this.R;
   }
 
   get goalLine() {
@@ -268,6 +275,7 @@ export class Ball {
   }
 
   update(dt, rollSpin = true, beforeTouch = null) {
+    this.edge = null;
     this._scoredThisStep = false;
     if (beforeTouch) this._crossing(beforeTouch.x, beforeTouch.y, beforeTouch.z);
     const R = this.R;
@@ -312,6 +320,12 @@ export class Ball {
       }
       if (resolveCollisions(p, R, this.colliders, v, 0.55, p.y - R)) this._impact();
       this._goalFrame(h, x, y, z);
+      // A fast ball can clear the touchline and rebound off the outer
+      // fence within one render frame. Remember the first clear sample.
+      if (this.trackEdges && !this.edge && !this.goalSide &&
+          (Math.abs(p.x) >= this.goalLine || Math.abs(p.z) >= this.touchLine)) {
+        this.edge = this._edge.copy(p);
+      }
       if (clampToBounds(p, R, this.bounds, v, this.bounds.bounce ?? 0.45)) this._impact();
     }
 

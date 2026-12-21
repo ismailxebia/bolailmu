@@ -256,7 +256,7 @@ export class CameraRig {
       const m = MODES[this.mode];
       const lim = this.limitX + (this.mode === 'low' ? 9 : 6);
       this.goal.x = THREE.MathUtils.clamp(f.pos.x + f.vel.x * 0.3, -lim, lim);
-      this.goal.z = THREE.MathUtils.clamp(m.focusZ + (f.pos.z - m.focusZ) * m.followZ, m.zMin, m.zMax);
+      this.goal.z = f.restart || f.save ? f.pos.z : THREE.MathUtils.clamp(m.focusZ + (f.pos.z - m.focusZ) * m.followZ, m.zMin, m.zMax);
       this.velX = this.velZ = 0;
     } else {
       // keyboard pan
@@ -296,10 +296,26 @@ export class CameraRig {
     const m = MODES[this.mode];
     const s = 1 - Math.exp(-dt * 2.6);
     this.cur.pitch += (m.pitch - this.cur.pitch) * s;
-    this.cur.dist += (m.dist - this.cur.dist) * s;
-    this.cur.fov += (m.fov - this.cur.fov) * s;
+    // The landing point moves faster than an outfielder as power builds.
+    // Widen the view early enough to keep the bounce marker on screen.
+    const aiming = this.follow?.aiming;
+    // Keep the save camera on the field, in front of foreground trees.
+    // Widen the vertical lens on phones for the same horizontal framing.
+    const save = this.follow?.save;
+    const view = save ? THREE.MathUtils.clamp(2 * Math.atan(this.follow.width / (22 * this.camera.aspect)) / DEG, m.fov, 95) : m.fov;
+    const framing = 1 - Math.exp(-dt * (save ? 10 : 6));
+    this.cur.fov += (view - this.cur.fov) * framing;
+    let distance = m.dist;
+    if ((this.mode === 'side' || aiming) && this.follow?.width) {
+      const span = 2 * Math.tan(this.cur.fov * DEG * .5) * this.camera.aspect;
+      distance = aiming
+        ? THREE.MathUtils.clamp(this.follow.width / span + (save ? .8 : 4), save ? 11 : this.follow.restart ? 13 : Math.max(23, m.dist * .64), 116)
+        : THREE.MathUtils.clamp(this.follow.width / span + 3, 23, 75);
+      if (!dt) this.cur.dist = distance;
+    }
+    this.cur.dist += (distance - this.cur.dist) * (aiming ? 1 - Math.exp(-dt * 9) : s);
     this.zoom += (this.zoomGoal - this.zoom) * (1 - Math.exp(-dt * 6));
-    this.focus.lerp(this.goal, 1 - Math.exp(-dt * 5));
+    this.focus.lerp(this.goal, 1 - Math.exp(-dt * (aiming ? 10 : 5)));
 
     if (this.transition) {
       this.transition.t += dt / 1.3;

@@ -18,9 +18,9 @@ const _input = { x: 0, y: 0, sprint: false, charging: false };
 const _idleInput = { x: 0, y: 0, sprint: false, charging: false };
 
 export class Opponent extends TackleController {
-  constructor(character, colliders, bounds, field, start = null) {
+  constructor(character, colliders, bounds, field, start = null, actor = null) {
     start ??= { x: field.halfLength * 0.35, z: -3, yaw: -Math.PI / 2 };
-    super(new Player(character, colliders, bounds, start));
+    super(actor ?? new Player(character, colliders, bounds, start));
     this.field = field;
     this.start = start;
     this.state = 'return';

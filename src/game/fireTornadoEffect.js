@@ -183,7 +183,7 @@ export function createFireTornadoEffect(scene, shared, sky, quality, litMeshes =
       return;
     }
     // Let the flame roll in slow motion without freezing its detail.
-    const speed = fire.stage === 'flight' && !fire.resisting ? 0.22 + 0.78 * fire.rate : 1;
+    const speed = fire.stage === 'flight' && !fire.resisting && !fire.choosing ? 0.22 + 0.78 * fire.rate : 1;
     clock += Math.max(0, realDt) * speed;
     u.uTime.value = clock;
     u.uPixels.value = pixels;
