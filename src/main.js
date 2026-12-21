@@ -38,6 +38,7 @@ import { Opponent } from './game/opponent.js';
 import { DuelSystem } from './game/duel.js';
 import { Goalkeeper } from './game/keeper.js';
 import { GoalCelebration } from './game/celebration.js';
+import { markUltimateGoal } from './game/netImpact.js';
 import { Ball } from './game/ball.js';
 import { createInput } from './game/input.js';
 import { inReach, planKick, requestNormalKick } from './game/shooting.js';
@@ -567,6 +568,7 @@ async function init(saved = {}) {
     const allowCinema = !reduced.matches && rig.mode !== 'free' && !!rig.follow;
     if (scored && !celebration.active && celebration.trigger(ball.pos, allowCinema, {
       side: scored,
+      ball, goalNet: world.goalNet,
       scorer: scored > 0 ? player : opponent.player,
       defender: scored > 0 ? opponent.player : player,
     })) {
@@ -669,11 +671,11 @@ async function init(saved = {}) {
       if (opponent.ballRadius > 0 && !fireTornado.animating) ball.pushFrom(opponent.pos.x, opponent.pos.z, opponent.vel.x, opponent.vel.z, opponent.ballRadius);
     }
     // Show one frame of boot/ball contact even at low frame rates.
-    if (dt > 0 && !player.struck && !opponent.struck && !anyKeeperHolding && !fireHoldsBall) {
+    if (dt > 0 && !player.struck && !opponent.struck && !anyKeeperHolding && !fireHoldsBall && !ball.goalEntry?.held) {
       if (snake) shot.steer(dt);
       ball.update(dt, fireTornado.stage !== 'flight', prevBallPos);
     }
-    if (dt > 0 && !fireHoldsBall) {
+    if (dt > 0 && !fireHoldsBall && !ball.goalEntry?.held) {
       if (!red && fireTornado.stage === 'flight') fireTornado.collideWaterShield(waterShield, prevBallPos);
       else waterShield.collideBall(ball, prevBallPos, opponent.player);
     }
@@ -685,6 +687,8 @@ async function init(saved = {}) {
       fireTornado.collideKeeper(fireKeeper, prevBallPos);
     }
     duel.endFrame();
+    // Capture the attack before its flight can switch to the impact outro.
+    if (ball.goalSide && !celebration.active) markUltimateGoal(ball, shot, fireTornado);
     shot.update(realDt, dt);
     if (snake && (shot.stage !== 'windup' || !shot.cinematic)) ambience.stopAnacondaCast();
     fireTornado.update(realDt, dt, frameDt);
@@ -770,6 +774,7 @@ async function init(saved = {}) {
   // ---- teardown (map switch) -------------------------------------------------------
   function destroy() {
     renderer.setAnimationLoop(null);
+    celebration.reset();
     ambience.stopCast();
     ambience.stopAnacondaCast();
     ambience.stopFireCast();

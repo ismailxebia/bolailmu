@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { CELEBRATION_TEMPLATES } from './celebrationTemplates.js';
 import { resolveCollisions, clampToBounds } from './colliders.js';
+import { NetImpact, NET_SHOT_END } from './netImpact.js';
 
 const clamp = THREE.MathUtils.clamp;
 const lerp = THREE.MathUtils.lerp;
@@ -39,6 +40,8 @@ export class GoalCelebration {
     this.template = CELEBRATION_TEMPLATES[0];
     this.landingTime = 0;
     this.cinematic = false;
+    this.impact = null;
+    this.ultimate = false;
     this.goalPos = new THREE.Vector3(field.halfLength, 0.5, 0);
     this.slideDir = new THREE.Vector3();
     this.startYaw = 0;
@@ -62,7 +65,7 @@ export class GoalCelebration {
   }
 
   get style() { return this.template.id; }
-  get heroStart() { return CELEB_HERO_START + this.landingTime; }
+  get heroStart() { return Math.max(CELEB_HERO_START + this.landingTime, this.ultimate ? NET_SHOT_END : 0); }
 
   get camYaw() { return this.runYaw; }
 
@@ -73,7 +76,7 @@ export class GoalCelebration {
 
   // The scorer is an outfield Player, independent of kit or input source.
   // Each actor cycles through the same library on their own goals.
-  trigger(ballPos, allowCinema = true, { scorer = this.defaultPlayer, side = 1, defender } = {}) {
+  trigger(ballPos, allowCinema = true, { scorer = this.defaultPlayer, side = 1, defender, ball, goalNet } = {}) {
     if (this.active) return false;
     this.player = scorer;
     this.side = side;
@@ -86,6 +89,8 @@ export class GoalCelebration {
     this.phase = 'impact';
     this.cinematic = !!allowCinema;
     this.goalPos.copy(ballPos);
+    this.ultimate = !!(allowCinema && goalNet && ball?.goalSide === side && ball.goalEntry?.ultimate);
+    if (this.ultimate) this.impact = new NetImpact(ball, goalNet);
 
     // Choose a lane once. A nearby point can be passed before the run
     // timer ends, which would make a steering controller keep turning back.
@@ -136,6 +141,9 @@ export class GoalCelebration {
   }
 
   reset() {
+    this.impact?.dispose();
+    this.impact = null;
+    this.ultimate = false;
     if (this.active) this.player.controlLock = 0;
     this.active = false;
     this.age = 0;
@@ -158,6 +166,13 @@ export class GoalCelebration {
     const t = this.age;
     const p = this.player;
     const st = this._st;
+    if (this.impact) {
+      this.impact.update(t);
+      if (t >= this.heroStart) {
+        this.impact.dispose();
+        this.impact = null;
+      }
+    }
 
     if (t >= BANNER_IN && t <= BANNER_END) {
       this.bannerProgress = clamp((t - BANNER_IN) / (BANNER_END - BANNER_IN), 0, 1);
@@ -250,6 +265,10 @@ export class GoalCelebration {
   }
 
   stamps(out) {
+    if (this.impact && this.impact.ball.pos.y < .42) {
+      const { x, z } = this.impact.ball.pos;
+      out.push({ x, z, radius: 1.02, strength: 1, dx: this.side, dz: 0, outward: .85 });
+    }
     if (!this.active || !this.template.slide || this.phase !== this.style) return out;
     if (this.age < CELEB_RUN_END + KNEE_CONTACT || this.player.speed < 0.25) return out;
     const sx = -this.slideDir.z;

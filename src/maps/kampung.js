@@ -38,6 +38,7 @@ export const KFIELD = {
   goalHalfWidth: 1.75,
   goalHeight: 1.85,
   goalDepthTop: 0.15,
+  netDepthTop: 0, // the fishing net is tied directly to the crossbar
   goalDepthBottom: 1.1,
   barR: 0.065,
   // shallow goal: the old net hangs loose and swallows the ball
@@ -749,7 +750,8 @@ export const kampungMap = {
     smallF.receiveShadow = true;
     smallF.name = 'garden-plants';
     scene.add(smallF);
-    scene.add(createNetMesh(tex.net, netPanels));
+    const goalNet = createNetMesh(tex.net, netPanels);
+    scene.add(goalNet);
     scene.add(createBackdrop(env, shared));
 
     // ball
@@ -789,6 +791,7 @@ export const kampungMap = {
     return {
       colliders,
       ballMesh,
+      goalNet,
       grass,
       glows,
       onEnv(s) {

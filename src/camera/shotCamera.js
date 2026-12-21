@@ -274,7 +274,23 @@ export class ShotCamera {
     const inHero = t >= celebration.heroStart;
     let fx, fy, fz, ex, ey, ez, targetFov, shiftY;
 
-    if (!inHero) {
+    if (!inHero && celebration.impact) {
+      // Track from behind the net. Cross the bulge in a short arc so
+      // the moving cords frame the spin and the keeper stays behind it.
+      const { ball, cameraSide } = celebration.impact;
+      const push = smoothstep(t, 0, .47);
+      const pull = smoothstep(t, .94, celebration.heroStart);
+      const azimuth = 1.42 - .98 * smoothstep(t, .12, celebration.heroStart);
+      const radius = 1.48 - .51 * push + .69 * pull;
+      fx = ball.pos.x;
+      fy = ball.pos.y;
+      fz = ball.pos.z;
+      ex = fx + side * radius * Math.cos(azimuth);
+      ez = fz + cameraSide * radius * Math.sin(azimuth);
+      ey = fy + .32 - .16 * push + .38 * pull + .34 * (1 - smoothstep(fy, .13, .55));
+      targetFov = this.wide ? 33 : clamp(26 / cam.aspect, 38, 58);
+      shiftY = this.wide ? .19 : .12;
+    } else if (!inHero) {
       const portrait = cam.aspect < 0.90;
       fx = side * (goal.halfLength - (portrait ? 0.18 : 0.82));
       fy = 0.85;
@@ -291,12 +307,14 @@ export class ShotCamera {
       // before closing in, and keep a raised fist clear of the top bar.
       const approach = smoothstep(t, celebration.heroStart, celebration.heroStart + 1.65);
       const orbit = (isKnee ? 0.40 : 0.28) * smoothstep(slideU, 0, 0.95);
-      const angle = celebration.camYaw + side * ((isKnee ? -0.55 : 0.06) + orbit + 0.08 * (1 - approach));
+      const sweep = celebration.ultimate ? .56 * (1 - smoothstep(t, celebration.heroStart, 3.27)) : 0;
+      const angle = celebration.camYaw + side * ((isKnee ? -0.55 : 0.06) + orbit + 0.08 * (1 - approach) - sweep);
       const close = smoothstep(slideU, 0.05, isKnee ? 0.45 : 0.61);
       const pullback = 0.58 * smoothstep(t, CELEB_POSE_END, CELEB_DURATION);
       const distance = lerp(6.25 - 0.50 * approach, isKnee ? 3.92 : 5.17, close);
-      const heroDist = (this.wide ? distance : Math.max(distance, 2.08 / cam.aspect)) + pullback;
-      const heroHeight = lerp(1.40, isKnee ? 0.84 : 1.23, close);
+      const framing = celebration.ultimate ? distance - .77 - .25 * close + pullback : distance;
+      const heroDist = (this.wide ? framing : Math.max(framing, 2.08 / cam.aspect)) + pullback;
+      const heroHeight = lerp(1.40, isKnee ? 0.84 : 1.23, close) - sweep * 1.16;
       const hFocusY = lerp(0.92, isKnee ? 0.64 : 0.94, close);
       targetFov = this.wide ? 35 : Math.min(50, Math.max(40, 32 / Math.max(cam.aspect, 0.45)));
 

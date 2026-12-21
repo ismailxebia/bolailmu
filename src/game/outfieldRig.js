@@ -759,18 +759,18 @@ export function createOutfieldRig({ root, model, clips }) {
       // recovery stride. Both leg overlays are zero on the contact frame.
       const finish = smooth(beat, 0, .11) * (1 - smooth(beat, .12, .24));
       if (finish > 0) baseRig.poseAirLeg(1, .14, -.12, 1.56, .19, 1.09, finish);
-      // Reach forward with the guide arm. Keep the trailing wrist clear
-      // of the rising heel and let the arms settle after the leg drives.
+      // Start the guide elbow just below the shoulder, slightly outside
+      // the wrist. Fold forward and in as the chest unwinds.
       if (brace > 0) {
         const pull = smooth(beat, -.060, -.009);
         const fold = smooth(beat, -.057, -.006);
         for (const arm of arms) {
           const left = arm.side > 0;
-          _dir.copy(_f).multiplyScalar(left ? .72 : -.85)
-            .addScaledVector(_l, left ? .76 - .22 * pull : -.52).addScaledVector(Y, left ? .16 - .98 * pull : .47);
+          _dir.copy(_f).multiplyScalar(left ? .60 + .12 * pull : -.85)
+            .addScaledVector(_l, left ? .84 - .30 * pull : -.52).addScaledVector(Y, left ? -.24 - .58 * pull : .47);
           swingTo(arm.upper, arm.fore, _dir, brace);
           _dir.copy(_f).multiplyScalar(left ? .94 - 1.25 * fold : -.78)
-            .addScaledVector(_l, left ? .15 - 1.15 * fold : -.40).addScaledVector(Y, left ? .15 + .43 * fold : -.04);
+            .addScaledVector(_l, left ? -.08 - .92 * fold : -.40).addScaledVector(Y, left ? .12 + .46 * fold : -.04);
           swingTo(arm.fore, arm.hand, _dir, brace);
           relaxHand(arm, .45 * brace, .72 * brace);
         }

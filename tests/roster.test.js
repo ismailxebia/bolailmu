@@ -119,6 +119,11 @@ for (const [map, fps, wing] of [[kampungMap, 20, 0], [parkMap, 60, -1], [makamMa
           assert.ok(height > hip.y + .19 && at('footR').z < hip.z - .4, 'heel high and behind the hip');
           assert.ok(Math.atan2(trunk.z, trunk.y) > .55 && at('toeL').y < .035, 'lean over the planted left boot');
           assert.ok(at('handR').distanceTo(at('footR')) > .32, 'back arm clears the heel');
+          const shoulder = at('upper_armL'), elbow = at('forearmL'), wrist = at('handL');
+          assert.ok(elbow.y < shoulder.y && wrist.y < shoulder.y && wrist.y > shoulder.y - .09,
+            'guide arm rests slightly below shoulder height at full load');
+          assert.ok(wrist.z > elbow.z + .21 && wrist.x < elbow.x && elbow.x > shoulder.x,
+            'elbow leads outside and the forearm bends forward');
           loadedFrames++;
         }
         if (ch.kickTime > .205) driveFrames++;

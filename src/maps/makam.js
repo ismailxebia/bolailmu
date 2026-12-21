@@ -42,6 +42,7 @@ export const MFIELD = {
   goalHalfWidth: 1.75,
   goalHeight: 1.85,
   goalDepthTop: 0.15,
+  netDepthTop: 0,
   goalDepthBottom: 1.1,
   barR: 0.055,
   // the rotten old net hardly stops anything
@@ -639,7 +640,8 @@ export const makamMap = {
       sign.name = 'sign';
       scene.add(sign);
     }
-    scene.add(createTornNet(tex.net, netPanels, shared));
+    const goalNet = createTornNet(tex.net, netPanels, shared);
+    scene.add(goalNet);
 
     // ---- trees ---------------------------------------------------------------------------------
     await step('Menunggu di bawah beringin…');
@@ -714,6 +716,7 @@ export const makamMap = {
     return {
       colliders,
       ballMesh,
+      goalNet,
       grass,
       glows,
       prepareScene(root) {

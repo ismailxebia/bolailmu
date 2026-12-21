@@ -121,7 +121,7 @@ export function createPitchProps(netTex) {
     }
   }
 
-  return { group, update, ball };
+  return { group, update, ball, net };
 }
 
 export function createBall() {

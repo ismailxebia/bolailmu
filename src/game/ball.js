@@ -60,6 +60,7 @@ export class Ball {
 
   clearGoal() {
     this.goalSide = 0;
+    this.goalEntry = null;
     this._mouthSide = 0;
     this._scoredThisStep = false;
   }
@@ -70,6 +71,7 @@ export class Ball {
     if (this.goalSide && (!this._scoredThisStep || x * this.goalSide >= this.goalLine)) return false;
     if (this._mouthSide && x * this._mouthSide <= this.goal.halfLength) this._mouthSide = 0;
     this.goalSide = 0;
+    this.goalEntry = null;
     this._scoredThisStep = false;
     return true;
   }
@@ -168,6 +170,15 @@ export class Ball {
     if (this._mouthSide === side && !this.goalSide && Math.abs(p.x) >= this.goalLine) {
       this.goalSide = side;
       this._scoredThisStep = true;
+      // Later substeps can already be rebounding off the net. Preserve
+      // the incoming trajectory at full clearance for the goal camera.
+      const t = (this.goalLine - side * x) / (Math.abs(p.x) - side * x);
+      this.goalEntry = {
+        pos: new THREE.Vector3(x, y, z).lerp(p, t),
+        vel: this.vel.clone(),
+        ultimate: false,
+        held: false,
+      };
     }
   }
 

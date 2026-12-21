@@ -1,0 +1,115 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { Object3D, PerspectiveCamera, Vector3 } from 'three';
+import { Ball } from '../src/game/ball.js';
+import { goalColliders } from '../src/game/colliders.js';
+import { GoalCelebration, CELEB_HERO_START } from '../src/game/celebration.js';
+import { markUltimateGoal, NET_SHOT_END } from '../src/game/netImpact.js';
+import { ShotCamera } from '../src/camera/shotCamera.js';
+import { createPitchProps } from '../src/world/pitch.js';
+import { parkMap } from '../src/maps/park.js';
+
+const { field, bounds } = parkMap;
+function setup(side, y, z, vz) {
+  const { ball: mesh, net } = createPitchProps(null);
+  const ball = new Ball(mesh, goalColliders([], field), bounds, field);
+  ball.pos.set(side * (field.halfLength - .12), y, z);
+  ball.vel.set(40 * side, 0, vz);
+  ball.update(.05);
+  assert.equal(ball.goalSide, side);
+  const player = {
+    vel: new Vector3(), pos: new Vector3(), yaw: side * Math.PI / 2, speedF: 0, speed: 0, radius: .22,
+    character: { root: new Object3D(), update() {} },
+  };
+  return { ball, net, scene: new GoalCelebration(player, field, bounds) };
+}
+
+for (const side of [-1, 1]) {
+  for (const high of [false, true]) {
+    test('goal camera follows the incoming ' + (high ? 'volley' : 'drive') + ' at end ' + side, () => {
+      const height = high ? 1.55 : .13;
+      const { ball, net, scene } = setup(side, height, .42, 7);
+      const original = net.geometry;
+      // This tick has already bounced. Direction must come from line entry.
+      assert.ok(ball.vel.x * side < 0 && ball.goalEntry.vel.x * side > 39);
+      assert.ok(Math.abs(ball.goalEntry.pos.x * side - ball.goalLine) < 1e-6);
+      markUltimateGoal(ball, { stage: high ? 'idle' : 'flight', target: { x: side } },
+        { stage: high ? 'flight' : 'idle', side });
+      scene.trigger(ball.pos, true, { ball, goalNet: net, side });
+      assert.equal(scene.heroStart, NET_SHOT_END);
+      const { center } = scene.impact;
+      assert.ok(Math.abs(center.y - height) < .04);
+      assert.ok(center.z > ball.goalEntry.pos.z && center.x * side > ball.goalLine);
+      const before = ball.mesh.quaternion.clone();
+      scene.update(.18, ball);
+      assert.ok(ball.goalEntry.held && scene.bannerProgress > 0);
+      assert.ok(ball.mesh.quaternion.angleTo(before) > .3);
+      assert.ok((ball.pos.x - center.x) * side > .5 && ball.pos.z > center.z);
+      const { position } = net.geometry.attributes;
+      const v = new Vector3();
+      let back = 0, other = 0;
+      for (let i = 0; i < position.count; i++) {
+        v.fromBufferAttribute(position, i);
+        back = Math.max(back, v.x * side);
+        other = Math.max(other, -v.x * side);
+        assert.ok(v.distanceTo(ball.pos) > ball.R - .001, 'net wraps the moving ball');
+      }
+      assert.ok(back > ball.pos.x * side + .08);
+      assert.ok(Math.abs(other - field.halfLength - field.goalDepthBottom) < .00001);
+      const cam = new ShotCamera();
+      for (const aspect of [390 / 844, 16 / 9]) {
+        const camera = new PerspectiveCamera(34, aspect, .5, 1400);
+        const rig = { camera, follow: {}, mode: 'side' };
+        assert.ok(cam.applyGoalCelebration(rig, scene));
+        const screen = ball.pos.clone().project(camera);
+        assert.ok(Math.abs(screen.x) < .01 && screen.y > 0 && screen.y < .25);
+        cam.restore(camera);
+        assert.equal(camera.fov, 34);
+      }
+      for (let i = 0; i < 32; i++) {
+        scene.update(.05, ball);
+        if (!ball.goalEntry.held) ball.update(.05);
+      }
+      assert.equal(ball.goalEntry.held, false);
+      assert.equal(scene.impact, null);
+      assert.equal(net.geometry, original);
+      assert.equal(ball.mesh.children.length, 0);
+      assert.equal(ball.goalSide, side);
+      assert.equal(scene.phase, 'run');
+      assert.ok(ball.pos.y < center.y || ball.onGround);
+    });
+  }
+}
+
+test('side net receives an angled drive and skip restores the original batch', () => {
+  const { ball, scene, net } = setup(1, .52, field.goalHalfWidth - .43, 18);
+  const original = net.geometry;
+  markUltimateGoal(ball, { stage: 'flight', target: { x: 1 } }, {});
+  scene.trigger(ball.pos, true, { ball, goalNet: net });
+  scene.update(.2, ball);
+  assert.ok(ball.pos.z > field.goalHalfWidth);
+  assert.notEqual(net.geometry, original);
+  scene.skip();
+  assert.equal(net.geometry, original);
+  assert.equal(ball.mesh.children.length, 0);
+  assert.equal(ball.goalEntry.held, false);
+  ball.reset();
+  assert.equal(ball.goalEntry, null);
+});
+
+test('saves, stale effects, normal goals and reduced motion leave net physics alone', () => {
+  const { ball, scene, net } = setup(-1, .18, 0, 0);
+  const original = net.geometry;
+  markUltimateGoal(ball, { stage: 'outro' }, { stage: 'flight', side: 1 });
+  scene.trigger(ball.pos, true, { ball, goalNet: net, side: -1 });
+  assert.equal(scene.heroStart, CELEB_HERO_START);
+  assert.equal(scene.impact, null);
+  scene.reset();
+  markUltimateGoal(ball, { stage: 'idle' }, { stage: 'flight', side: -1 });
+  scene.trigger(ball.pos, false, { ball, goalNet: net, side: -1 });
+  assert.equal(net.geometry, original);
+  assert.equal(scene.impact, null);
+  assert.ok(ball.interceptAt(-field.halfLength + .1));
+  assert.equal(ball.goalEntry, null);
+  assert.equal(ball.goalSide, 0);
+});

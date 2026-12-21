@@ -900,7 +900,7 @@ export class Goalkeeper {
     const s = this.side;
     const prevVx = this.vel.x;
     const prevVz = this.vel.z;
-    const allowBallCollide = !fire?.attacking;
+    const allowBallCollide = !fire?.attacking && !ball.goalEntry?.held;
     const fireFlight = fire?.stage === 'flight';
     const isSharkFlight = !!(shot && shot.stage === 'flight' && shot.dir.x * s > 0.2);
     const isSharkWindup = !!(shot && shot.stage === 'windup' && shot.dir.x * s > 0.2);
@@ -1134,7 +1134,7 @@ export class Goalkeeper {
       if (!this.isBallInOwnGoal(ball) && this.stateTime > 0.25) {
         this.goalClaimed = false;
         this._setState('guard');
-      } else if (this.stateTime >= 0.5) {
+      } else if (this.stateTime >= 0.5 && !ball.goalEntry?.held) {
         this._setState('retrieve_goal');
       }
     } else if (this.state === 'retrieve_goal') {

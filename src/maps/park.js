@@ -103,6 +103,7 @@ export const parkMap = {
     return {
       colliders,
       ballMesh: pitch.ball,
+      goalNet: pitch.net,
       grass,
       glows,
       onEnv(s) {
