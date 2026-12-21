@@ -56,7 +56,10 @@ void main(){
   vec3 H=normalize(light+V);
   float spec=pow(max(0.,dot(M,H)),42.);
   float sheen=pow(max(0.,dot(M,normalize(vec3(.41,.87,.29)+V))),17.);
-  float erosion = uBurst*2.65 - .55*grain - .62*t;
+  // Erode in a wave with an irregular leading edge. Vary the front
+  // continuously across each scale, including around the nape.
+  float breakUp = .09*sin(11.*a + t*137.) + .07*sin(17.*a - t*263.);
+  float erosion = uBurst*2.91 - .16*grain - .72*t + breakUp;
   if(vGround<.002 || erosion>.54 || uFade<.004) discard;
 
   // Dark olive saddle, ochre flanks and a pale underside. Dorsal
@@ -98,7 +101,7 @@ void main(){
   col+=vec3(.40,.38,.29)*pow(rim,3.6)*(.12+.45*sky);
   float flash=pow(max(0.,cos(uClock*5.4+t*15.)),9.);
   col+=vec3(1.,.54,.09)*pow(rim,5.)*(.16+flash*.86)*uPower;
-  col+=vec3(1.4,.74,.12)*smoothstep(.1,.6,erosion);
+  col+=vec3(1.06,.47,.06)*smoothstep(.14,.58,erosion);
   col*=.42+.58*smoothstep(.015,.12,vGround);
   gl_FragColor=vec4(col,uFade);
 }
@@ -392,5 +395,85 @@ void main(){
   float d=p.x+p.y;
   float a=1.-smoothstep(.14,.89,d);
   gl_FragColor=vec4(vTint*(1.+a*2.),a);
+}
+`;
+
+// Stagger the particles along a few vortex arms. Depth testing keeps the
+// strands behind the shoe, between panels and in front of the serpent.
+export const drawVertex = /* glsl */`
+uniform float uDraw, uGlove;
+varying vec2 vStrip;
+varying float vEnergy, vSeed;
+void main() {
+  float seed = position.y;
+  float t = uDraw + .40 * uDraw * uDraw;
+  float age = fract(t * (.86 + seed * 1.17) + 5.1 * position.z);
+  float tail = uv.x;
+  float span = mix(.04, .59, seed * seed) * (1. - .52 * uGlove);
+  float flight = mix(1. - age, age, uGlove);
+  float spread = 1. - smoothstep(.76, 1., uDraw) * (1. - uGlove);
+  float r = .116 + spread * (flight * (.22 + .52 * seed) + span * tail) * (1. - .35 * uGlove);
+  float phase = position.x + .71 * t;
+  float curl = mix(1.74, -.72, uGlove) * (1. - exp(-3.2 * r));
+  float a = phase + curl + .07 * sin(phase * 7. + 12. * r);
+  vec2 axis = vec2(cos(a), sin(a));
+  float width = (.0055 + .016 * seed * seed) * (1. - .66 * tail);
+  vec2 ribbon = axis * r + vec2(-axis.y, axis.x) * uv.y * width;
+  vec3 p = vec3(ribbon, position.z * (.18 + r * .91));
+  // Skim the soil and kick the lowest trails up along the leather.
+  if (p.y < -.085) p.y = -.085 - (p.y + .085) * .46;
+  p.y += uGlove * .11 * age * age;
+  vStrip = uv;
+  vSeed = seed;
+  vEnergy = 1.57 * smoothstep(0., .16, age) * (1. - smoothstep(.66, 1., age))
+    * smoothstep(0., .19, uDraw) * (1. - smoothstep(.81, 1., uDraw))
+    * (1. - smoothstep(.48, .88, r)) * (1. - .17 * uGlove);
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.);
+}
+`;
+export const drawFragment = /* glsl */`
+varying vec2 vStrip;
+varying float vEnergy, vSeed;
+void main() {
+  float d = vStrip.y, u = vStrip.x;
+  float tip = exp(-1050. * (u - .054) * (u - .054));
+  float aa = max(.17, fwidth(d) * .58);
+  float core = exp(-d*d/(aa*aa)) * (.17/aa);
+  float halo = exp(-4.8*d*d);
+  float fade = smoothstep(0., .05, u) * (1. - smoothstep(.03, 1., u));
+  vec3 tint = mix(vec3(1., .42, .06), vec3(.71, 1., .51), smoothstep(.74, .98, vSeed));
+  vec3 col = tint * (.24 * halo + .75 * core) + vec3(1., .88, .55) * (core + tip * halo);
+  gl_FragColor = vec4(col, fade * vEnergy);
+}
+`;
+export const pulseVertex = /* glsl */`
+varying vec2 vRadial;
+void main() {
+  vRadial = position.xy;
+  vec4 center = modelViewMatrix * vec4(0., 0., 0., 1.);
+  gl_Position = projectionMatrix * (center + vec4(position.xy, 0., 0.));
+}
+`;
+export const pulseFragment = /* glsl */`
+uniform float uDraw, uRelease, uGlove;
+uniform sampler2D uNoise;
+varying vec2 vRadial;
+void main() {
+  vec2 p = vRadial;
+  float r = length(p);
+  float power = smoothstep(.03, .65, uDraw);
+  // Advect two scales of turbulence along the same spiral as the filaments.
+  float a = r * 4.1 + 2.6 * (1. - uDraw);
+  vec2 flow = mat2(cos(a),sin(a),-sin(a),cos(a)) * p;
+  flow *= 1. + 1.7 * uDraw;
+  float noise = texture2D(uNoise, .86 * flow).g * .70 + texture2D(uNoise, 2.4 * flow).r * .30;
+  float edge = abs(r - .136);
+  float wisp = smoothstep(.40,.77,noise);
+  float corona = exp(-edge * 32.) * (.32 + .62 * wisp) + exp(-edge * 8.) * wisp * .17;
+  float flash = smoothstep(.91, 1., uDraw) * (1. - smoothstep(0., .43, uRelease));
+  float shell = abs(r - .145 - .66 * uRelease + .064 * (noise - .5));
+  vec3 col = vec3(1., .51, .064) * corona * power;
+  col += vec3(1., .77, .32) * (flash * exp(-r * 8.) + exp(-shell * 52.) * wisp * smoothstep(.0, .21, uRelease));
+  gl_FragColor = vec4(col, (1. - smoothstep(0., .93, uRelease)) * (1. - .23 * uGlove));
 }
 `;

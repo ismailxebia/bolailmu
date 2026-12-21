@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { mulberry32 } from '../core/random.js';
 import { BODY_LENGTH, HEAD_SCALE, NAPE, CAST, castHead, castCoil, orbitDistance, SerpentPath } from './serpentPath.js';
 import { createRupture, createEarthImpact, createFurrow } from './anacondaGround.js';
+import { createAnacondaContact } from './anacondaContact.js';
 import * as shader from '../shaders/anaconda.js';
 
 const { smoothstep, lerp } = THREE.MathUtils;
@@ -283,6 +284,7 @@ export function createAnacondaEffect(scene, shared, quality) {
   });
 
   const low = quality.tier === 'low';
+  const contact = createAnacondaContact(scene, low, shared.uNoise);
   const segments = low ? 72 : 108, sides = low ? 14 : 20;
   const rupture = createRupture(scene,low,shared);
   const impact = createEarthImpact(scene,low);
@@ -363,6 +365,7 @@ export function createAnacondaEffect(scene, shared, quality) {
   // to the travelling ball even at low frame rates and during a save.
   let wasFlying = false;
   return (shot,pixels,stamps) => {
+    contact(shot);
     impact(shot);
     const wind = shot.stage === 'windup', exit = shot.stage === 'outro';
     const burst = exit ? shot.age : 0;
@@ -409,6 +412,11 @@ export function createAnacondaEffect(scene, shared, quality) {
     // The head leads the strike. Clear the kicking boot on the outside,
     // then turn with the ball. No body point is pulled toward the target.
     head.position.x -= .11*Math.sin(release*Math.PI);
+    // On a parry let the head dive back into the furrow so the loose
+    // ball clears its face and stays visible during the rebound.
+    if (exit && shot.clash && !shot.clash.through) {
+      head.position.y -= .56 * smoothstep(burst, 0, .16);
+    }
     const lunge = Math.sin(Math.PI*release);
     head.rotation.set(lerp(head.rotation.x,.082,release),
       lerp(head.rotation.y,yaw,release)+.27*lunge,head.rotation.z*coil,'YXZ');

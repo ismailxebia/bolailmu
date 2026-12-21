@@ -23,6 +23,7 @@ export function createOutfieldRig({ root, model, clips }) {
   const spine = bone('DEF-spine003');
   const neck = bone('DEF-neck');
   const head = bone('DEF-head');
+  const headFrame = model.getObjectByName('head-frame');
   const arms = [1, -1].map((side) => {
     const s = side > 0 ? 'L' : 'R';
     const fingers = [];
@@ -729,8 +730,17 @@ export function createOutfieldRig({ root, model, clips }) {
         baseRig.poseFoot(0,.118,.152,0,0,plant);
         baseRig.poseFoot(1,-.136,-.161,0,0,plant);
       }
-      rotRootAxis(neck,X,(.16+.022*breath)*bow);
-      rotRootAxis(head,X,.21*bow);
+      // Centre the gaze on the ground below the seal. Correct the actual
+      // bind-space facing so a last dribble to either side cannot steer it.
+      if (bow > 0) {
+        headFrame.getWorldDirection(_dir).applyQuaternion(_rootQi.copy(root.quaternion).invert());
+        const turn = -Math.atan2(_dir.x, _dir.z) * bow;
+        const nod = (.71 + .019 * breath + Math.asin(clamp(_dir.y, -1, 1))) * bow;
+        rotRootAxis(neck, Y, turn * .43);
+        rotRootAxis(head, Y, turn * .57);
+        rotRootAxis(neck, X, nod * .42);
+        rotRootAxis(head, X, nod * .58);
+      }
       rotRootAxis(spine,Y,-.19*Math.sin(a.backswing*Math.PI));
       if (sign>0) handSeal(t,sign);
 

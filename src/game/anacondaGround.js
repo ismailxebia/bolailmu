@@ -257,7 +257,7 @@ function debris(parent, count, random, collision) {
       start, delay:collision ? .065*random() : (breach ? .17 : arrival(u)-.04)+.15*random(),
       dx:Math.cos(a)*speed, dz:Math.sin(a)*speed-(collision ? 1.25 : 0),
       h:collision ? 1.6+random()*4.2 : (breach ? 1.72+random()*3.29 : .73+random()*2.61),
-      size:(collision ? .096 : .081)*(.22+random()**2),
+      size:(collision ? .039 : .081)*(.22+random()**2),
     };
   });
   parent.add(clods);
@@ -312,7 +312,7 @@ export function createRupture(scene,low,shared) {
     casting=wind;
     const release=shot.flightTime+(shot.stage==='outro' ? shot.age : 0);
     const fade=1-smoothstep(release,.24,1.24);
-    mark.visible=shot.stage!=='idle' && (wind || shot.flightTime>0) && fade>0;
+    mark.visible=shot.stage!=='idle' && (shot.stage!=='outro' || shot.flightTime>0) && fade>0;
     if (!mark.visible) return;
     const age=cast+release;
     uniforms.uAge.value=age;
@@ -450,7 +450,7 @@ export function createEarthImpact(scene,low) {
           float r=length(vP)-.85+.035*sin(8.*a)+.012*sin(21.*a);
           float b=1.-smoothstep(.008,.12,abs(r));
           float streak=.62+.38*cos(19.*a+sin(13.*a));
-          gl_FragColor=vec4(2.6,1.55,.41,b*streak*(1.-smoothstep(.015,.28,uAge)));
+          gl_FragColor=vec4(1.6,.86,.26,b*streak*(1.-smoothstep(.015,.28,uAge)));
         }
       `,
       transparent:true,blending:THREE.AdditiveBlending,depthWrite:false,side:THREE.DoubleSide,forceSinglePass:true,
@@ -478,7 +478,7 @@ export function createEarthImpact(scene,low) {
       const t=time-pool.stamp;
       root.visible=pool.stamp!==null && t<1;
       if (!root.visible) continue;
-      throwSoil(t,1-smoothstep(t,.63,1));
+      throwSoil(t,1-smoothstep(t,.28,.69));
       wave.material.uniforms.uAge.value=t;
       wave.visible=t<.38;
       wave.scale.setScalar(.19+2.05*(1-Math.exp(-t*7)));

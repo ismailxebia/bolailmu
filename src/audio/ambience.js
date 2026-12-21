@@ -5,6 +5,7 @@ const castUrl = new URL('../assets/cast-skill.wav', import.meta.url).href;
 const applauseUrl = new URL('../assets/applause.mp3', import.meta.url).href;
 const earthUrl = new URL('../assets/earth-spell.mp3', import.meta.url).href;
 const growlUrl = new URL('../assets/monster-growth.mp3', import.meta.url).href;
+const shoutUrl = new URL('../assets/screaming.mp3', import.meta.url).href;
 const CAST_TRANSIENT = 1.87; // first sharp crack in the supplied recording
 
 // Decode once on audio unlock. Contact events never wait on a fetch.
@@ -676,6 +677,7 @@ export class Ambience {
     this.anacondaSamples = {
       earth: loadSample(this.ctx, earthUrl),
       growl: loadSample(this.ctx, growlUrl),
+      shout: loadSample(this.ctx, shoutUrl),
     };
   }
 
@@ -690,10 +692,11 @@ export class Ambience {
     const now = ctx.currentTime;
     const elapsed = now - start;
     const earth = name === 'earth';
+    const shout = name === 'shout';
     // Skip the quiet intro. The first large rupture at 2.56 s meets
     // the emerging head 1.40 s after the hands start to close.
-    const offset = earth ? 1.16 : 0;
-    const duration = earth ? 3.78 : 2.23;
+    const offset = earth ? 1.16 : shout ? .067 : 0;
+    const duration = earth ? 3.78 : shout ? 1.77 : 2.23;
     if (!buffer || elapsed >= duration || offset + elapsed >= buffer.duration) {
       this.anacondaVoices.delete(voice);
       return;
@@ -702,12 +705,16 @@ export class Ambience {
     const gain = voice.gain = ctx.createGain();
     const filter = ctx.createBiquadFilter();
     filter.type = 'highpass';
-    filter.frequency.value = earth ? 42 : 62;
+    filter.frequency.value = earth ? 42 : shout ? 98 : 62;
     source.buffer = buffer;
     source.connect(filter).connect(gain).connect(this.master);
     // The strongest second of the earth recording is ~16 dB louder
     // than its lead-in. Ride it down, then crossfade into the throat.
-    const levels = earth
+    // Leave the first few milliseconds to the boot, then bring the
+    // shout forward. Ease it out before the keeper's glove impact.
+    const levels = shout
+      ? [[.018,.85],[.13,1.65],[.74,1.52],[1.16,1.16],[duration,0]]
+      : earth
       ? [[.10,.76],[.93,.76],[1.38,.30],[2.55,.32],[3.05,.51],[duration,0]]
       : [[.22,.70],[.60,1.04],[1.66,1.04],[1.94,.55],[duration,0]];
     gain.gain.setValueAtTime(0, now);
@@ -736,6 +743,28 @@ export class Ambience {
   anacondaFracture() {
     for (const v of this.anacondaVoices) if (v.name === 'earth' && v.source) return;
     this.anaconda(true);
+  }
+
+  anacondaCompress(duration) {
+    if (!this.on || !this.ctx || !this.noise) return;
+    const ctx = this.ctx, now = ctx.currentTime;
+    const source = ctx.createBufferSource();
+    source.buffer = this.noise;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.Q.value = 4;
+    filter.frequency.setValueAtTime(290, now);
+    filter.frequency.exponentialRampToValueAtTime(4700, now + duration);
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0, now);
+    gain.gain.linearRampToValueAtTime(.55, now + duration * .85);
+    gain.gain.linearRampToValueAtTime(0, now + duration);
+    const voice = { name: 'draw', source, gain };
+    this.anacondaVoices.add(voice);
+    source.onended = () => this.anacondaVoices.delete(voice);
+    source.connect(filter).connect(gain).connect(this.master);
+    source.start(now);
+    source.stop(now + duration);
   }
 
   // Breath swells with the jaw, leaving space for the kick transient.

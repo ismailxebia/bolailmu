@@ -6,6 +6,7 @@ import { goalColliders } from '../src/game/colliders.js';
 import { GoalCelebration, CELEB_HERO_START } from '../src/game/celebration.js';
 import { markUltimateGoal, NET_SHOT_END } from '../src/game/netImpact.js';
 import { ShotCamera } from '../src/camera/shotCamera.js';
+import { AnacondaShot } from '../src/game/anacondaShot.js';
 import { createPitchProps } from '../src/world/pitch.js';
 import { parkMap } from '../src/maps/park.js';
 
@@ -95,6 +96,63 @@ test('side net receives an angled drive and skip restores the original batch', (
   assert.equal(ball.goalEntry.held, false);
   ball.reset();
   assert.equal(ball.goalEntry, null);
+});
+
+test('Anaconda follows a breakthrough from the gloves to the cords without a cut or early impact', () => {
+  for (const aspect of [390 / 844, 16 / 9]) {
+    for (const side of [-1, 1]) {
+      const { ball, net, scene } = setup(1, .22, side * .6, side * 12);
+      const camera = new PerspectiveCamera(34, aspect, .5, 1400);
+      camera.position.set(0, 8, 12);
+      const origin = camera.position.clone();
+      const rig = { camera, mode: 'side', follow: true, cur: { pitch: 17 }, shadowFocus: new Vector3() };
+      const lens = new ShotCamera();
+      const shot = new AnacondaShot(scene.player, ball);
+      // Start on the crossing frame before the physical mesh has rebounded.
+      ball.pos.copy(ball.goalEntry.pos);
+      ball.vel.copy(ball.goalEntry.vel);
+      ball.impact = null;
+      shot.cinematic = true;
+      shot.stage = 'flight';
+      shot.dir.set(1, 0, side * .18).normalize();
+      shot.position.copy(ball.pos);
+      shot.origin.set(0, ball.R, -side * .18 * field.halfLength);
+      shot.travel = shot.origin.distanceTo(ball.pos);
+      shot.age = shot.flightTime = 2;
+      shot.clash = { age: .64, releasedAt: .40, through: true };
+      markUltimateGoal(ball, shot, {});
+      assert.ok(lens.apply(rig, shot));
+      const entry = ball.pos.clone(), eye = camera.position.clone(), turn = camera.quaternion.clone();
+      const fov = camera.fov;
+      lens.restore(camera);
+      scene.trigger(ball.pos, true, { ball, goalNet: net });
+      assert.ok(scene.impact.arrival > 0 && ball.pos.equals(entry));
+      assert.ok(lens.applyGoalCelebration(rig, scene));
+      assert.ok(camera.position.distanceTo(eye) < 1e-6 && camera.quaternion.angleTo(turn) < 1e-6);
+      assert.ok(Math.abs(camera.fov - fov) < 1e-6);
+      lens.restore(camera);
+      const { arrival, center } = scene.impact;
+      scene.update(arrival / 2, ball);
+      shot.update(arrival / 2, arrival / 2);
+      assert.equal(shot.stage, 'flight');
+      assert.equal(ball.impact, null);
+      assert.ok(ball.pos.distanceTo(entry.lerp(center, .5)) < 1e-6);
+      scene.update(arrival / 2, ball);
+      shot.update(arrival / 2, arrival / 2);
+      assert.equal(shot.stage, 'outro');
+      assert.ok(ball.pos.equals(center));
+      for (let i = 0; i < 60; i++) {
+        scene.update(1 / 60, ball);
+        lens.applyGoalCelebration(rig, scene);
+        const screen = ball.pos.clone().project(camera);
+        assert.ok(Math.abs(screen.x) < .77 && Math.abs(screen.y) < .78);
+        assert.ok(camera.position.distanceTo(ball.pos) > camera.near + ball.R);
+        lens.restore(camera);
+        assert.ok(camera.position.equals(origin));
+      }
+      scene.skip();
+    }
+  }
 });
 
 test('saves, stale effects, normal goals and reduced motion leave net physics alone', () => {

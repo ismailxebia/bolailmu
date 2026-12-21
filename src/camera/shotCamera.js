@@ -19,6 +19,7 @@ export class ShotCamera {
     this.eye = new THREE.Vector3();
     this.up = new THREE.Vector3(0,1,0);
     this.target = new THREE.Vector3();
+    this.netView = { entry: null, offset: new THREE.Vector3(), eye: new THREE.Vector3() };
     this.duel = { center: new THREE.Vector3(), weight: 0, exit: 0 };
   }
 
@@ -41,13 +42,18 @@ export class ShotCamera {
     // knockback instead of snapping three metres to the net in two frames.
     const clash = shot.clash;
     const release = shot.releaseAge;
-    const close = clash && clash.releasedAt !== 0
+    const close = shot.kind !== 'anaconda' && clash && clash.releasedAt !== 0
       ? smoothstep(clash.age, 0, 0.23) * (1 - smoothstep(release, 0, 0.34)) : 0;
     // Truck alongside the shark. For shots into the depth of the pitch,
     // arc to a three-quarter profile so both fins and the ball stay visible.
     const side = dir.x < 0 ? -1 : 1;
     const goal = shot.ball.goal;
-    const nearNet = smoothstep(Math.abs(shot.position.x), goal.halfLength - 6.2, goal.halfLength + 0.7);
+    const coil = shot.kind === 'anaconda';
+    // Descend before the last bend. Use distance along the shot so a
+    // diagonal approach gets just as much time as a straight drive.
+    const remaining = coil ? shot.origin.distanceTo(shot.target) - shot.travel : 0;
+    const nearNet = coil ? 1 - smoothstep(remaining, 2.6, 13.2)
+      : smoothstep(Math.abs(shot.position.x), goal.halfLength - 6.2, goal.halfLength + 0.7);
     // Keep the support boot to one side of the ball for either kicking foot.
     const approach = shot.player.strikeSide === side ? 0.5 : -0.4;
     const profile = lerp(approach * (1 - push * 0.56), -0.1, smoothstep(shot.travel, 0, 3.1));
@@ -64,7 +70,6 @@ export class ShotCamera {
     // for the strip of artwork on narrow screens.
     this.wide = cam.aspect >= 1.23;
     const space = amount * (1 - smoothstep(shot.travel, 0, 3.5)) * (1 - close);
-    const coil = shot.kind === 'anaconda';
     const poseHeight = this.wide ? Math.max(3.02 - 0.22 * push, 3.92 / cam.aspect)
       : Math.max(3.61 - 0.15 * push, (coil ? 3.94 : 2.78 - 0.23 * push) / cam.aspect);
     const cast = shot.castTime ?? shot.age;
@@ -89,7 +94,7 @@ export class ShotCamera {
     const normal = this.base.distanceTo(rig.shadowFocus);
     const distance = normal * Math.pow(dist / normal, amount);
     // Keep the trailing arm in frame through the strike before tracking the fin.
-    const followThrough = 1.4 * smoothstep(shot.travel, 0.65, 4.1) * (1 - smoothstep(shot.travel, 4.1, 8.25));
+    const followThrough = (coil ? .78 : 1.4) * smoothstep(shot.travel, 0.65, 4.1) * (1 - smoothstep(shot.travel, 4.1, 8.25));
     this.target.copy(shot.position).addScaledVector(dir, -(lerp(0.44, 1.08, chase) + followThrough) * (1 - 0.85 * breakWave));
     if (coil && !windup) {
       // Keep the lens gliding down the shot axis as the snake weaves
@@ -98,7 +103,7 @@ export class ShotCamera {
       const follow = chase * (1-nearNet);
       this.target.x -= dir.z*cross*.78*follow;
       this.target.z += dir.x*cross*.78*follow;
-      this.target.addScaledVector(dir,-1.78*follow-2.16*reveal);
+      this.target.addScaledVector(dir,-1.72*follow-2.03*reveal);
     }
     if (coil) this.target.addScaledVector(dir, -(.20 + .24*crack) * space);
     this.target.y += lerp(0.72, 0.33, chase) + 0.23 * breakWave;
@@ -157,13 +162,113 @@ export class ShotCamera {
         this.eye.applyAxisAngle(this.up, .56 * wind);
         this.focus.y += .13 * wind;
         const overhead = smoothstep(shot.travel,1.2,5.9) * (1-nearNet) * (1-close);
-        this.eye.setY(this.eye.y + .71*crack*amount + .92*overhead*amount).normalize();
+        this.eye.setY(this.eye.y + .71*crack*amount + .74*overhead*amount).normalize();
       }
       cam.position.copy(this.focus).addScaledVector(this.eye, distance);
+      if (coil) this.frameAnaconda(cam, shot, remaining, amount);
     }
     cam.lookAt(this.focus);
     cam.updateMatrixWorld();
     return true;
+  }
+
+  // Keep the ball on the same side of the frame through pressure and
+  // release. Interpolate range separately so an orbit never cuts a corner
+  // through the boot, snake or near post.
+  moveLens(cam, weight, yaw, pitch, distance, fov) {
+    if (weight <= 0) return;
+    const from = this.eye.subVectors(cam.position, this.focus).length();
+    this.eye.normalize();
+    this.focus.lerp(this.target, weight);
+    this.target.set(Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch));
+    this.eye.lerp(this.target, weight).normalize();
+    cam.position.copy(this.focus).addScaledVector(this.eye, from * Math.pow(distance / from, weight));
+    const shiftX = cam.projectionMatrix.elements[8], shiftY = cam.projectionMatrix.elements[9];
+    cam.fov = lerp(cam.fov, fov, weight);
+    cam.updateProjectionMatrix();
+    cam.projectionMatrix.elements[8] = shiftX * (1 - weight);
+    cam.projectionMatrix.elements[9] = shiftY * (1 - weight);
+    cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
+  }
+
+  frameAnaconda(cam, shot, remaining, amount) {
+    const loading = shot.contactTime != null;
+    if (!loading && shot.stage !== 'flight' && !shot.flightTime) return;
+    const { dir, clash } = shot;
+    const t = loading ? shot.compression : 1;
+    const clearance = smoothstep(shot.flightTime, 0, .31);
+    const intoBoot = smoothstep(t, 0, .53) * (1 - clearance) * amount;
+    if (intoBoot > 0) {
+      // Start above the instep, arc down to turf level and let the ball
+      // lead the pullback. Keep the opposite foot behind the silhouette.
+      const arc = smoothstep(t, .14, 1);
+      const yaw = Math.atan2(-dir.z, dir.x) + .57 - .32 * arc;
+      this.target.copy(shot.position).addScaledVector(dir, -.11 + .06 * arc);
+      this.target.y += .11 - .058 * arc;
+      this.moveLens(cam, intoBoot, yaw, .213 - .103 * arc,
+        Math.max(1.99 - .48 * arc, (1.51 - .36 * arc) / cam.aspect), 33);
+    }
+    if (!clearance) return;
+
+    // Open the keeper's side of the frame before the gloves arrive. Hold
+    // the line of action on a save and let the ball lead on a breakthrough.
+    const parry = clash && !clash.through && clash.releasedAt != null;
+    const approach = (1 - smoothstep(remaining, 2.65, 9.6)) * clearance * amount;
+    if (approach > 0) {
+      const age = clash?.age ?? 0;
+      const press = smoothstep(age, 0, .38);
+      const escape = smoothstep(shot.releaseAge, 0, parry ? .43 : .26);
+      const recoil = .059 * Math.exp(-12 * age) * Math.sin(40 * age);
+      const angle = -.46 + .38 * press + (parry ? -.22 : .24) * escape - .12 * dir.z;
+      const pitch = .164 - .062 * press + .056 * escape + recoil * .27;
+      const height = 2.48 - .77 * press + (parry ? 1.62 : .56) * escape + recoil;
+      const width = 3.12 - .99 * press + (parry ? 2.1 : .88) * escape;
+      const fov = this.wide ? 34 : clamp(26 / cam.aspect, 35, 53);
+      const range = Math.max(height, width / cam.aspect) * .5 / Math.tan(degToRad(fov * .5));
+      const lead = this.wide ? .73 : .49;
+      this.target.copy(shot.position).addScaledVector(dir, -.27 + .35 * press - lead * escape);
+      if (parry) this.target.lerp(clash.point, 1 - smoothstep(shot.releaseAge, 0, .15))
+        .lerp(shot.ball.pos, .54 * escape);
+      this.target.y = .69 - .16 * press + .09 * escape + recoil;
+      this.moveLens(cam, approach, angle, pitch, range, fov);
+    }
+    // The simulation reports the crossing one frame before the goal
+    // director takes over. Carry that exact lens into the same entry.
+    // A clean finish and a fingertip graze have no resistance interval.
+    // Start clearing the post on approach even if neither glove connects.
+    const line = 1 - smoothstep(remaining, .20, 1.63);
+    const weight = Math.max(line, clash ? smoothstep(clash.age, .02, .39) : 0) * clearance;
+    if (shot.ball.goalEntry?.anaconda) {
+      const view = this.netView;
+      view.entry = shot.ball.goalEntry;
+      view.offset.subVectors(this.focus, shot.ball.pos);
+      view.eye.subVectors(cam.position, this.focus);
+      view.fov = cam.fov;
+      view.postWeight = weight;
+    }
+    if (weight > 0) {
+      this.clearPost(cam, shot.ball, weight * amount * (parry ? 1 - smoothstep(shot.releaseAge, 0, .34) : 1));
+    }
+  }
+
+  // Fit the lens inside the near upright as the keeper gives way.
+  // Compensate with FOV so the ball keeps its apparent size across maps.
+  clearPost(cam, ball, weight) {
+    const v = this.eye.subVectors(cam.position, this.focus);
+    const room = ball.goal.goalHalfWidth + .12 - this.focus.z;
+    if (v.z <= room || weight <= 0) return;
+    const distance = v.length();
+    // On a near-side deflection, curve up over the cords instead of
+    // driving the near clipping plane through the spinning ball.
+    const margin = Math.max(1.15, room);
+    const lift = (1 - smoothstep(margin, .0, 2.47)) * smoothstep(v.z - margin, 0, .85);
+    const z = Math.min(margin, v.z);
+    const x = v.x * z / v.z + .90 * lift;
+    const y = v.y * z / v.z + 1.18 * lift;
+    v.lerp(this.target.set(x, y, z), weight);
+    cam.position.copy(this.focus).add(v);
+    cam.fov = Math.min(100, 2 * THREE.MathUtils.radToDeg(Math.atan(Math.tan(degToRad(cam.fov * .5)) * distance / v.length())));
+    cam.updateProjectionMatrix();
   }
 
   // Keep screen left/right and the original input camera. A defender
@@ -273,23 +378,44 @@ export class ShotCamera {
     const side = celebration.side;
     const inHero = t >= celebration.heroStart;
     let fx, fy, fz, ex, ey, ez, targetFov, shiftY;
+    const view = this.netView;
+    const carry = !inHero && view.entry && view.entry === celebration.impact?.ball.goalEntry;
 
     if (!inHero && celebration.impact) {
-      // Track from behind the net. Cross the bulge in a short arc so
-      // the moving cords frame the spin and the keeper stays behind it.
-      const { ball, cameraSide } = celebration.impact;
-      const push = smoothstep(t, 0, .47);
-      const pull = smoothstep(t, .94, celebration.heroStart);
-      const azimuth = 1.42 - .98 * smoothstep(t, .12, celebration.heroStart);
+      const { ball, cameraSide, arrival } = celebration.impact;
+      // Stay on the shooting side through the elastic stretch, then
+      // sweep around the bulge as the spinning ball comes to rest.
+      const u = Math.max(0, t - arrival);
+      const sweep = smoothstep(u, .02, .69);
+      const push = smoothstep(u, 0, .47);
+      const pull = smoothstep(u, .94, celebration.heroStart - arrival);
+      const azimuth = carry ? 1.23 - .65 * smoothstep(u, .51, 1.49)
+        : 1.42 - .98 * smoothstep(t, .12, celebration.heroStart);
       const radius = 1.48 - .51 * push + .69 * pull;
       fx = ball.pos.x;
       fy = ball.pos.y;
       fz = ball.pos.z;
       ex = fx + side * radius * Math.cos(azimuth);
-      ez = fz + cameraSide * radius * Math.sin(azimuth);
+      ez = fz + (carry ? 1 : cameraSide) * radius * Math.sin(azimuth);
       ey = fy + .32 - .16 * push + .38 * pull + .34 * (1 - smoothstep(fy, .13, .55));
       targetFov = this.wide ? 33 : clamp(26 / cam.aspect, 38, 58);
       shiftY = this.wide ? .19 : .12;
+      if (carry) {
+        const follow = smoothstep(t, 0, arrival + .57);
+        const offset = view.offset;
+        const start = this.eye.copy(view.eye);
+        const end = this.target.set(ex - fx, ey - fy, ez - fz);
+        const range = start.length() * Math.pow(end.length() / start.length(), sweep);
+        start.normalize().lerp(end.normalize(), sweep).normalize();
+        fx += (1 - follow) * offset.x;
+        fy += (1 - follow) * offset.y;
+        fz += (1 - follow) * offset.z;
+        ex = fx + start.x * range;
+        ey = fy + start.y * range;
+        ez = fz + start.z * range;
+        targetFov = lerp(view.fov, targetFov, sweep);
+        shiftY *= sweep;
+      }
     } else if (!inHero) {
       const portrait = cam.aspect < 0.90;
       fx = side * (goal.halfLength - (portrait ? 0.18 : 0.82));
@@ -336,6 +462,10 @@ export class ShotCamera {
     cam.position.set(ex, ey, ez);
     cam.fov = targetFov;
     cam.updateProjectionMatrix();
+    if (carry) {
+      const weight = lerp(this.netView.postWeight, 1, smoothstep(t, 0, .25));
+      this.clearPost(cam, celebration.impact.ball, weight * (1 - smoothstep(t, .36, .83)));
+    }
     cam.projectionMatrix.elements[9] -= shiftY;
     cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
     cam.lookAt(this.focus);

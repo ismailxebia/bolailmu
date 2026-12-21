@@ -203,12 +203,18 @@ async function init(saved = {}) {
     shot.onSummon = () => ambience.anacondaCue('earth');
     shot.onFracture = () => ambience.anacondaFracture();
     shot.onHiss = () => ambience.anacondaHiss();
+    shot.onCompress = (duration) => ambience.anacondaCompress(duration);
   }
   shot.onTear = () => {
     ambience.cutIn();
     if (snake) ambience.anacondaCue('growl');
   };
-  shot.onLaunch = () => snake ? ambience.anaconda() : ambience.surge();
+  shot.onLaunch = () => {
+    if (!snake) return ambience.surge();
+    ambience.stopAnacondaCast();
+    ambience.anaconda();
+    ambience.anacondaCue('shout');
+  };
   shot.onSplash = () => {
     if (snake) return ambience.anaconda(true);
     ambience.surge(true);
@@ -690,7 +696,8 @@ async function init(saved = {}) {
     // Capture the attack before its flight can switch to the impact outro.
     if (ball.goalSide && !celebration.active) markUltimateGoal(ball, shot, fireTornado);
     shot.update(realDt, dt);
-    if (snake && (shot.stage !== 'windup' || !shot.cinematic)) ambience.stopAnacondaCast();
+    if (snake && (shot.stage === 'idle' || (shot.stage === 'windup' && !shot.cinematic)
+        || (shot.stage === 'outro' && !shot.flightTime))) ambience.stopAnacondaCast();
     fireTornado.update(realDt, dt, frameDt);
     stamps.length = 0;
     drawShot(shot, post.target.height, stamps);

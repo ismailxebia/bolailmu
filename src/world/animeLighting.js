@@ -48,7 +48,21 @@ if (uAnimeLight > 0.5) {
     float streak = smoothstep(0.83, 0.88, shine) * (1. - smoothstep(0.91, 0.97, shine));
     outgoingLight += uKeyColor * streak * up * (0.075 - 0.048 * uMatchNight);
   #endif
-  outgoingLight += reflectedSkill(uCoolBounce, mix(vec3(0.07, 0.89, 1.62), vec3(1.02, 0.55, 0.09), uVenom), normal, base, edge);
+  vec3 skill = reflectedSkill(uCoolBounce, mix(vec3(0.07, 0.89, 1.62), vec3(1.02, 0.55, 0.09), uVenom), normal, base, edge);
+  // On the leather, catch the amber light along the grazing angle.
+  // Preserve the dark panels even when the keeper cups the ball.
+  if (uVenom > .5 && uKeyWeight < .5) {
+    float sheen = pow(1. - clamp(abs(side), 0., 1.), 2.);
+    skill = skill * .14 + vec3(1., .58, .12) * sheen * uCoolBounce.w * 2.7;
+  }
+  // Roll off very bright cloth and leather before the bloom pass.
+  if (uVenom > .5) {
+    vec3 delta = (viewMatrix * vec4(uCoolBounce.xyz, 1.)).xyz + vViewPosition;
+    float local = (1. - smoothstep(.04, .62, dot(delta, delta))) * smoothstep(.0, .08, uCoolBounce.w);
+    vec3 high = max(vec3(0.), outgoingLight - .40);
+    outgoingLight -= local * high * high / (.48 + high);
+  }
+  outgoingLight += skill;
   outgoingLight += reflectedSkill(uWarmBounce, vec3(1.72, 0.39, 0.055), normal, base, edge);
 }
 #include <opaque_fragment>
@@ -112,7 +126,20 @@ export function createAnimeLighting(shared, sky, actors, ball) {
     if (shot.stage !== 'idle' && (shot.stage !== 'outro' || shot.flightTime > 0)) {
       const power = shot.stage === 'windup' ? smoothstep(shot.age, 0, 0.5)
         : shot.stage === 'outro' ? 1 - smoothstep(shot.age, 0.08, 0.86) : 1;
-      water.set(shot.position.x, 0.36, shot.position.z, power);
+      // Let the incoming filaments light the boot during the close-up.
+      // The wide shot's full bounce washes out the leather at this scale.
+      let bounce = power;
+      if (shot.kind === 'anaconda') {
+        if (shot.stage === 'windup') {
+          const t = shot.compression;
+          bounce *= .37 - .27 * smoothstep(t, 0, .39) + .17 * smoothstep(t, .55, 1);
+        } else if (shot.clash) {
+          bounce *= .24 + .15 * shot.pressure;
+        } else {
+          bounce *= .27 + .39 * smoothstep(shot.travel, 0, 3.8);
+        }
+      }
+      water.set(shot.position.x, shot.kind === 'anaconda' ? shot.position.y + .06 : .36, shot.position.z, bounce);
     } else if (shield.visible) {
       const gather = shield.casting ? smoothstep(shield.castTime, 0, SHIELD_ERUPT) : 0;
       water.set(shield.center.x, 0.35 + 0.3 * shield.currentHeight, shield.center.z,

@@ -93,6 +93,28 @@ test('Anaconda times the rupture, layers the growl and clears the cast for one b
   assert.equal(starts.filter(s => s.buffer === audio.kick).length, 1);
 });
 
+test('Anaconda compression builds to the boot hit and the shout respects cancellation', async () => {
+  const { audio, starts } = makeAudio();
+  audio.on = true;
+  const shout = { duration: 2.184 };
+  audio.anacondaSamples = { shout: Promise.resolve(shout) };
+  audio.anacondaCompress(.62);
+  assert.equal(starts[0].stopTime, audio.ctx.currentTime + .62);
+  audio.ctx.currentTime += .62;
+  audio.stopAnacondaCast();
+  audio.anaconda();
+  await audio.anacondaCue('shout');
+  const voice = starts.find(s => s.buffer === shout);
+  assert.equal(voice.startTime, starts.find(s => s.buffer === audio.kick).startTime);
+  assert.equal(voice.offset, .067);
+  assert.ok(voice.stopTime > voice.startTime + 1.5);
+  const pending = audio.anacondaCue('shout');
+  audio.setEnabled(false);
+  await pending;
+  assert.equal(starts.filter(s => s.buffer === shout).length, 1);
+  assert.ok(voice.stopTime <= audio.ctx.currentTime + .04);
+});
+
 test('Anaconda ignores late decodes on mute and uses a fallback for missing earth audio', async () => {
   const { audio, starts } = makeAudio();
   audio.on = true;

@@ -3,6 +3,7 @@ import { CAST } from './serpentPath.js';
 import { SharkShot } from './sharkShot.js';
 
 const { smoothstep, clamp } = MathUtils;
+export const CONTACT_HOLD = .62;
 
 // Share the run-up, queued right-foot contact and glove contest with
 // Sharky Shot. Only the approach, strike tempo and flight profile differ.
@@ -15,6 +16,26 @@ export class AnacondaShot extends SharkShot {
     this.speed = 41;
     this.holdDuration = CAST.seal + CAST.hold;
     this.castOrigin = this.origin.clone();
+    this.contactTime = null;
+  }
+
+  // The right-foot IK has already confirmed contact. Keep the ball and
+  // boot together until the energy has converged, before starting flight.
+  strike() {
+    if (!this.cinematic) return super.strike();
+    this.ball.vel.set(0, 0, 0);
+    this.ball.impact = null;
+    this.contactTime = 0;
+    this.onCompress?.(CONTACT_HOLD);
+  }
+
+  cancel() {
+    this.contactTime = null;
+    super.cancel();
+  }
+
+  get compression() {
+    return this.contactTime === null ? 0 : this.contactTime / CONTACT_HOLD;
   }
 
   get castTime() {
@@ -49,6 +70,15 @@ export class AnacondaShot extends SharkShot {
     }
     const before=this.castTime;
     super.update(realDt,dt);
+    if (this.contactTime !== null) {
+      // The contact frame itself belonged to the forward swing.
+      if (dt === 0) this.contactTime += realDt;
+      if (!this.cinematic || this.contactTime >= CONTACT_HOLD) {
+        this.contactTime = null;
+        super.strike();
+      }
+      return;
+    }
     if (this.cinematic && this.stage === 'windup') {
       if (before<0 && this.castTime>=0) this.onFracture?.();
       if (before<CAST.inspect && this.castTime>=CAST.inspect) this.onHiss?.();
@@ -60,10 +90,21 @@ export class AnacondaShot extends SharkShot {
   }
 
   get rate() {
-    if (this.cinematic && this.stage === 'flight' && !this.clash) {
+    if (this.contactTime !== null) return 0;
+    if (this.cinematic && this.stage === 'flight') {
+      // Give the glove deflection a few frames before the goal line. Keep
+      // the real launch velocity and the keeper's original contest clock.
+      if (this.clash) {
+        if (this.resisting || !this.clash.through) return 1;
+        return .18 + .82 * smoothstep(this.releaseAge, .23, .55);
+      }
       // Clear the real-time follow-through before the slow tracking shot.
       const clearance = .26 * (1 - smoothstep(this.travel, .3, 1.05));
-      return clearance + 0.16 + 0.17 * smoothstep(this.age, 0.12, 0.49) + 0.67 * smoothstep(this.age, 0.77, 1.55);
+      const cruise = clearance + .16 + .17 * smoothstep(this.age, .12, .49) + .67 * smoothstep(this.age, .77, 1.55);
+      const remaining = this.origin.distanceTo(this.target) - this.travel;
+      // Keep screen travel consistent as far shots lose speed on grass.
+      const limit = 5.9 + 29 * smoothstep(remaining, 2.55, 10.8);
+      return Math.min(cruise, limit / Math.max(1, this.ball.speed));
     }
     if (this.cinematic && this.stage === 'windup' && this.holdTime >= this.holdDuration) {
       // Give the loaded knee time to lead, then accelerate the instep.
@@ -75,6 +116,7 @@ export class AnacondaShot extends SharkShot {
   }
 
   stepTime(dt) {
+    if (this.contactTime !== null) return 0;
     if (this.cinematic && this.stage === 'windup' && this.holdTime >= this.holdDuration) {
       const rig = this.player.character;
       return Math.min(dt * this.rate, rig.KICK_HIT - rig.kickTime);

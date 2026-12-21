@@ -9,8 +9,10 @@ import { Player } from '../src/game/player.js';
 import { Ball } from '../src/game/ball.js';
 import { goalColliders } from '../src/game/colliders.js';
 import { CAST, SerpentPath } from '../src/game/serpentPath.js';
-import { AnacondaShot } from '../src/game/anacondaShot.js';
+import { AnacondaShot, CONTACT_HOLD } from '../src/game/anacondaShot.js';
 import { createAnacondaEffect } from '../src/game/anacondaEffect.js';
+import { createAnacondaContact } from '../src/game/anacondaContact.js';
+import { createBall } from '../src/world/pitch.js';
 import { FireTornado, FIRE_SPEED, FIRE_HIT } from '../src/game/fireTornado.js';
 import { parkMap } from '../src/maps/park.js';
 import { kampungMap } from '../src/maps/kampung.js';
@@ -55,13 +57,20 @@ for (const [map, fps, wing] of [[kampungMap, 20, 0], [parkMap, 60, -1], [makamMa
     player.pos.x = -0.2;
     assert.equal(shot.request(true), false);
     player.pos.x = 0;
-    let launches = 0, portrait = false, min = 0, max = 0, hiss = 0;
+    let launches = 0, portrait = false, min = 0, max = 0, hiss = 0, held = 0;
     const cues = [];
     shot.onSummon = () => cues.push('earth');
     shot.onFracture = () => cues.push('fracture');
     shot.onTear = () => cues.push('growl');
     shot.onHiss = () => { assert.equal(shot.cutIn,-1); hiss++; };
+    shot.onCompress = duration => {
+      assert.equal(duration, CONTACT_HOLD);
+      assert.equal(ch.kickTime, ch.KICK_HIT);
+      assert.equal(ball.speed, 0);
+      cues.push('contact');
+    };
     shot.onLaunch = () => {
+      assert.ok(held >= CONTACT_HOLD - 1e-6 && held < CONTACT_HOLD + 1 / fps + 1e-6);
       assert.equal(player.strikeSide, -1);
       assert.equal(ch.kickTime, ch.KICK_HIT);
       assert.ok(ch.getFootContact(-1).distanceTo(ball.pos) < ball.R + .05, 'right instep at launch');
@@ -79,8 +88,15 @@ for (const [map, fps, wing] of [[kampungMap, 20, 0], [parkMap, 60, -1], [makamMa
     let sealFrames=0, risingFrames=0, loadedFrames=0, driveFrames=0, followHeight=0;
     let fracture, lastMeter = false, sampled = 0;
     const offset = new Vector3();
-    for (let i = 0; i < fps * (8.5 + CAST.seal); i++) {
+    for (let i = 0; i < fps * (9.7 + CAST.seal + CONTACT_HOLD); i++) {
       const dt = shot.stepTime(1 / fps);
+      if (shot.contactTime !== null) {
+        assert.equal(dt, 0);
+        assert.ok(shot.worldRate > 0, 'the environment keeps moving');
+        assert.ok(ball.pos.equals(shot.origin) && ball.speed === 0 && shot.travel === 0);
+        assert.ok(ch.getFootContact(-1).distanceTo(ball.pos) < ball.R + .05);
+        held += 1 / fps;
+      }
       const beforeKick = ch.kickTime;
       const recovering = shot.stage === 'flight' && beforeKick >= ch.KICK_HIT && beforeKick < .45;
       if (dt > 0) {
@@ -106,6 +122,9 @@ for (const [map, fps, wing] of [[kampungMap, 20, 0], [parkMap, 60, -1], [makamMa
       if (shot.stage==='windup') {
         const t=shot.castTime, height=at('footR').y;
         if(t>-.22 && t<1.77) {
+          const gaze = ch.root.getObjectByName('head-frame').getWorldDirection(new Vector3())
+            .applyQuaternion(ch.root.quaternion.clone().invert());
+          assert.ok(Math.abs(gaze.x) < .015 && gaze.y < -.59 && gaze.z > .68, 'bow straight down over the sign');
           assert.ok(height<.112 && at('toeL').y<.035, 'both boots planted for the sign');
           const index=at('f_index03L'), thumb=at('thumb03L');
           assert.ok(index.distanceTo(at('f_index03R'))<.052 && thumb.distanceTo(at('thumb03R'))<.077);
@@ -164,7 +183,7 @@ for (const [map, fps, wing] of [[kampungMap, 20, 0], [parkMap, 60, -1], [makamMa
     assert.ok(loadedFrames > fps * .7 && driveFrames >= fps * .13, 'visible preload and forward swing');
     assert.ok(followHeight > .60, 'right boot follows through after contact');
     assert.ok(portrait && launches === 1 && hiss === 1);
-    assert.deepEqual(cues, ['earth', 'fracture', 'growl']);
+    assert.deepEqual(cues, ['earth', 'fracture', 'growl', 'contact']);
     assert.ok(sampled > 4 && lastMeter);
     assert.equal(mark.visible,false);
     assert.ok(min < -0.45 && max > 0.45);
@@ -174,6 +193,47 @@ for (const [map, fps, wing] of [[kampungMap, 20, 0], [parkMap, 60, -1], [makamMa
     assert.equal(snake.visible, false);
   });
 }
+
+test('Anaconda compression follows the shot axis after a roll and clears on interruption', async () => {
+  const { player } = await setup(kampungMap, 'ujang', 0, 0);
+  const mesh = createBall();
+  const ball = new Ball(mesh, [], kampungMap.bounds, kampungMap.field);
+  const shot = new AnacondaShot(player, ball, 1);
+  const scene = new Scene(), draw = createAnacondaContact(scene, true);
+  const { position, normal } = mesh.geometry.attributes;
+  const rest = position.array.slice(), normals = normal.array.slice();
+  const v = new Vector3();
+  let launches = 0;
+  shot.onLaunch = () => launches++;
+  mesh.rotation.set(1.2, -.7, 2.5);
+  shot.dir.set(.8, 0, .6);
+  shot.cinematic = true;
+  shot.stage = 'windup';
+  shot.strike();
+  shot.update(CONTACT_HOLD / 2, 0);
+  draw(shot);
+  let middle = 0, edges = 0, nose = 0, top = 0;
+  for (let i = 0; i < position.count; i++) {
+    v.fromBufferAttribute(position, i).applyQuaternion(mesh.quaternion).divideScalar(ball.R);
+    const axial = v.dot(shot.dir);
+    const radial = Math.hypot(v.y - .035, v.x * shot.dir.z - v.z * shot.dir.x);
+    if (radial < .22) middle = Math.min(middle, axial);
+    if (radial > .32 && radial < .57) edges = Math.min(edges, axial);
+    nose = Math.max(nose, axial);
+    top = Math.max(top, v.y);
+  }
+  assert.ok(middle > edges + .012 && middle < edges + .08, 'only a shallow instep pocket');
+  assert.ok(nose - edges > 1.72 && nose - edges < 1.9 && top < 1.09, 'retain the round leading face');
+  shot.cancel();
+  draw(shot);
+  assert.deepEqual(position.array, rest);
+  assert.deepEqual(normal.array, normals);
+  assert.equal(scene.getObjectByName('anaconda-contact').visible, false);
+  assert.equal(launches, 0);
+  shot.strike();
+  assert.equal(launches, 1, 'non-cinematic shots bypass compression');
+  assert.ok(Math.abs(ball.speed - 41) < 1e-6);
+});
 
 test('Anaconda rises at full scale and leads the coil out of the opening head first', () => {
   const scene = new Scene();

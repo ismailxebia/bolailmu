@@ -10,8 +10,9 @@ const RELEASE = 1.21;
 export function markUltimateGoal(ball, shot, fire) {
   const side = ball.goalSide;
   if (!side || !ball.goalEntry) return;
-  ball.goalEntry.ultimate = (shot.stage === 'flight' && shot.target.x * side > 0)
-    || (fire.stage === 'flight' && fire.side === side);
+  const drive = shot.stage === 'flight' && shot.target.x * side > 0;
+  ball.goalEntry.ultimate = drive || (fire.stage === 'flight' && fire.side === side);
+  ball.goalEntry.anaconda = drive && shot.kind === 'anaconda' && shot.cinematic;
 }
 
 // Find the first panel touched by the sphere. Village nets run straight
@@ -54,21 +55,38 @@ export class NetImpact {
     this.net = stretchNet(mesh, ball, center, normal);
     this.streaks = spinStreaks(ball, this.axis);
     this.spin = 0;
+    // The Anaconda lens stays with the drive across the line. Complete the
+    // last stretch at the incoming screen speed before loading the cords.
+    this.arrival = 0;
+    if (ball.goalEntry.anaconda && !ball.impact) {
+      this.entry = ball.pos.clone();
+      this.arrival = Math.min(.18, center.distanceTo(this.entry) / Math.max(1, vel.length() * .18));
+    }
     ball.goalEntry.held = true;
-    ball.pos.copy(center);
+    if (!this.arrival) ball.pos.copy(center);
     ball.vel.set(0, 0, 0);
-    ball.impact = center;
+    ball.impact = this.arrival ? null : center;
   }
 
   update(t) {
     const b = this.ball;
+    if (t < this.arrival) {
+      b.pos.lerpVectors(this.entry, this.center, t / this.arrival);
+      this.streaks.material.opacity = .64 * smoothstep(t, 0, this.arrival);
+      const spin = this.speed * t;
+      b.mesh.rotateOnWorldAxis(this.axis, spin - this.spin);
+      this.spin = spin;
+      return;
+    }
+    t -= this.arrival;
     // A fast initial stretch, two damped waves, then the elastic return.
     const tension = (1 - Math.exp(-9 * t) * Math.cos(16 * t)) * (1 - smoothstep(t, .67, RELEASE));
     this.streaks.material.opacity = .86 * (1 - smoothstep(t, .16, 1.07));
     if (b.goalEntry?.held) {
+      b.impact = this.center;
       b.pos.copy(this.center).addScaledVector(this.offset, tension);
       this.net.update(t, tension, this.offset);
-      const spin = this.speed * (1 - Math.exp(-1.35 * t)) / 1.35;
+      const spin = this.speed * (this.arrival + (1 - Math.exp(-1.35 * t)) / 1.35);
       b.mesh.rotateOnWorldAxis(this.axis, spin - this.spin);
       this.spin = spin;
       if (t >= RELEASE) {

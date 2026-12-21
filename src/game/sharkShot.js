@@ -159,10 +159,7 @@ export class SharkShot {
         ball.pos.y = ball.R;
         this.origin.copy(ball.pos);
         this.position.copy(ball.pos);
-        this.stage = 'flight';
-        this.age = 0;
-        ball.launch(this.dir.x, this.dir.z, this.speed, 0);
-        this.onLaunch?.();
+        this.strike();
       },
       onMiss: () => {
         if (this.stage === 'windup') this.finish();
@@ -173,6 +170,13 @@ export class SharkShot {
       if (player.hasBall && ball.speed > 0) this.settleDribble();
     }
     return queued;
+  }
+
+  strike() {
+    this.stage = 'flight';
+    this.age = 0;
+    this.ball.launch(this.dir.x, this.dir.z, this.speed, 0);
+    this.onLaunch?.();
   }
 
   // Cushion the last controlled touch when cutting in from the wing. Leave
@@ -241,7 +245,7 @@ export class SharkShot {
       this.flightTime = this.age;
       this.position.copy(ball.impact || ball.pos);
       this.travel = this.position.distanceTo(this.origin);
-      if (this.resisting) return;
+      if (this.resisting || (ball.goalEntry?.held && !ball.impact)) return;
       // Leave the splash where the water stopped. The ball keeps rolling.
       if (ball.impact || this.travel >= this.range || ball.vel.dot(this.dir) < 1) {
         if (this.travel > this.range) {
