@@ -92,6 +92,7 @@ export async function createCharacter(
 ) {
   const classic = variant === 'classic';
   const opponent = variant === 'opponent';
+  const ujang = variant === 'ujang';
   const [gltf, opponentHead] = await Promise.all([
     loader.loadAsync(classic ? classicUrl : universalUrl),
     opponent ? loader.loadAsync(opponentHeadUrl) : Promise.resolve(null),
@@ -100,8 +101,45 @@ export async function createCharacter(
   model.name = opponent ? 'opponent-model' : 'player-model';
   model.scale.setScalar(SCALE);
 
-  const { meshes, material } = classic ? dressClassic(model) : await dressUniversal(model, { role: opponent ? 'opponent' : 'player' });
+  const { meshes, material } = classic ? dressClassic(model) : await dressUniversal(model, { role: opponent ? 'opponent' : ujang ? 'ujang' : 'player' });
   const activeMeshes = [...meshes];
+  let updateBand;
+  if (ujang) {
+    // Head accessories inherit the same inverse-bind frame as the hair.
+    const band = new THREE.Group();
+    band.name = 'ujang-headband';
+    band.position.set(0, 1.719, -0.004);
+    band.rotation.x = -0.095;
+    model.getObjectByName('head-frame').add(band);
+    const green = new THREE.MeshStandardMaterial({ color: 0x008353, roughness: 0.8 });
+    const gold = new THREE.MeshStandardMaterial({ color: 0xffcd29, roughness: 0.6 });
+    for (const [cloth, r, h] of [[green, 1, 0.042], [gold, 1.012, 0.007]]) {
+      const strip = new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, 36, 1, true), cloth);
+      strip.scale.set(0.106, 1, 0.125);
+      strip.receiveShadow = true;
+      band.add(strip);
+      activeMeshes.push(strip);
+    }
+    // Pivot at the knot so the ribbons never separate from the band.
+    const ribbon = new THREE.BoxGeometry(0.026, 0.006, 0.14).translate(0, 0, -0.07);
+    const ties = [-1, 1].map(sign => {
+      const tie = new THREE.Mesh(ribbon, green);
+      tie.position.set(0.048 + 0.009 * sign, -0.008, -0.104);
+      band.add(tie);
+      activeMeshes.push(tie);
+      return tie;
+    });
+    let flutter = 0, lift = 0;
+    updateBand = (dt, st) => {
+      const wind = Math.min(1, (st.speed || 0) * 0.14 + (st.action?.type === 'anaconda' ? 0.85 : 0));
+      lift = THREE.MathUtils.damp(lift, wind, 7, dt);
+      flutter += dt * (4 + 13 * lift);
+      for (let i = 0; i < ties.length; i++) {
+        ties[i].rotation.x = -0.76 + i * 0.29 + lift * 0.62 + (0.07 + 0.16 * lift) * Math.sin(flutter + 1.65 * i);
+        ties[i].rotation.y = 0.17 - i * 0.54 + lift * 0.20 * Math.sin(flutter * 0.77 + i);
+      }
+    };
+  }
   if (opponent) {
     const defaultHair = model.getObjectByName('player-hair');
     if (defaultHair) {
@@ -144,7 +182,7 @@ export async function createCharacter(
   }
 
   const root = new THREE.Group();
-  root.name = opponent ? 'opponent' : 'player';
+  root.name = opponent ? 'opponent' : ujang ? 'ujang' : 'player';
   root.add(model);
   root.updateMatrixWorld(true);
 
@@ -156,7 +194,10 @@ export async function createCharacter(
     material,
     feet: rig.feet,
     // st: { speed, vel, yawRate, accelFwd, accelSide, look }
-    update: (dt, st) => rig.update(dt, st),
+    update(dt, st) {
+      rig.update(dt, st);
+      updateBand?.(dt, st);
+    },
     kick: rig.kick,
     // a dribble touch with foot i (0 left, 1 right) on point c in `at` seconds
     touch: (i, c, at, onTouch) => rig.touch(i, c, at, onTouch),

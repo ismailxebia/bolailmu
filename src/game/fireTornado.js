@@ -11,11 +11,11 @@ const wrap = (a) => {
   return a - Math.PI;
 };
 
-// Weighty, readable cinematic timings (real seconds) for the opponent's Fire Tornado.
+// Weighty, readable cinematic timings (real seconds) for Fire Tornado on either side.
 export const FIRE_SETTLE = 1.63;
 export const FIRE_HIT = 1.90;
 export const FIRE_ANIM_END = 2.65;
-export const FIRE_SPEED = 32; // m/s blazing aerial-skimming rocket
+export const FIRE_SPEED = 38; // m/s at the instep
 export const FIRE_RANGE = 28;
 export const FIRE_OUTRO = 1.10;
 export const FIRE_CD = 16.0;
@@ -32,13 +32,15 @@ const FULL_DRIBBLE_DIST = 8.5;
 // advance together on the scaled clock. Only the reaction countdown uses
 // uncapped elapsed time, including on devices below 20 fps.
 export class FireTornado {
-  constructor(opponent, ball, duel, field, { energy = 0.65, rng = Math.random } = {}) {
+  constructor(opponent, ball, duel, field, { energy = 0.65, rng = Math.random, side = -1 } = {}) {
     this.opponent = opponent;
+    this.side = side;
+    this.actor = opponent.player ?? opponent;
     this.ball = ball;
     this.duel = duel;
     this.field = field;
     this.rng = rng;
-    this.target = new THREE.Vector3(-field.halfLength, 1.15, 0);
+    this.target = new THREE.Vector3(side * field.halfLength, 1.15, 0);
     this.radius = Math.max(16.5, field.halfLength * 0.82);
 
     this.runIn = new THREE.Vector3();
@@ -126,7 +128,8 @@ export class FireTornado {
   get inRange() {
     // Leave room for the leap, the instep and an actual flight in front
     // of the barrier. In the goalmouth the AI can still finish normally.
-    return this.opponent.pos.x < 3.5 && this.opponent.pos.x > -this.field.halfLength + WALL_FRONT + 1.9
+    const forward = this.side * this.actor.pos.x;
+    return forward > -3.5 && forward < this.field.halfLength - (this.side > 0 ? 1.7 : WALL_FRONT + 1.9)
       && this.distanceToGoal <= this.radius;
   }
 
@@ -134,6 +137,19 @@ export class FireTornado {
     const d = this.activationDistance ?? this.distanceToGoal;
     // Beatable by bare gloves from range (~25% breakthrough), terrifying inside the box (~72%).
     return clamp(0.76 - 0.52 * clamp(d / this.radius, 0, 1), 0.18, 0.78);
+  }
+
+  get showMeter() { return this.stage === 'idle'; }
+
+  get canReachBall() {
+    const p = this.actor;
+    const b = this.ball;
+    return b.onGround && p.hasBall && Math.hypot(p.pos.x - b.pos.x, p.pos.z - b.pos.z) < 2.15;
+  }
+
+  get cutIn() {
+    if (this.stage !== 'windup' || !this.cinematic || this.animTime < 0.16 || this.animTime > 1.45) return -1;
+    return (this.animTime - 0.16) / 1.29;
   }
 
   get ready() {
@@ -144,7 +160,8 @@ export class FireTornado {
       && this.energy >= 1
       && this.inRange
       && opp.hasBall
-      && !opp.player.reaction
+      && (this.side < 0 || (this.canReachBall && !opp.defending && !opp.kickQueue))
+      && !this.actor.reaction
       && !opp.action
       && !opp.character.kicking
       && this.duel.playState === 'live';
@@ -155,7 +172,7 @@ export class FireTornado {
   }
 
   _resetDecision() {
-    this.decision = 'pending';
+    this.decision = this.side > 0 ? 'attack' : 'pending';
     this.remaining = 0;
     this.approachRate = 1;
     this.castRate = 1;
@@ -213,10 +230,10 @@ export class FireTornado {
   }
 
   _flightRate() {
-    // Give the ball a clean separation from the rising boot before
-    // easing into the camera's tracking speed.
-    return 0.18 + 0.12 * (1 - smoothstep(this.travel, BOOT_CLEARANCE, 1.4))
-      + 0.44 * smoothstep(this.flightTime, 0.14, 0.78) + 0.38 * smoothstep(this.flightTime, 0.78, 1.25);
+    // Accelerate continuously out of the impact frame. The separate
+    // keeper decision clock still guards the full three-second choice.
+    return 0.34 + 0.41 * smoothstep(this.flightTime, 0, 0.32)
+      + 0.25 * smoothstep(this.flightTime, 0.32, 0.78);
   }
 
   get rate() {
@@ -266,10 +283,10 @@ export class FireTornado {
     this.cd = FIRE_CD;
     this.activationDistance = this.distanceToGoal;
 
-    // Pick a challenging target inside the left goal mouth (slightly toward the open corner).
+    // Vary the aim inside the defending goal mouth.
     const corner = (this.rng() * 2 - 1) * (this.field.goalHalfWidth - 0.55);
     this.strikeAimZ = clamp(corner, -this.field.goalHalfWidth + 0.5, this.field.goalHalfWidth - 0.5);
-    this.target.set(-this.field.halfLength, 1.05 + this.rng() * 0.48, this.strikeAimZ);
+    this.target.set(this.side * this.field.halfLength, 1.05 + this.rng() * 0.48, this.strikeAimZ);
 
     this.gatherPos.copy(this.ball.pos);
     // Preserve the final fraction of the dribbling stride while braking.
@@ -286,19 +303,22 @@ export class FireTornado {
     this.volleyMark.x -= this.dir.z * 0.147;
     this.volleyMark.z += this.dir.x * 0.147;
     this.volleyMark.y = 1.26;
-    this.startYaw = opp.player.yaw;
+    this.startYaw = this.actor.yaw;
     this.targetYaw = Math.atan2(this.dir.x, this.dir.z);
     this.origin.set(opp.pos.x + this.dir.x * 0.65, 1.55, opp.pos.z + this.dir.z * 0.65);
     this.position.copy(this.ball.pos);
     this.burstPos.copy(this.origin);
 
-    opp.player.hasBall = false;
-    opp.player.touchPlan = null;
-    opp.player.kickQueue = null;
-    opp.action = null;
-    opp.vel.multiplyScalar(0.15);
-    opp.player.speedF = 0;
-    opp.state = 'fire_tornado';
+    this.actor.hasBall = false;
+    this.actor.touchPlan = null;
+    this.actor.kickQueue = null;
+    this.actor.struck = false;
+    this.actor.speedF = 0;
+    this.actor.vel.multiplyScalar(0.15);
+    if (opp.player) {
+      opp.action = null;
+      opp.state = 'fire_tornado';
+    }
     this.stats.casts++;
     this.onWindup?.(this.launchPos);
     return true;
@@ -309,7 +329,7 @@ export class FireTornado {
     return this.request(cinematic, false);
   }
 
-  // Advances the opponent's acrobatic aerial Fire Tornado kick in real time!
+  // Run the aerial choreography on its own real-time clock.
   castStep(realDt) {
     if (!this.animating) return;
     const opp = this.opponent;
@@ -325,13 +345,13 @@ export class FireTornado {
     const align = smoothstep(t, 0, 0.42);
     const turn = smoothstep(t, 0.40, 1.73);
     const alignedYaw = this.startYaw + wrap(this.targetYaw - this.startYaw) * align;
-    opp.player.yaw = alignedYaw + 2 * Math.PI * turn;
-    opp.character.root.rotation.y = opp.player.yaw;
+    this.actor.yaw = alignedYaw + 2 * Math.PI * turn;
+    opp.character.root.rotation.y = this.actor.yaw;
     const brake = Math.max(0, 1 - t / 0.26);
     opp.pos.copy(this.launchPos).addScaledVector(this.runIn, -(brake ** 3))
       .addScaledVector(this.dir, 0.345 * smoothstep(t, 0.34, 2.24));
     opp.vel.multiplyScalar(Math.exp(-realDt * 10));
-    opp.player.speedF = 0;
+    this.actor.speedF = 0;
 
     const weight = smoothstep(t, 0, 0.16) * (1 - smoothstep(t, 2.49, FIRE_ANIM_END));
     // Clear stale locomotion foot locks while the pose is fully airborne.
@@ -349,7 +369,7 @@ export class FireTornado {
       const release = smoothstep(t, 1.40, FIRE_SETTLE);
       if (t < FIRE_SETTLE) {
         const thigh = opp.character.getThighCenter(-1, this.thigh);
-        const yaw = opp.player.yaw;
+        const yaw = this.actor.yaw;
         const sx = Math.sin(yaw), sz = Math.cos(yaw);
         // Keep the rising ball just beyond the scooping toe at takeoff.
         const reach = 0.56 + 0.105 * smoothstep(t, 0.21, 0.35);
@@ -377,7 +397,7 @@ export class FireTornado {
     }
     if (this.animTime >= FIRE_ANIM_END - 1e-8) {
       this.animTime = -1;
-      opp.player.yaw = this.targetYaw;
+      this.actor.yaw = this.targetYaw;
       opp.character.root.rotation.y = this.targetYaw;
       if (opp.state === 'fire_tornado') opp.state = 'return';
     }
@@ -671,8 +691,8 @@ export class FireTornado {
       this.position.copy(b.impact || b.pos);
       this.travel = this.position.distanceTo(this.origin);
 
-      const inLeftGoal = b.goalSide === -1;
-      if (b.impact || inLeftGoal || this.travel >= FIRE_RANGE || b.vel.dot(this.dir) < 2) {
+      const inGoal = b.goalSide === this.side;
+      if (b.impact || inGoal || this.travel >= FIRE_RANGE || b.vel.dot(this.dir) < 2) {
         this.stats.netHits++;
         this._enterOutro('net', b.impact || b.pos);
       }

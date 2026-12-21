@@ -32,6 +32,7 @@ uniform float uFar;
 uniform float uLine;
 uniform vec4 uSun;      // screen uv of the sun, in front (0/1), strength
 uniform vec3 uSunView;  // towards the sun, view space
+uniform vec2 uLensShift; // off-centre projection used to clear the goal banner
 uniform vec2 uTan;      // tan of the half field of view (x, y)
 uniform vec3 uSunColor;
 uniform float uMix;
@@ -39,6 +40,7 @@ uniform float uNight;
 uniform mat4 uViewToWorld;
 uniform vec4 uContacts[9]; // xy ground position, inverse radius, contact weight
 uniform vec4 uCoolBounce, uWarmBounce;
+uniform float uVenom;
 uniform sampler2D uCloudNoise;
 uniform float uTime;
 varying vec2 vUv;
@@ -124,7 +126,7 @@ void main() {
   float litEdge = actor ? smoothstep(0.18, 1.1, max(max(col.r, col.g), col.b)) : 0.;
   col = mix(col, col * vec3(0.26, 0.22, 0.3), line * uLine * (1. - 0.48 * litEdge));
 
-  vec3 viewRay = vec3((vUv * 2.0 - 1.0) * uTan, -1.0);
+  vec3 viewRay = vec3((vUv * 2.0 - 1.0 + uLensShift) * uTan, -1.0);
   vec3 world = (uViewToWorld * vec4(viewRay * zc, 1.)).xyz;
   float day = 1. - smoothstep(0.12, 0.86, uNight);
   if (world.y < 0.45 && tag < ${0.5 + (TERRAIN_ID + 0.4) / TAG_STEP}) {
@@ -139,7 +141,7 @@ void main() {
     // Preserve the blade texture and the shadows at the soles.
     vec3 reflectance = min(col * 1.25 + 0.42, 1.3) * (1. - shade);
     if (uWarmBounce.w > 0.) col += reflectance * vec3(0.64, 0.135, 0.022) * bounce(world, uWarmBounce);
-    if (uCoolBounce.w > 0.) col += reflectance * vec3(0.02, 0.22, 0.43) * bounce(world, uCoolBounce);
+    if (uCoolBounce.w > 0.) col += reflectance * mix(vec3(0.02, 0.22, 0.43), vec3(0.18, 0.092, 0.014), uVenom) * bounce(world, uCoolBounce);
   }
 
   // ---- sun haze and god rays --------------------------------------------------------
@@ -194,12 +196,14 @@ export class AnimePass extends Pass {
       uSun: { value: new THREE.Vector4(0.5, 1.2, 0, 0) },
       uSunView: { value: new THREE.Vector3(0, 1, 0) },
       uTan: { value: new THREE.Vector2(1, 1) },
+      uLensShift: { value: new THREE.Vector2() },
       uSunColor: { value: new THREE.Color(1, 0.8, 0.6) },
       uMix: { value: 1 },
       uNight: shared.uNight,
       uViewToWorld: { value: new THREE.Matrix4() },
       uContacts: shared.uContacts,
       uWarmBounce: shared.uWarmBounce,
+      uVenom: shared.uVenom,
       uCoolBounce: shared.uCoolBounce,
       uCloudNoise: shared.uNoise,
       uTime: shared.uTime,
@@ -245,10 +249,11 @@ export class AnimePass extends Pass {
     u.uSunView.value.copy(this.sunDir).transformDirection(cam.matrixWorldInverse);
     const ty = Math.tan(THREE.MathUtils.degToRad(cam.fov) / 2) / (cam.zoom || 1);
     u.uTan.value.set(ty * cam.aspect, ty);
+    const shift = u.uLensShift.value.set(cam.projectionMatrix.elements[8], cam.projectionMatrix.elements[9]);
     const sv = u.uSunView.value;
     const f = -sv.z;
     if (f > 0.02) {
-      u.uSun.value.set((sv.x / f / u.uTan.value.x) * 0.5 + 0.5, (sv.y / f / u.uTan.value.y) * 0.5 + 0.5, 1, this.sunStrength);
+      u.uSun.value.set((sv.x / f / u.uTan.value.x - shift.x) * 0.5 + 0.5, (sv.y / f / u.uTan.value.y - shift.y) * 0.5 + 0.5, 1, this.sunStrength);
     } else {
       u.uSun.value.set(0.5, 0.5, 0, this.sunStrength);
     }

@@ -67,7 +67,7 @@ export function createTrail(renderer, shared, { rect, texel = 0.125, recover = 3
       ${waterLevel}
       uniform float uDecay, uDryStep;
       uniform vec4 uStamp[${MAX_STAMPS}]; // x, z, radius, strength
-      uniform vec4 uDir[${MAX_STAMPS}];   // move dir x, z, outward weight
+      uniform vec4 uDir[${MAX_STAMPS}];   // unit direction xz, outward weight, swept length
       varying vec2 vUv;
       void main() {
         vec4 prev = texture2D(uPrev, vUv);
@@ -79,6 +79,7 @@ export function createTrail(renderer, shared, { rect, texel = 0.125, recover = 3
           vec4 s = uStamp[i];
           if (s.w <= 0.0) continue;
           vec2 d = world - s.xy;
+          if (uDir[i].w > 0.) d -= uDir[i].xy * clamp(dot(d,uDir[i].xy),-uDir[i].w,0.);
           float r = length(d);
           float k = s.w * (1.0 - smoothstep(s.z * 0.4, s.z, r));
           if (k > acc.b) {
@@ -123,7 +124,7 @@ export function createTrail(renderer, shared, { rect, texel = 0.125, recover = 3
       const s = stamps[i];
       if (s && s.strength > 0) {
         stampPos[i].set(s.x, s.z, s.radius, s.strength);
-        stampDir[i].set(s.dx || 0, s.dz || 0, s.outward ?? 1, 0);
+        stampDir[i].set(s.dx || 0, s.dz || 0, s.outward ?? 1, s.span || 0);
       } else {
         stampPos[i].set(0, 0, 0, 0);
       }

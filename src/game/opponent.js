@@ -177,7 +177,7 @@ export class Opponent extends TackleController {
     if (!human.hasBall || humanDistance > this.engageRadius * 1.3) this.engaged = false;
     else if (humanDistance <= this.engageRadius && (human.pos.x > -2 || humanDistance < 4.5)) this.engaged = true;
     if (human.hasBall && this.engaged) {
-      if (tryFireCharge(this, human, ball, duel, humanDistance)) return;
+      if (this.fireChargeEnabled !== false && tryFireCharge(this, human, ball, duel, humanDistance)) return;
       const exposed = Math.hypot(ball.pos.x - human.pos.x, ball.pos.z - human.pos.z) > 0.38 || human.speed > 4.5 || human.character.kicking;
       // A short poke should turn into the current lane, never spin to chase a ball
       // that has already crossed behind us by the predicted contact time.

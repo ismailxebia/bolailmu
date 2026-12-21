@@ -12,7 +12,7 @@ export function pitchInput(input, camera, out) {
 // Player input: keyboard (WASD / arrows, Shift = sprint, Space = kick: hold
 // it for more power, R = reset). Touch uses a dedicated stick so another
 // finger can orbit or zoom on the canvas, including in free-camera mode.
-export function createInput(canvas, { joyEl, knobEl, kickBtn, ultimateBtn, slideBtn, trapBtn, shieldBtn, counterBtn, ordinaryBtn, isFreeCamera, signal, rng = Math.random }) {
+export function createInput(canvas, { joyEl, knobEl, kickBtn, resetBtn, ultimateBtn, slideBtn, trapBtn, shieldBtn, counterBtn, ordinaryBtn, isFreeCamera, signal, rng = Math.random }) {
   const on = { signal };
   const keys = new Set();
   const state = {
@@ -200,7 +200,7 @@ export function createInput(canvas, { joyEl, knobEl, kickBtn, ultimateBtn, slide
 
   // Each action owns its pointer independently of the stick and camera.
   for (const [button, name] of [[ultimateBtn, 'ultimate'], [slideBtn, 'slide'], [trapBtn, 'trap'], [shieldBtn, 'shield'],
-    [counterBtn, 'shield'], [ordinaryBtn, 'ordinary']]) {
+    [counterBtn, 'shield'], [ordinaryBtn, 'ordinary'], [resetBtn, 'reset']]) {
     button?.addEventListener('pointerdown', (e) => {
       e.stopPropagation();
       e.preventDefault();

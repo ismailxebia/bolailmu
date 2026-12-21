@@ -9,6 +9,7 @@ const PARS = /* glsl */ `
 uniform float uAnimeLight, uMatchNight, uKeyWeight;
 uniform vec3 uKeyDir, uKeyColor;
 uniform vec4 uWarmBounce, uCoolBounce;
+uniform float uVenom;
 
 vec3 reflectedSkill(vec4 source, vec3 tint, vec3 n, vec3 albedo, float edge) {
   if (source.w <= 0.001) return vec3(0.);
@@ -47,7 +48,7 @@ if (uAnimeLight > 0.5) {
     float streak = smoothstep(0.83, 0.88, shine) * (1. - smoothstep(0.91, 0.97, shine));
     outgoingLight += uKeyColor * streak * up * (0.075 - 0.048 * uMatchNight);
   #endif
-  outgoingLight += reflectedSkill(uCoolBounce, vec3(0.07, 0.89, 1.62), normal, base, edge);
+  outgoingLight += reflectedSkill(uCoolBounce, mix(vec3(0.07, 0.89, 1.62), vec3(1.02, 0.55, 0.09), uVenom), normal, base, edge);
   outgoingLight += reflectedSkill(uWarmBounce, vec3(1.72, 0.39, 0.055), normal, base, edge);
 }
 #include <opaque_fragment>
@@ -74,6 +75,7 @@ export function createAnimeLighting(shared, sky, actors, ball) {
   const uniforms = {
     uAnimeLight: shared.uAnime, uMatchNight: shared.uNight,
     uKeyDir: sky.uSunDir, uKeyColor: sky.uSunColor,
+    uVenom: shared.uVenom,
     uCoolBounce: shared.uCoolBounce, uWarmBounce: shared.uWarmBounce,
   };
   const seen = new Set();
@@ -106,6 +108,7 @@ export function createAnimeLighting(shared, sky, actors, ball) {
       0.64 * (1 - smoothstep(height, 0, 1.45)));
 
     const flood = shared.uFlood.value;
+    shared.uVenom.value = shot.kind === 'anaconda' && shot.stage !== 'idle' ? 1 : 0;
     if (shot.stage !== 'idle' && (shot.stage !== 'outro' || shot.flightTime > 0)) {
       const power = shot.stage === 'windup' ? smoothstep(shot.age, 0, 0.5)
         : shot.stage === 'outro' ? 1 - smoothstep(shot.age, 0.08, 0.86) : 1;

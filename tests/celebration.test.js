@@ -5,11 +5,12 @@ import { Object3D, PerspectiveCamera, Vector3 } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { Font } from 'three/addons/loaders/FontLoader.js';
 import { TextGeometry } from 'three/addons/geometries/TextGeometry.js';
-import { createCharacter, createOpponentCharacter } from '../src/game/character.js';
+import { createCharacter, createOpponentCharacter, createGoalkeeperCharacter } from '../src/game/character.js';
 import { Player } from '../src/game/player.js';
 import { Opponent } from '../src/game/opponent.js';
 import { DuelSystem } from '../src/game/duel.js';
 import { Ball } from '../src/game/ball.js';
+import { Goalkeeper } from '../src/game/keeper.js';
 import { GoalCelebration, CELEB_DURATION, CELEB_HERO_START, CELEB_RUN_END } from '../src/game/celebration.js';
 import { ShotCamera } from '../src/camera/shotCamera.js';
 import { computeBannerLayout, computeLetterState, REVEAL_TOTAL, HOLD_DUR, BANNER_CYCLE } from '../src/ui/goalBanner.js';
@@ -332,4 +333,136 @@ test('run-to-knee-slide transition is continuous, slides straight along facing, 
   assert.ok(peakSmile > 0.95);
   celeb.reset();
   assert.equal(celeb.smile, 0);
+});
+
+test('each scorer uses the same template sequence, banner, smile and mirrored goal shot', async () => {
+  const { field, bounds } = kampungMap;
+  const colliders = goalColliders([], field);
+  const home = new Player(await createCharacter(loader), colliders, bounds, { x: 10, z: 0, yaw: Math.PI / 2 });
+  const away = new Opponent(await createOpponentCharacter(loader), colliders, bounds, field).player;
+  const scene = new GoalCelebration(home, field, bounds, colliders);
+  const cam = new ShotCamera();
+  const dt = 1 / 60;
+  for (const style of ['knee_slide', 'fist_pump']) {
+    for (const side of [-1, 1]) {
+      const scorer = side < 0 ? away : home;
+      const other = side < 0 ? home : away;
+      scorer.place(10 * side, 0, side * Math.PI / 2);
+      const goal = new Vector3(side * (field.halfLength + 0.3), BALL_R, 0);
+      const rig = makeRigStub(side < 0 ? 9 / 19 : 16 / 9, scorer.pos);
+      assert.ok(scene.trigger(goal, true, { scorer, side }));
+      assert.equal(scene.style, style);
+      assert.equal(scene.player, scorer);
+      assert.equal(scene.trigger(goal), false, 'a repeated event cannot steal the scene');
+      assert.ok(cam.applyGoalCelebration(rig, scene));
+      assert.ok(rig.camera.position.x * side > 0 && Math.abs(rig.camera.position.x) < field.halfLength);
+      assert.ok(cam.focus.x * side > rig.camera.position.x * side);
+      cam.restore(rig.camera);
+
+      const root = scorer.character.root;
+      const hands = ['L', 'R'].map(s => root.getObjectByName('DEF-hand' + s));
+      const toes = ['L', 'R'].map(s => root.getObjectByName('DEF-toe' + s));
+      const last = new Map();
+      const head = root.getObjectByName('DEF-head');
+      const settled = new Vector3();
+      let stamps = false, ended = 0, peak = -Infinity, lateChange = 0;
+      const marks = [];
+      for (let frame = 1; frame <= 420; frame++) {
+        if (scene.update(dt, { pos: goal }) === 'kickoff') ended++;
+        if (!scene.active) continue;
+        if (frame === 120) {
+          assert.ok(scene.bannerProgress > 0);
+          assert.ok(scorer.character.material.userData.uSmile.value > 0.95);
+          assert.equal(other.character.material.userData.uSmile.value, 0);
+          assert.ok(scorer.vel.x * side < 0, 'runs back into the field');
+        }
+        if (scene.age < CELEB_RUN_END - 0.05) continue;
+        marks.length = 0;
+        scene.stamps(marks);
+        stamps ||= marks.length === 2;
+        for (const joint of [...hands, ...toes]) {
+          const point = joint.getWorldPosition(new Vector3());
+          assert.ok(point.y >= 0.049, 'hand or toe below the turf');
+          root.worldToLocal(point);
+          const prior = last.get(joint);
+          if (prior) {
+            const velocity = point.distanceTo(prior) / dt;
+            assert.ok(velocity < (hands.includes(joint) ? 6 : 11),
+              `${style} ${joint.name} jumped at ${scene.age.toFixed(2)} s (${velocity.toFixed(2)} m/s)`);
+          }
+          last.set(joint, point);
+        }
+        if (frame === 333) settled.copy(last.get(hands[0]));
+        if (frame > 333) lateChange = Math.max(lateChange, settled.distanceTo(last.get(hands[0])));
+        if (frame % 6 === 0) {
+          assert.ok(cam.applyGoalCelebration(rig, scene));
+          for (const hand of hands) {
+            const screen = hand.getWorldPosition(new Vector3()).project(rig.camera);
+            assert.ok(Math.abs(screen.x) < 0.97 && screen.y < 0.86, 'hands remain in the hero shot');
+          }
+          cam.restore(rig.camera);
+        }
+        if (scene.age > CELEB_RUN_END + 0.55) {
+          peak = Math.max(peak, last.get(hands[1]).y - head.getWorldPosition(new Vector3()).y);
+        }
+      }
+      assert.equal(stamps, style === 'knee_slide');
+      assert.ok(peak > (style === 'knee_slide' ? -0.08 : 0.16), `${style} wrist height above head joint ${peak}`);
+      assert.ok(lateChange > 0.12, 'the scorer keeps moving during the banner exit');
+      assert.equal(ended, 1);
+      assert.equal(scorer.controlLock, 0);
+      assert.equal(scorer.character.material.userData.uSmile.value, 0);
+    }
+  }
+});
+
+test('a keeper retrieves the goal without throwing a new ball into the scene', async () => {
+  const { field, bounds } = kampungMap;
+  const colliders = goalColliders([], field);
+  const player = new Player(await createCharacter(loader), colliders, bounds, kampungMap.start);
+  const keeper = new Goalkeeper(await createGoalkeeperCharacter(loader), colliders, bounds, field, { side: -1 });
+  const ball = new Ball(new Object3D(), colliders, bounds, field);
+  ball.pos.set(-field.halfLength + 0.08, BALL_R, field.goalHalfWidth - 0.35);
+  ball.vel.set(-6, 0, 0);
+  const prev = new Vector3();
+  for (let i = 0; i < CELEB_DURATION * 60; i++) {
+    prev.copy(ball.pos);
+    if (!keeper.holdingBall) ball.update(1 / 60);
+    keeper.update(1 / 60, ball, player, null, prev, null, ball.goalSide === -1);
+  }
+  assert.equal(keeper.stats.goals, 1);
+  assert.equal(keeper.state, 'hold');
+  assert.equal(keeper.stats.throws, 0);
+  assert.equal(ball.goalSide, -1);
+});
+
+test('a volley lands before celebration takes the rig, avoids the defender and can be skipped', () => {
+  let writes = 0;
+  const actor = {
+    root: new Object3D(), snapFeet() {},
+    update(dt, st) {
+      writes++;
+      assert.ok(Math.abs(st.yawRate) < 6.1, 'a full turn must not leak into the next clip');
+    },
+    material: { userData: { uSmile: { value: 0 } } },
+  };
+  const { field, bounds } = kampungMap;
+  const player = new Player(actor, [], bounds, { x: -10, z: 0, yaw: 1.5 * Math.PI });
+  const scene = new GoalCelebration(player, field, bounds);
+  const defender = { pos: new Vector3(-5, 0, 3), vel: new Vector3() };
+  scene.trigger(new Vector3(-21, 1, 0), false, { scorer: player, side: -1, defender });
+  assert.ok(scene.slideDir.z < 0, 'pick the unoccupied lane');
+  for (let i = 0; i < 30; i++) scene.update(1 / 60, null, true);
+  assert.equal(writes, 0);
+  assert.ok(scene.bannerProgress > 0);
+  player.yaw -= Math.PI * 2;
+  for (let i = 0; i < 60; i++) scene.update(1 / 60);
+  assert.equal(writes, 60);
+  assert.ok(Math.abs(player.yaw - scene.camYaw) < 1e-6);
+  assert.equal(new ShotCamera().applyGoalCelebration(makeRigStub(2, player.pos), scene), false);
+  assert.ok(scene.skip());
+  assert.equal(scene.bannerProgress, -1);
+  assert.equal(actor.material.userData.uSmile.value, 0);
+  assert.equal(player.controlLock, 0);
+  assert.equal(scene.update(10), null);
 });

@@ -16,7 +16,6 @@ export class DuelSystem {
     for (const actor of this.actors) actor.canStrike = () => this.canPlayBall(actor);
     this.owner = null;
     this.candidate = null;
-    this.goalTime = 0;
   }
 
   ballInGoal(side) {
@@ -72,14 +71,7 @@ export class DuelSystem {
   beginFrame(dt = 0) {
     this.candidate = null;
     const play = this.playState;
-    if (play === 'goal_left') {
-      this.goalTime += dt;
-      if (this.goalTime >= 1.2) {
-        this.goalTime = 0;
-        this.owner = null;
-        return 'kickoff';
-      }
-    } else this.goalTime = 0;
+    // Both nets stay scored until the celebration finishes or is skipped.
     if (play !== 'live') {
       this.owner = play === 'keeper_ball' || play === 'ally_keeper_ball' ? 'keeper' : null;
       for (const a of this.actors) {

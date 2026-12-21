@@ -438,7 +438,9 @@ export function createRig({ root, model, clips }) {
 
     // ---- 1. base pose: clips blended by speed, in one gait phase ----------------
     // Always sample the actual strike pose, even on a long frame.
-    if (kick) kick.t = kick.fired ? kick.t + dt : Math.min(KICK_HIT, kick.t + dt);
+    if (kick) kick.t = kick.fired
+      ? kick.t + dt * (st.action?.recoveryRate ?? 1)
+      : Math.min(KICK_HIT, kick.t + dt);
     const ku = kick ? kick.t : 0;
     kickBase = smooth(0, 0.18, ku) * (1 - smooth(0.32, KICK_LAND, ku));
     const still = Math.max(1 - smooth(0.06, 0.65, v), kickBase);
@@ -477,7 +479,10 @@ export function createRig({ root, model, clips }) {
     saveClean();
 
     // ---- 2. whole body: lean into acceleration, bank into turns ----------------
-    const kw = smooth(0, 0.14, ku) * (1 - smooth(0.38, KICK_END, ku));
+    // Let a scripted preparation delay the visible backswing. Planting,
+    // ball prediction and the contact callback still use the kick clock.
+    const swing = kick && ku < KICK_HIT ? st.action?.backswing ?? 1 : 1;
+    const kw = smooth(0, 0.14, ku) * (1 - smooth(0.38, KICK_END, ku)) * swing;
     leanF = damp(leanF, clamp(st.accelFwd * 0.018, -0.1, 0.12) * (1 - kickBase), 6, dt);
     bank = damp(bank, clamp(Math.atan(st.accelSide / 9.8) * 0.6, -0.32, 0.32), 6, dt);
     model.rotation.set(leanF, 0, bank + (kick ? curve(K.bank, ku) * kw * kick.mirror : 0));
@@ -574,7 +579,7 @@ export function createRig({ root, model, clips }) {
       };
       const pose = fk(h, kn, an, ab, ro, poseNow);
       // blend from the base pose
-      const swingW = smooth(0, 0.145, ku) * (1 - smooth(0.37, KICK_LAND, ku));
+      const swingW = smooth(0, 0.145, ku) * (1 - smooth(0.37, KICK_LAND, ku)) * swing;
       for (const [b, q] of [[L.thigh, pose.T], [L.shin, pose.S], [L.foot, pose.F]]) {
         b.getWorldQuaternion(_qa);
         _qa.slerp(q, swingW);

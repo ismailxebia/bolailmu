@@ -319,12 +319,16 @@ export class Goalkeeper {
     this.yawRate = dt > 0 ? turn / dt : 0;
   }
 
-  _predictGoalCross(ball, isShark) {
+  _predictGoalCross(ball, isShark, shot) {
     const F = this.field;
     const s = this.side;
     const planeX = s * (F.halfLength - 0.65);
     if (ball.pos.x * s > F.halfLength + 0.2) return null;
-    const velInto = ball.vel.x * s;
+    // Anaconda ends its S on the original aim line. Extrapolating a
+    // tangent mid-turn makes the keeper dive for a sideline. Once a
+    // collision takes over, read the actual deflection as usual.
+    const curve = isShark && shot?.kind === 'anaconda' && !shot.clash && !ball.impact;
+    const velInto = (curve ? ball.speed * shot.dir.x : ball.vel.x) * s;
     if (velInto <= (isShark ? 4 : 7.5)) return null;
     const dx = (planeX - ball.pos.x) * s;
     if (dx < -0.25) return null;
@@ -333,7 +337,8 @@ export class Goalkeeper {
     if (t > (isShark ? 0.95 : 1.05)) return null;
     let z, y;
     if (isShark) {
-      z = ball.pos.z + ball.vel.z * t;
+      z = curve ? shot.origin.z + (planeX - shot.origin.x) * shot.dir.z / shot.dir.x
+        : ball.pos.z + ball.vel.z * t;
       y = ball.R;
     } else if (ball.onGround && ball.vel.y <= 0.1) {
       // Grass slows both horizontal axes equally. Intersect the lane in
@@ -677,15 +682,15 @@ export class Goalkeeper {
       const power = (shot.breakthroughChance - 0.5) * 2;
       // Let it slip off one glove. The keeper rolls the other way,
       // leaving a lane for the ball instead of clipping through his hips.
-      const dx = this.field.halfLength - contactPos.x;
-      const crossZ = contactPos.z + dx * shot.dir.z / Math.max(shot.dir.x, 0.001);
+      const dx = this.field.halfLength - this.side * contactPos.x;
+      const crossZ = contactPos.z + dx * shot.dir.z / Math.max(Math.abs(shot.dir.x), 0.001);
       // Leave a shot already headed for a corner on its original line.
       const room = this.field.goalHalfWidth - Math.abs(crossZ);
       const slip = (Math.sign(shot.dir.z) || sideBias) * smooth(0.32, 1.2, room);
       // Restore the full ground drive, keeping its small sideways deflection.
-      ball.launch(shot.dir.x, shot.dir.z + slip * 0.37 * shot.dir.x, SHARK_SPEED, 0.65);
+      ball.launch(shot.dir.x, shot.dir.z + slip * 0.37 * Math.abs(shot.dir.x), shot.speed ?? SHARK_SPEED, 0.65);
       this.stats.ultimateBreakthroughs++;
-      this._startKnockback(Math.max(0.6, shot.dir.x), shot.dir.z * 0.52 - slip * 0.26,
+      this._startKnockback(this.side * Math.max(0.6, Math.abs(shot.dir.x)), shot.dir.z * 0.52 - slip * 0.26,
         lerp(4.8, 7.6, power), sideBias, true);
       this.diveVy = lerp(1.8, 2.35, power);
       this.drivenBack = true;
@@ -706,12 +711,12 @@ export class Goalkeeper {
       // Absorb most of the impulse in the fall. The ball is still live:
       // it bounces out in front and either player can get there first.
       const sideKick = clamp((contactPos.z - this.pos.z) * 1.4, -0.7, 0.7);
-      const parryDirX = -0.82;
+      const parryDirX = -0.82 * this.side;
       const parryDirZ = sideKick + (Math.abs(sideKick) < 0.15 ? 0.28 * sideBias : 0);
       const pl = Math.hypot(parryDirX, parryDirZ);
       const parrySpeed = clamp(relSpeed * 0.095, 3.1, 3.8);
       ball.vel.set((parryDirX / pl) * parrySpeed, 1.8, (parryDirZ / pl) * parrySpeed);
-      ball.pos.set(contactPos.x - (ball.R + radius + 0.06), Math.max(ball.R, contactPos.y), contactPos.z);
+      ball.pos.set(contactPos.x - this.side * (ball.R + radius + 0.06), Math.max(ball.R, contactPos.y), contactPos.z);
       ball.impact = contactPos.clone();
       this.impactCD = 0.35;
       this.parryTimer = 0.24;
@@ -882,7 +887,7 @@ export class Goalkeeper {
     return true;
   }
 
-  update(dt, ball, player, shot = null, prevBallPos = null, fire = null) {
+  update(dt, ball, player, shot = null, prevBallPos = null, fire = null, awaitingKickoff = false) {
     if (dt <= 0) return;
     this.time += dt;
     this.stateTime += dt;
@@ -1000,7 +1005,7 @@ export class Goalkeeper {
       // Compress the last few centimetres into both gloves, then yield
       // under load. Keep the ball on the incoming line and outside the net.
       const gap = this._tmp.subVectors(this.pos, point).dot(shot.dir);
-      const room = (this.field.halfLength - point.x) / Math.max(0.001, shot.dir.x);
+      const room = (this.field.halfLength - this.side * point.x) / Math.max(0.001, Math.abs(shot.dir.x));
       const press = Math.min(Math.max(0, room), clamp(gap - 0.43, 0, 0.23) * smooth(0, 0.24, t)
         + 0.075 * smooth(0.15, 1, t));
       ball.pos.copy(point).addScaledVector(shot.dir, press);
@@ -1215,7 +1220,9 @@ export class Goalkeeper {
       const facingDiff = Math.abs(wrap(Math.atan2(this.throwTarget.x - this.pos.x, this.throwTarget.z - this.pos.z) - this.yaw));
       const planted = !this.inGoalZone && distSpot <= 0.12 && this.speed < 0.05 && facingDiff < 0.15;
       this.settledTime = planted ? this.settledTime + dt : 0;
-      if (this.settledTime >= 0.52) {
+      // Keep the pickup and walk out of the net visible in the background,
+      // but never restart play with a throw during the scorer's close-up.
+      if (!awaitingKickoff && this.settledTime >= 0.52) {
         this.goalClaimed = false;
         this._chooseThrow(player);
         this._setState('throw');
@@ -1345,17 +1352,17 @@ export class Goalkeeper {
 
       // At close range there isn't enough flight time to get low. Read the
       // final backswing before the ball launches when already in its lane.
-      if (isSharkWindup && shot.dir.x > 0.35 && player && this.saveCD <= 0) {
+      if (isSharkWindup && shot.dir.x * this.side > 0.35 && player && this.saveCD <= 0) {
         const lane = ball.pos.z + (this.pos.x - ball.pos.x) * shot.dir.z / shot.dir.x;
         const untilKick = player.character.KICK_HIT - player.character.kickTime;
-        if (Math.abs(lane - this.pos.z) < 0.38 && untilKick + ballDist / SHARK_SPEED < 0.29) {
+        if (Math.abs(lane - this.pos.z) < 0.38 && untilKick + ballDist / (shot.speed ?? SHARK_SPEED) < 0.29) {
           this.kneeSide = lane >= this.pos.z ? -1 : 1;
           this._setState('knee_scoop');
         }
       }
 
       // Detect incoming shot prediction + footwork-first decision before committing to a dive!
-      const pred = controlled && !isSharkFlight ? null : this._predictGoalCross(ball, isSharkFlight);
+      const pred = controlled && !isSharkFlight ? null : this._predictGoalCross(ball, isSharkFlight, shot);
       if (pred && this.saveCD <= 0 && !isSharkWindup) {
         const absDz = Math.abs(pred.z - this.pos.z);
         const standReach = 0.58 + 4.4 * Math.max(0, pred.t - 0.08);

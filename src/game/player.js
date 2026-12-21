@@ -361,6 +361,9 @@ export class Player {
     st.look = ball.pos;
     st.carrying = this.hasBall;
     st.touching = !!this.touchPlan;
+    st.action = this.strikeTarget && this.strikeTarget === this.ultimate?.target
+      && this.ultimate.kind === 'anaconda' && ch.kicking
+      && this.ultimate.cinematic ? this.ultimate.summonPose : null;
     ch.update(dt, st);
   }
 

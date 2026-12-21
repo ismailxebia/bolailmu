@@ -18,10 +18,13 @@ export class SharkShot {
   constructor(player, ball, energy = 0, attackSide = 1) {
     this.player = player;
     this.ball = ball;
-    // Both current maps attack +X. The target belongs to the team, not
-    // whichever direction the runner, stick or camera happens to face.
+    // The human attacks +X. As the CPU, the same striker attacks -X
+    // independently of the current runner, stick or camera direction.
     this.target = new THREE.Vector3(attackSide * ball.goal.halfLength, 0, 0);
     this.radius = ball.goal.halfLength * 0.8; // 20 m in Taman, 16 m in Kampung
+    this.speed = SHARK_SPEED;
+    this.holdDuration = CUT_IN_TIME;
+    this.range = SHARK_RANGE;
     this.energy = clamp(energy, 0, 1);
     this.activationDistance = null;
     this.dir = new THREE.Vector3();
@@ -78,14 +81,14 @@ export class SharkShot {
   }
 
   get cutIn() {
-    if (!this.cinematic || this.stage !== 'windup' || this.holdTime <= 0 || this.holdTime >= CUT_IN_TIME) return -1;
-    return this.holdTime / CUT_IN_TIME;
+    if (!this.cinematic || this.stage !== 'windup' || this.holdTime <= 0 || this.holdTime >= this.holdDuration) return -1;
+    return this.holdTime / this.holdDuration;
   }
 
   // Clamp the last moving frame so even a long frame lands on the same pose.
   stepTime(realDt) {
     const dt = realDt * this.rate;
-    if (this.cinematic && this.stage === 'windup' && this.holdTime < CUT_IN_TIME) {
+    if (this.cinematic && this.stage === 'windup' && this.holdTime < this.holdDuration) {
       return clamp(POSE_TIME - this.player.character.kickTime, 0, dt);
     }
     return dt;
@@ -102,7 +105,7 @@ export class SharkShot {
   get charge() {
     if (!this.cinematic || this.stage !== 'windup' || !this.holdTime) return 0;
     const { kickTime, KICK_HIT } = this.player.character;
-    return this.holdTime / CUT_IN_TIME + 0.1 * clamp((kickTime - POSE_TIME) / (KICK_HIT - POSE_TIME), 0, 1);
+    return this.holdTime / this.holdDuration + 0.1 * clamp((kickTime - POSE_TIME) / (KICK_HIT - POSE_TIME), 0, 1);
   }
 
   // Keep the same flight and real-time shader clock through the save.
@@ -122,7 +125,7 @@ export class SharkShot {
   get rate() {
     if (!this.cinematic || this.clash) return 1;
     if (this.stage === 'windup') {
-      if (this.holdTime >= CUT_IN_TIME) return 0.48;
+      if (this.holdTime >= this.holdDuration) return 0.48;
       const t = this.player.character.kickTime;
       return t >= POSE_TIME ? 0 : lerp(0.52, HOLD_RATE, smoothstep(t, 0.07, POSE_TIME));
     }
@@ -143,6 +146,7 @@ export class SharkShot {
         this.cinematic = cinematic;
         this.age = this.flightTime = 0;
         this.holdTime = this.windTime = 0;
+        this.tearPlayed = false;
         this.dir.set(x, 0, z).normalize();
       },
       onContact: () => {
@@ -157,7 +161,7 @@ export class SharkShot {
         this.position.copy(ball.pos);
         this.stage = 'flight';
         this.age = 0;
-        ball.launch(this.dir.x, this.dir.z, SHARK_SPEED, 0);
+        ball.launch(this.dir.x, this.dir.z, this.speed, 0);
         this.onLaunch?.();
       },
       onMiss: () => {
@@ -224,10 +228,14 @@ export class SharkShot {
     if (this.stage === 'windup') {
       this.position.copy(ball.pos);
       this.windTime = this.age;
-      if (this.cinematic && player.character.kickTime >= POSE_TIME && this.holdTime < CUT_IN_TIME && realDt > 0) {
+      if (this.cinematic && player.character.kickTime >= POSE_TIME && this.holdTime < this.holdDuration && realDt > 0) {
         const first = this.holdTime === 0;
-        this.holdTime = Math.min(CUT_IN_TIME, this.holdTime + realDt);
-        if (first) this.onTear?.();
+        this.holdTime = Math.min(this.holdDuration, this.holdTime + realDt);
+        if (first) this.onHold?.();
+        if (this.cutIn >= 0 && !this.tearPlayed) {
+          this.tearPlayed = true;
+          this.onTear?.();
+        }
       }
     } else if (this.stage === 'flight') {
       this.flightTime = this.age;
@@ -235,10 +243,10 @@ export class SharkShot {
       this.travel = this.position.distanceTo(this.origin);
       if (this.resisting) return;
       // Leave the splash where the water stopped. The ball keeps rolling.
-      if (ball.impact || this.travel >= SHARK_RANGE || ball.vel.dot(this.dir) < 1) {
-        if (this.travel > SHARK_RANGE) {
-          this.position.copy(this.origin).addScaledVector(this.dir, SHARK_RANGE);
-          this.travel = SHARK_RANGE;
+      if (ball.impact || this.travel >= this.range || ball.vel.dot(this.dir) < 1) {
+        if (this.travel > this.range) {
+          this.position.copy(this.origin).addScaledVector(this.dir, this.range);
+          this.travel = this.range;
         }
         this.finish();
         this.onSplash?.();

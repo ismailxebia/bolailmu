@@ -60,6 +60,7 @@ export function createSharedUniforms({
     uAnime: { value: 0 },
     uFireGlow: { value: new THREE.Vector4(0, 0, 0, 0) },
     uWarmBounce: { value: new THREE.Vector4(0, 0, 0, 0) },
+    uVenom: { value: 0 },
     uCoolBounce: { value: new THREE.Vector4(0, 0, 0, 0) },
     uContacts: { value: Array.from({ length: 9 }, () => new THREE.Vector4(0, 0, 0, 0)) },
     // watercolour style (0..1): the grass is painted in clumped strokes

@@ -18,7 +18,7 @@ function makeAudio() {
     return {
       gain: param(), frequency: param(), Q: param(), playbackRate: param(),
       connect(next) { this.output = next; return next; },
-      start(t) { this.startTime = t; starts.push(this); },
+      start(t, offset = 0) { this.startTime = t; this.offset = offset; starts.push(this); },
       stop(t) { this.stopTime = t; },
     };
   }
@@ -65,6 +65,47 @@ test('Fire Tornado plays one recorded cast, fades it at release and strikes once
   const contacts = starts.filter(s => s.buffer === audio.kick);
   assert.equal(contacts.length, 1);
   assert.equal(contacts[0].startTime, audio.ctx.currentTime);
+});
+
+test('Anaconda times the rupture, layers the growl and clears the cast for one boot hit', async () => {
+  const { audio, starts } = makeAudio();
+  const earth = { duration: 7.32 }, growl = { duration: 3.144 };
+  audio.anacondaSamples = { earth: Promise.resolve(earth), growl: Promise.resolve(growl) };
+  await audio.anacondaCue('earth');
+  assert.equal(starts.length, 0);
+  audio.on = true;
+  const pending = audio.anacondaCue('earth');
+  audio.ctx.currentTime += .2;
+  await pending;
+  assert.equal(starts[0].buffer, earth);
+  assert.ok(Math.abs(starts[0].offset - 1.36) < 1e-6);
+  audio.anacondaFracture();
+  assert.equal(starts.length, 1, 'no duplicate synthesized fracture');
+  audio.ctx.currentTime = 6.59;
+  await audio.anacondaCue('growl');
+  assert.equal(starts[1].buffer, growl);
+  starts[0].onended();
+  audio.ctx.currentTime += 1.17;
+  audio.anacondaHiss();
+  audio.stopAnacondaCast();
+  assert.ok(starts.slice(1).every(s => s.stopTime <= audio.ctx.currentTime + .04));
+  audio.anaconda();
+  assert.equal(starts.filter(s => s.buffer === audio.kick).length, 1);
+});
+
+test('Anaconda ignores late decodes on mute and uses a fallback for missing earth audio', async () => {
+  const { audio, starts } = makeAudio();
+  audio.on = true;
+  audio.anacondaSamples = { earth: Promise.resolve(null), growl: Promise.resolve({duration: 3.144}) };
+  await audio.anacondaCue('earth');
+  audio.anacondaFracture();
+  assert.ok(starts.length > 0);
+  const count = starts.length;
+  const pending = audio.anacondaCue('growl');
+  audio.setEnabled(false);
+  await pending;
+  assert.equal(starts.length, count);
+  assert.equal(audio.anacondaVoices.size, 0);
 });
 
 test('mute and cancellation also silence the loading fallback and ignore stale completions', () => {

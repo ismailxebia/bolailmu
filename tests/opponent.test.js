@@ -288,13 +288,17 @@ test('goal, keeper possession and penalty coverage stop loose-ball pursuit', asy
   assert.equal(opponent.state, 'cover');
 });
 
-test('left goal produces one kickoff and then returns to live play', async () => {
+test('both goals wait for the celebration to request kickoff', async () => {
   const { ball, duel } = await createMatch();
-  score(ball, -1);
-  assert.equal(duel.beginFrame(0.6), 'goal_left');
-  assert.equal(duel.beginFrame(0.6), 'kickoff');
-  ball.reset();
-  assert.equal(duel.beginFrame(0), 'live');
+  for (const side of [-1, 1]) {
+    score(ball, side);
+    for (let i = 0; i < 14; i++) {
+      assert.equal(duel.beginFrame(0.5), side < 0 ? 'goal_left' : 'goal_right');
+      assert.equal(duel.owner, null);
+    }
+    ball.reset();
+    assert.equal(duel.beginFrame(0), 'live');
+  }
 });
 
 test('swept body capsules detect a crossing between frame endpoints', () => {

@@ -32,7 +32,7 @@ const TIMES = {
 
 // maps: [{ id, label }], onMap(id) switches the world (rebuilt from scratch)
 // onStyle(name) switches the art style in MATCH_STYLES order.
-export function createHud({ rig, env, ambience, modes, presetOrder, signal, maps = [], mapId = null, onMap = null, style = DEFAULT_STYLE, onStyle = null, showGuide = true, onGuide }) {
+export function createHud({ skill, rig, env, ambience, modes, presetOrder, signal, maps = [], mapId = null, onMap = null, style = DEFAULT_STYLE, onStyle = null, showGuide = true, onGuide }) {
   const on = { signal };
   const $ = (id) => document.getElementById(id);
   const camBtn = $('btn-cam');
@@ -184,8 +184,8 @@ export function createHud({ rig, env, ambience, modes, presetOrder, signal, maps
   const touch = window.matchMedia('(any-pointer: coarse)').matches || navigator.maxTouchPoints > 0;
   document.body.classList.toggle('touch', touch);
   hint.textContent = touch
-    ? 'Ketuk bola untuk oper, tahan untuk menembak · Tanpa bola, pilih Tekel, Pusaran, atau Perisai Air'
-    : 'WASD lari · Shift sprint · Spasi tendang · Q Hiu Air · X tekel · E pusaran · Z Perisai Air kiper · R reset';
+    ? `Ketuk bola untuk oper, tahan untuk menembak · Giring bola lalu ketuk ${skill} saat siap`
+    : `WASD lari · Shift sprint · Spasi tendang · Q ${skill} · X tekel · E pusaran · Z Perisai Air kiper · R reset`;
   hint.classList.remove('fade');
   const fadeT = setTimeout(() => hint.classList.add('fade'), 9000);
   signal?.addEventListener('abort', () => clearTimeout(fadeT));

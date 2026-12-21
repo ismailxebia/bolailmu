@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { CELEBRATION_TEMPLATES } from './celebrationTemplates.js';
 import { resolveCollisions, clampToBounds } from './colliders.js';
 
 const clamp = THREE.MathUtils.clamp;
@@ -26,14 +27,17 @@ const KNEE_CONTACT = 0.39;
 // The scorer turns during the net shot, before the cut to the run.
 export class GoalCelebration {
   constructor(player, field, bounds, colliders = []) {
+    this.defaultPlayer = player;
     this.player = player;
+    this.side = 1;
     this.field = field;
     this.bounds = bounds;
     this.colliders = colliders;
     this.active = false;
     this.age = 0;
-    this.goalCount = 0;
-    this.style = 'knee_slide';
+    this.nextTemplate = new WeakMap();
+    this.template = CELEBRATION_TEMPLATES[0];
+    this.landingTime = 0;
     this.cinematic = false;
     this.goalPos = new THREE.Vector3(field.halfLength, 0.5, 0);
     this.slideDir = new THREE.Vector3();
@@ -57,6 +61,9 @@ export class GoalCelebration {
     };
   }
 
+  get style() { return this.template.id; }
+  get heroStart() { return CELEB_HERO_START + this.landingTime; }
+
   get camYaw() { return this.runYaw; }
 
   get slideProgress() {
@@ -64,13 +71,19 @@ export class GoalCelebration {
     return clamp((this.age - CELEB_RUN_END) / (CELEB_POSE_END - CELEB_RUN_END), 0, 1);
   }
 
-  trigger(ballPos, allowCinema = true) {
+  // The scorer is an outfield Player, independent of kit or input source.
+  // Each actor cycles through the same library on their own goals.
+  trigger(ballPos, allowCinema = true, { scorer = this.defaultPlayer, side = 1, defender } = {}) {
     if (this.active) return false;
+    this.player = scorer;
+    this.side = side;
+    const index = this.nextTemplate.get(scorer) ?? 0;
+    this.template = CELEBRATION_TEMPLATES[index];
+    this.nextTemplate.set(scorer, (index + 1) % CELEBRATION_TEMPLATES.length);
     this.active = true;
     this.age = 0;
+    this.landingTime = 0;
     this.phase = 'impact';
-    this.style = this.goalCount % 2 === 0 ? 'knee_slide' : 'fist_pump';
-    this.goalCount++;
     this.cinematic = !!allowCinema;
     this.goalPos.copy(ballPos);
 
@@ -79,15 +92,34 @@ export class GoalCelebration {
     const p = this.player;
     const { halfLength, halfWidth } = this.field;
     const runOut = 14; // space for the approach, run and knee slide, in metres
-    const z = clamp((halfWidth * 0.54 - p.pos.z) / runOut, -0.72, 0.8);
-    const x = (p.pos.x < -halfLength + runOut + 1 ? 1 : -1) * Math.sqrt(1 - z * z);
-    this.slideDir.set(x, 0, z);
+    const direction = side * p.pos.x < -halfLength + runOut + 1 ? side : -side;
+    const lane = (targetZ) => {
+      const z = clamp((targetZ - p.pos.z) / runOut, -0.8, 0.8);
+      this.slideDir.set(direction * Math.sqrt(1 - z * z), 0, z);
+    };
+    lane(halfWidth * 0.54);
+    if (defender) {
+      // A chasing defender may coast to a stop directly in the shot.
+      // Choose the clearer sideline once, before the scorer pivots.
+      const dx = defender.pos.x - p.pos.x + defender.vel.x * 0.18;
+      const dz = defender.pos.z - p.pos.z + defender.vel.z * 0.18;
+      const clearance = () => {
+        const along = clamp(dx * this.slideDir.x + dz * this.slideDir.z, 0, runOut);
+        return Math.hypot(dx - along * this.slideDir.x, dz - along * this.slideDir.z);
+      };
+      const gap = clearance();
+      if (gap < 2) {
+        lane(-halfWidth * 0.54);
+        if (clearance() <= gap) lane(halfWidth * 0.54);
+      }
+    }
     this.startYaw = p.yaw;
     this.startSpeed = Math.max(0, p.speedF);
-    this.turn = wrap(Math.atan2(x, z) - this.startYaw);
+    this.turn = wrap(Math.atan2(this.slideDir.x, this.slideDir.z) - this.startYaw);
     this.runYaw = this.startYaw + this.turn;
     this.smile = 0;
 
+    this.player.struck = false;
     this.player.hasBall = false;
     this.player.touchPlan = null;
     this.player.kickQueue = null;
@@ -97,13 +129,19 @@ export class GoalCelebration {
     return true;
   }
 
+  setSmile(amount) {
+    this.smile = amount;
+    const uniform = this.player.character.material?.userData?.uSmile;
+    if (uniform) uniform.value = amount;
+  }
+
   reset() {
     if (this.active) this.player.controlLock = 0;
     this.active = false;
     this.age = 0;
     this.phase = 'idle';
     this.cinematic = false;
-    this.smile = 0;
+    this.setSmile(0);
     this.bannerProgress = -1;
     this._st.action = null;
   }
@@ -114,7 +152,7 @@ export class GoalCelebration {
     return true;
   }
 
-  update(dt, ball) {
+  update(dt, ball, landing = false) {
     if (!this.active) return null;
     this.age += dt;
     const t = this.age;
@@ -126,31 +164,42 @@ export class GoalCelebration {
     } else {
       this.bannerProgress = -1;
     }
-    this.smile = smooth(t, 0.2, 0.7) * (1 - smooth(t, CELEB_DURATION - 0.5, CELEB_DURATION));
-
-    const knee = this.style === 'knee_slide';
-    const entrySpeed = knee ? 4.7 : 2.2;
+    this.setSmile(smooth(t, 0.2, 0.7) * (1 - smooth(t, CELEB_DURATION - 0.5, CELEB_DURATION)));
+    // An airborne scorer finishes the volley during the net shot. The
+    // banner keeps its original clock, the turn still gets its full time.
+    if (landing) {
+      this.landingTime += dt;
+      return null;
+    }
+    const { slide: knee, entrySpeed, cruiseSpeed, brakeTime, actionType } = this.template;
     const oldYaw = p.yaw;
     const oldSpeed = p.speedF;
     let animSpeed;
     let action;
     if (t < CELEB_RUN_END) {
-      this.phase = t < CELEB_IMPACT_END ? 'impact' : 'run';
+      this.phase = t < CELEB_IMPACT_END + this.landingTime ? 'impact' : 'run';
       // Carry the shot's momentum into a braking step. Turn through the
       // shortest arc while slow, then accelerate in the new direction.
+      const runTime = t - this.landingTime;
+      if (this.landingTime && runTime <= dt + 1e-8) {
+        // The volley unwraps a full turn on landing. Use the new yaw so
+        // the first running frame never interprets that as angular speed.
+        this.startYaw = p.yaw;
+        this.runYaw = p.yaw + this.turn;
+      }
       const bend = smooth(Math.abs(this.turn), 0.25, Math.PI);
       const turnEnd = lerp(0.45, CELEB_HERO_START - 0.09, bend);
-      p.yaw = this.startYaw + this.turn * smooth(t, 0.07, turnEnd);
+      p.yaw = this.startYaw + this.turn * smooth(runTime, 0.07, turnEnd);
       const pivotSpeed = lerp(3.25, 1.15, bend);
-      const braking = lerp(this.startSpeed, pivotSpeed, smooth(t, 0, 0.29));
-      const cruise = lerp(braking, knee ? 5.2 : 4.9, smooth(t, 0.26 + 0.23 * bend, turnEnd + 0.24));
-      const approach = smooth(t, CELEB_RUN_END - (knee ? 0.48 : 0.68), CELEB_RUN_END);
+      const braking = lerp(this.startSpeed, pivotSpeed, smooth(runTime, 0, 0.29));
+      const cruise = lerp(braking, cruiseSpeed, smooth(runTime, 0.26 + 0.23 * bend, turnEnd + 0.24));
+      const approach = smooth(t, CELEB_RUN_END - brakeTime, CELEB_RUN_END);
       p.speedF = lerp(cruise, entrySpeed, approach);
       p.vel.set(Math.sin(p.yaw) * p.speedF, 0, Math.cos(p.yaw) * p.speedF);
       animSpeed = p.speedF;
       action = {
         type: 'celeb_run', variant: this.style,
-        weight: smooth(t, 0.24, 0.98),
+        time: t - CELEB_RUN_END, weight: smooth(runTime, 0.24, 0.98),
       };
     } else {
       const elapsed = t - CELEB_RUN_END;
@@ -166,9 +215,8 @@ export class GoalCelebration {
       p.vel.copy(this.slideDir).multiplyScalar(p.speedF);
       animSpeed = p.speedF * (1 - smooth(elapsed, 0.04, knee ? KNEE_CONTACT : 0.39));
       action = {
-        type: knee ? 'celeb_knee_slide' : 'celeb_roar',
+        type: actionType, time: elapsed,
         phase, enter: smooth(elapsed, 0, knee ? 0.53 : 0.52), weight: 1,
-        holdBreath: clamp((t - CELEB_POSE_END) / (CELEB_DURATION - CELEB_POSE_END), 0, 1),
       };
     }
 
@@ -202,7 +250,7 @@ export class GoalCelebration {
   }
 
   stamps(out) {
-    if (!this.active || this.style !== 'knee_slide' || this.phase !== 'knee_slide') return out;
+    if (!this.active || !this.template.slide || this.phase !== this.style) return out;
     if (this.age < CELEB_RUN_END + KNEE_CONTACT || this.player.speed < 0.25) return out;
     const sx = -this.slideDir.z;
     const sz = this.slideDir.x;

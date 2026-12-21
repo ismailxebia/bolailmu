@@ -15,7 +15,7 @@ uniform float uProgress, uAspect, uLeft;
 uniform bool uWide;
 varying vec2 vScreen;
 
-const vec3 ice = vec3(0.19, 0.91, 1.);
+uniform vec3 uGlint, uBase, uCrop;
 const vec3 ink = vec3(0.003, 0.035, 0.108);
 
 void main() {
@@ -60,16 +60,16 @@ void main() {
   float spark = 1. - smoothstep(0., 0.19, abs(x - (t * 2.15 - 1.) * uAspect / height));
   float burn = 1. - open + close + 0.55 * pop + spark;
   float rim = 1. - smoothstep(0.004, 0.014 + aa, abs(cut));
-  vec3 spray = mix(vec3(0.016, 0.3, 0.95), ice, streak.r);
+  vec3 spray = mix(uBase, uGlint, streak.r);
   vec3 energy = spray * (border + 0.24 * halo * (0.6 + burn) + fibers * 0.9);
-  energy += ice * sparks * (1.4 + burn) + vec3(0.96, 1., 1.) * rim * (1. + burn);
+  energy += uGlint * sparks * (1.4 + burn) + vec3(0.96, 1., 1.) * rim * (1. + burn);
   float shade = min(1., 0.54 * halo + border + sparks);
   vec4 layer = vec4(ink * shade, shade);
 
   // Keep the brow and eyes visible even on tall screens. The tiny push
   // into the illustration follows the physical camera's dolly.
   float scale = (uWide ? min(0.424 * uAspect, 0.86) : min(0.7, 0.73 * uAspect)) * (1. + 0.042 * t);
-  vec2 photo = vec2(0.62, 0.455) + (p - eye) * vec2(uAspect / 3., 1.) / scale;
+  vec2 photo = uCrop.xy + (p - eye) * vec2(uAspect / uCrop.z, 1.) / scale;
   vec3 face = texture2D(uPortrait, vec2(photo.x, 1. - photo.y)).rgb;
   layer = mix(layer, vec4(face, 1.), inside);
   layer.rgb += energy;

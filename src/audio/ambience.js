@@ -3,6 +3,8 @@ const fireUrl = new URL('../assets/cast-fire.wav', import.meta.url).href;
 const sharkUrl = new URL('../assets/sound-kick.mp3', import.meta.url).href;
 const castUrl = new URL('../assets/cast-skill.wav', import.meta.url).href;
 const applauseUrl = new URL('../assets/applause.mp3', import.meta.url).href;
+const earthUrl = new URL('../assets/earth-spell.mp3', import.meta.url).href;
+const growlUrl = new URL('../assets/monster-growth.mp3', import.meta.url).href;
 const CAST_TRANSIENT = 1.87; // first sharp crack in the supplied recording
 
 // Decode once on audio unlock. Contact events never wait on a fetch.
@@ -33,6 +35,7 @@ export class Ambience {
     this.fireVoice = null;
     this.applause = null;
     this.applauseVoice = null;
+    this.anacondaVoices = new Set();
     this.castReady = null;
     this.castVoice = null;
     this.map = 'park';
@@ -473,12 +476,14 @@ export class Ambience {
     this.master.gain.setValueAtTime(this.master.gain.value, now);
     if (on) {
       this.ctx.resume()?.catch?.(() => {});
+      this.setAnaconda(this.useAnaconda);
       this.master.gain.linearRampToValueAtTime(0.6, now + 1.2);
       clearTimeout(this.timer);
       this._loop();
     } else {
       this.stopCast();
       this.stopFireCast();
+      this.stopAnacondaCast();
       this.stopCheer(0.15);
       this.master.gain.linearRampToValueAtTime(0, now + 0.5);
       clearTimeout(this.timer);
@@ -662,6 +667,130 @@ export class Ambience {
     voice.sources.push(sub);
     sub.start(t);
     sub.stop(t + 2.00);
+  }
+
+  // Only Ujang needs these clips. Reuse decoded buffers across map changes.
+  setAnaconda(enabled) {
+    this.useAnaconda = enabled;
+    if (!enabled || !this.on || !this.ctx || this.anacondaSamples) return;
+    this.anacondaSamples = {
+      earth: loadSample(this.ctx, earthUrl),
+      growl: loadSample(this.ctx, growlUrl),
+    };
+  }
+
+  async anacondaCue(name) {
+    if (!this.on || !this.anacondaSamples) return;
+    const ctx = this.ctx;
+    const start = ctx.currentTime;
+    const voice = { name };
+    this.anacondaVoices.add(voice);
+    const buffer = await this.anacondaSamples[name];
+    if (!this.anacondaVoices.has(voice)) return;
+    const now = ctx.currentTime;
+    const elapsed = now - start;
+    const earth = name === 'earth';
+    // Skip the quiet intro. The first large rupture at 2.56 s meets
+    // the emerging head 1.40 s after the hands start to close.
+    const offset = earth ? 1.16 : 0;
+    const duration = earth ? 3.78 : 2.23;
+    if (!buffer || elapsed >= duration || offset + elapsed >= buffer.duration) {
+      this.anacondaVoices.delete(voice);
+      return;
+    }
+    const source = voice.source = ctx.createBufferSource();
+    const gain = voice.gain = ctx.createGain();
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'highpass';
+    filter.frequency.value = earth ? 42 : 62;
+    source.buffer = buffer;
+    source.connect(filter).connect(gain).connect(this.master);
+    // The strongest second of the earth recording is ~16 dB louder
+    // than its lead-in. Ride it down, then crossfade into the throat.
+    const levels = earth
+      ? [[.10,.76],[.93,.76],[1.38,.30],[2.55,.32],[3.05,.51],[duration,0]]
+      : [[.22,.70],[.60,1.04],[1.66,1.04],[1.94,.55],[duration,0]];
+    gain.gain.setValueAtTime(0, now);
+    for (const [time, level] of levels) {
+      if (time > elapsed) gain.gain.linearRampToValueAtTime(level, start + time);
+    }
+    source.onended = () => this.anacondaVoices.delete(voice);
+    source.start(now, offset + elapsed);
+    source.stop(start + duration);
+  }
+
+  stopAnacondaCast() {
+    if (!this.anacondaVoices.size) return;
+    const now = this.ctx.currentTime;
+    for (const { source, gain } of this.anacondaVoices) {
+      if (!source) continue;
+      const level = gain.gain.value;
+      gain.gain.cancelScheduledValues(now);
+      gain.gain.setValueAtTime(level, now);
+      gain.gain.linearRampToValueAtTime(0, now + .035);
+      source.stop(now + .04);
+    }
+    this.anacondaVoices.clear();
+  }
+
+  anacondaFracture() {
+    for (const v of this.anacondaVoices) if (v.name === 'earth' && v.source) return;
+    this.anaconda(true);
+  }
+
+  // Breath swells with the jaw, leaving space for the kick transient.
+  anacondaHiss() {
+    if (!this.on || !this.ctx || !this.noise) return;
+    const ctx=this.ctx, t=ctx.currentTime;
+    const breath=ctx.createBufferSource();
+    breath.buffer=this.noise;
+    const filter=ctx.createBiquadFilter(), gain=ctx.createGain();
+    filter.type='bandpass';
+    filter.Q.value=.94;
+    filter.frequency.setValueAtTime(1350,t);
+    filter.frequency.exponentialRampToValueAtTime(5300,t+.38);
+    filter.frequency.exponentialRampToValueAtTime(2600,t+.97);
+    const voice = { name:'hiss', source:breath, gain };
+    this.anacondaVoices.add(voice);
+    breath.onended = () => this.anacondaVoices.delete(voice);
+    const level = this.anacondaVoices.size > 1 ? .4 : 1;
+    gain.gain.setValueAtTime(.001,t);
+    gain.gain.linearRampToValueAtTime(.32*level,t+.33);
+    gain.gain.linearRampToValueAtTime(.17*level,t+.65);
+    gain.gain.exponentialRampToValueAtTime(.001,t+1.02);
+    breath.connect(filter).connect(gain).connect(this.master);
+    breath.start(t);
+    breath.stop(t+1.04);
+  }
+
+  anaconda(impact = false) {
+    if (!this.on || !this.ctx || !this.noise) return;
+    if (!impact) this.kickBall(17);
+    const ctx = this.ctx, t = ctx.currentTime;
+    const hiss = ctx.createBufferSource();
+    hiss.buffer = this.noise;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.Q.value = impact ? 1.4 : 3.5;
+    filter.frequency.setValueAtTime(impact ? 4800 : 850, t);
+    filter.frequency.exponentialRampToValueAtTime(impact ? 320 : 6800, t + 0.28);
+    filter.frequency.exponentialRampToValueAtTime(450, t + 0.88);
+    const envelope = ctx.createGain();
+    envelope.gain.setValueAtTime(0.001, t);
+    envelope.gain.exponentialRampToValueAtTime(1.2, t + 0.034);
+    envelope.gain.exponentialRampToValueAtTime(0.001, t + 1.14);
+    hiss.connect(filter).connect(envelope).connect(this.master);
+    hiss.start(t);
+    hiss.stop(t + 1.15);
+    const bass = ctx.createOscillator();
+    bass.frequency.setValueAtTime(impact ? 104 : 210, t);
+    bass.frequency.exponentialRampToValueAtTime(39, t + 0.24);
+    const volume = ctx.createGain();
+    volume.gain.setValueAtTime(0.33, t);
+    volume.gain.exponentialRampToValueAtTime(0.001, t + 0.32);
+    bass.connect(volume).connect(this.master);
+    bass.start(t);
+    bass.stop(t + 0.33);
   }
 
   fireTornadoStrike() {
