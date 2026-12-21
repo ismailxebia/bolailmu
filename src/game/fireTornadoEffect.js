@@ -240,7 +240,9 @@ export function createFireTornadoEffect(scene, shared, sky, quality, litMeshes =
     flightGroup.rotation.set(0, -Math.atan2(activeDir.z, activeDir.x), pitch, 'YXZ');
     ribbons.visible = flightW > 0.08 && tail > 0.025;
 
-    burst.visible = burstAge > 0.005 && burstAge < 0.995;
+    // Sparks and the spinning core stay active under pressure. The
+    // expanding fireball would hide both gloves before the parry.
+    burst.visible = fire.clash?.kind !== 'glove' && burstAge > 0.005 && burstAge < 0.995;
     burst.position.copy(fire.burstPos);
   };
 }

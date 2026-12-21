@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { CAST } from './serpentPath.js';
+import { BALL_R } from '../world/pitch.js';
 import { createRig } from './rig.js';
 import { CELEBRATION_TEMPLATES, sampleTrack } from './celebrationTemplates.js';
 
@@ -35,6 +36,9 @@ export function createOutfieldRig({ root, model, clips }) {
     }
     return {
       side, upper: bone(`DEF-upper_arm${s}`), fore: bone(`DEF-forearm${s}`), hand: bone(`DEF-hand${s}`),
+      thumb: model.getObjectByName(`DEF-thumb01${s}`), thumbTip: model.getObjectByName(`DEF-thumb03${s}`),
+      shoulder: bone(`DEF-shoulder${s}`), shoulderClip: new THREE.Quaternion(),
+      bindHand: bone(`DEF-hand${s}`).getWorldQuaternion(new THREE.Quaternion()),
       fingers, knuckle: model.getObjectByName(`DEF-f_middle01${s}`),
       wristClip: new THREE.Quaternion(), edited: false,
     };
@@ -122,6 +126,10 @@ export function createOutfieldRig({ root, model, clips }) {
   // before sampling the next clip so opening a fist never accumulates.
   function restoreHands() {
     for (const arm of arms) {
+      if (arm.raised) {
+        arm.shoulder.quaternion.copy(arm.shoulderClip);
+        arm.raised = false;
+      }
       if (!arm.edited) continue;
       arm.hand.quaternion.copy(arm.wristClip);
       for (const finger of arm.fingers) finger.joint.quaternion.copy(finger.clip);
@@ -172,39 +180,84 @@ export function createOutfieldRig({ root, model, clips }) {
   }) : [];
   const wrist=new THREE.Vector3(), shoulder=new THREE.Vector3();
   const reach=new THREE.Vector3(), pole=new THREE.Vector3();
-  // Both wrists track one ball over the crown. Solve the elbow on its
-  // outward side, then follow through beyond the instant of release.
+  const throwBasis = new THREE.Matrix4();
+  const palmBack = new THREE.Vector3(), fingerAxis = new THREE.Vector3();
+  // Aim the wrists around one continuous overhead arc. Both palms face
+  // the ball and the thumbs support it from behind until the release.
   function throwIn(action) {
     const t = action.phase;
-    const load = smooth(t, 0, .44);
-    const drive = smooth(t, .38, 1);
+    const load = smooth(t, 0, .42);
+    const drive = smooth(t, .4, 1.12);
     const follow = smooth(t, 1, 1.65);
-    const w = 1 - smooth(t, 1.3, 2);
-    const z = .08 - .28 * load + .68 * drive + .13 * follow;
-    const y = 1.925 - .055 * load + .10 * Math.sin(drive * Math.PI) - .154 * drive - .44 * follow;
-    rotRootAxis(lumbar, X, (-.14 * load + .28 * drive) * w);
+    const w = 1 - smooth(t, 1.28, 2);
+    const z = -.085 - .18 * load + .865 * drive + .078 * follow;
+    const y = 1.795 - .091 * load + .151 * Math.sin(drive * Math.PI) - .056 * drive - .43 * follow;
+    const pitch = -.05 - .11 * load + .32 * drive + .085 * follow;
+    const shift = (.019 + .023 * load) * (1 - drive);
+    rotRootAxis(lumbar, X, pitch * w);
+    rotRootAxis(chest, Z, -.78 * shift * w);
+    // Unwind the idle clip's shoulder turn into the throw. Otherwise
+    // the trailing arm runs out of reach several frames before release.
+    root.worldToLocal(arms[0].upper.getWorldPosition(_a));
+    root.worldToLocal(arms[1].upper.getWorldPosition(_b));
+    const square = Math.atan2(_a.z - _b.z, _a.x - _b.x) * smooth(t, .31, .78) * w;
+    rotRootAxis(chest, Y, square);
+    rotRootAxis(neck, Y, -.65 * square);
+    rotRootAxis(neck, X, -.62 * pitch * w);
+    _f.set(Math.sin(root.rotation.y), 0, Math.cos(root.rotation.y));
+    _l.set(_f.z, 0, -_f.x);
+    const tilt = -.1 - .52 * load + 1.08 * drive + .94 * follow;
+    const up = Math.cos(tilt), ahead = Math.sin(tilt);
     if (action.ball) action.ball.set(0, 0, 0);
     for (const A of arms) {
       const s = A.side;
+      A.shoulderClip.copy(A.shoulder.quaternion);
+      A.raised = true;
+      rotRootAxis(A.shoulder, Z, s * (.29 - .12 * drive - .12 * follow) * w);
+      rotRootAxis(A.shoulder, Y, s * (.055 * load - .19 * drive) * w);
       A.upper.getWorldPosition(shoulder);
       const upper = shoulder.distanceTo(A.fore.getWorldPosition(_a));
       const fore = _a.distanceTo(A.hand.getWorldPosition(_b));
-      root.localToWorld(wrist.set(s * .138, y - .078 + .052 * drive, z - .063 * drive));
+      fingerAxis.copy(Y).multiplyScalar(up).addScaledVector(_f, ahead);
+      const wrap = .68 - .37 * drive;
+      palmBack.copy(_l).multiplyScalar(s).addScaledVector(_f, -wrap * up).addScaledVector(Y, wrap * ahead).normalize();
+      // Roll the fingers toward each other on the back of the ball.
+      _dir.crossVectors(fingerAxis, palmBack).multiplyScalar(s);
+      fingerAxis.addScaledVector(_dir, .48 * (1 - drive)).normalize();
+      root.localToWorld(wrist.set(shift, y, z));
+      wrist.addScaledVector(palmBack, BALL_R + .016 + .055 * follow).addScaledVector(fingerAxis, -.095);
       reach.subVectors(wrist, shoulder);
-      const d = clamp(reach.length(), .05, (upper + fore) * .997);
+      const d = clamp(reach.length(), Math.abs(upper - fore) + .001, (upper + fore) * .995);
       reach.normalize();
+      wrist.copy(shoulder).addScaledVector(reach, d);
       const along = (upper*upper - fore*fore + d*d) / (2*d);
-      pole.copy(_l).multiplyScalar(.76 * s).addScaledVector(_f, .82 - .74 * drive).addScaledVector(Y, -.65);
+      // Lead with bent elbows, then open them as the shoulders drive forward.
+      pole.copy(_l).multiplyScalar(s).addScaledVector(_f, .48 - .42 * drive).addScaledVector(Y, -.42 - .48 * drive);
       pole.addScaledVector(reach, -pole.dot(reach)).normalize();
       _dir.copy(reach).multiplyScalar(along).addScaledVector(pole, Math.sqrt(Math.max(0, upper*upper - along*along)));
       swingTo(A.upper, A.fore, _dir, w);
       swingTo(A.fore, A.hand, _dir.subVectors(wrist, A.fore.getWorldPosition(_a)), w);
-      relaxHand(A, .82 * w);
-      _dir.copy(Y).multiplyScalar(1 - .7 * drive).addScaledVector(_f, .78 * drive).addScaledVector(_l, -.19 * s);
-      swingTo(A.hand, A.knuckle, _dir, w);
-      // The shoulders move with the idle and loading clips. Follow the
-      // midpoint of the two posed palms, even at full elbow extension.
+      relaxHand(A, (.87 + .13 * smooth(t, .93, 1.18)) * w);
+      fingerAxis.multiplyScalar(s);
+      throwBasis.makeBasis(fingerAxis, palmBack, _dir.crossVectors(fingerAxis, palmBack));
+      A.hand.parent.getWorldQuaternion(_parentQ).invert();
+      _q.setFromRotationMatrix(throwBasis).multiply(A.bindHand).premultiply(_parentQ);
+      A.hand.quaternion.slerp(_q, w);
+      A.hand.updateMatrixWorld(true);
+      if (A.thumb && A.thumbTip) {
+        // Spread the thumbs down the back seam instead of folding them
+        // into the ball when the idle clip closes its fists.
+        _dir.copy(_l).multiplyScalar(-.61 * s).addScaledVector(_f, -.75 * up + .20 * ahead)
+          .addScaledVector(Y, .75 * ahead + .20 * up);
+        swingTo(A.thumb, A.thumbTip, _dir, 1 - smooth(t, 1, 1.35));
+      }
       if (action.ball) action.ball.addScaledVector(A.knuckle.getWorldPosition(_a), .5);
+    }
+    // The knuckles sit on the rear quarters. Recover the sphere centre
+    // from the chord between them, including any limit on arm extension.
+    if (action.ball) {
+      const depth = .074 - .045 * drive;
+      action.ball.addScaledVector(_f, depth * up).addScaledVector(Y, -depth * ahead);
     }
   }
 

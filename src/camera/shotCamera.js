@@ -569,7 +569,9 @@ export class ShotCamera {
     this.focus.copy(this.target);
 
     const profile = Math.atan2(-side * forwardZ, side * forwardX);
-    const azimuth = lerp(profile + 0.13 + 0.11 * lift, -0.53 - 0.19 * close, approach);
+    // Approach in profile so the live flame trail stays clear of the
+    // keeper's face and both gloves are visible through the contest.
+    const azimuth = lerp(profile + 0.13 + 0.11 * lift, -0.53 + .16 * close, approach);
     const pitch = lerp(0.18 - 0.10 * lift, 0.25 - 0.10 * close, chase);
     const fov = this.wide ? 36 : clamp(37 / cam.aspect, 39, 52);
     // An angled drive brings one end of the shot closer to the lens.
@@ -577,7 +579,7 @@ export class ShotCamera {
     const width = lerp(1.56, 1.24 + Math.min(5.70, gap * 0.50) + 0.36 * Math.abs(forwardZ), approach);
     const fit = width / (Math.tan(degToRad(fov / 2)) * cam.aspect);
     const pullBack = windup ? 1 - smoothstep(fire.age, 0, 0.61) : exit ? smoothstep(fire.age, 0.31, FIRE_OUTRO) : 0;
-    const dist = Math.max(lerp(6.30, 6.95 - 1.42 * close, chase), fit) + pullBack * 1.55;
+    const dist = Math.max(lerp(6.30, 6.95 - 2.31 * close, chase), fit) + pullBack * 1.55;
     // Orbit around the player at tight near-post angles. Clamping just
     // the eye's X coordinate would crop the foot and head on the wing.
     const maxAngle = Math.asin(clamp((fire.field.halfLength - side * this.target.x - 1.25) / (dist * Math.cos(pitch)), -1, 1));

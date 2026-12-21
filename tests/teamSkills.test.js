@@ -136,6 +136,86 @@ test('red CPU charges the actual carrier and offers a timed keeper counter durin
   assert.deepEqual(m.score, [0, 0]);
 });
 
+test('ordinary Fire Tornado saves hold the live ball before a parry, a diving graze or a breakthrough', async () => {
+  const { m, cpu, ball, skills, frame } = await setup('green');
+  const { fire } = skills;
+  const k = m.allyKeeper;
+  for (const fps of [20, 60]) for (const outcome of ['parry', 'graze', 'breakthrough']) {
+    m.reset();
+    m.clearPlay();
+    m.started = true;
+    cpu.place(-7, 0, -Math.PI / 2);
+    cpu.hasBall = true;
+    ball.pos.set(-7.47, ball.R, 0);
+    fire.energy = 1;
+    const rolls = [outcome === 'graze' ? .15 : .5, .46, outcome === 'breakthrough' ? 0 : .99];
+    fire.rng = () => rolls.shift() ?? .99;
+    let contacts = 0;
+    fire.onClash = kind => {
+      assert.equal(kind, 'glove');
+      contacts++;
+    };
+    const tick = key => frame(key, 1 / fps);
+    for (let i = 0; i < fps * 5 && !fire.choosing; i++) tick();
+    assert.ok(fire.choosing);
+    tick('ordinary');
+    for (let i = 0; i < fps && !fire.resisting; i++) tick();
+    assert.equal(contacts, 1);
+    assert.equal(fire.decision, 'ordinary');
+    const contact = ball.pos.clone();
+    const spin = fire.spin;
+    let held = 0;
+    while (fire.resisting && held < fps) {
+      assert.equal(k.state, 'resist');
+      assert.equal(ball.goalSide, 0);
+      assert.equal(ball.speed, 0);
+      assert.ok(contact.distanceTo(ball.pos) < .34);
+      if (fire.clash.age >= .25) {
+        assert.equal(k._rigState.mode, outcome === 'graze' ? 'dive' : 'brace');
+        for (const side of [-1, 1]) assert.ok(k.character.getHandPos(side).distanceTo(ball.pos) < .24);
+      }
+      held++;
+      tick();
+    }
+    assert.equal((held + 1) / fps, .4);
+    assert.ok(fire.spin > spin + 1);
+    assert.equal(contacts, 1);
+    assert.equal(k.state, 'knockback');
+    assert.equal(k.drivenBack, outcome === 'breakthrough');
+    if (outcome !== 'breakthrough') assert.equal(fire.impactKind, outcome);
+    assert.ok(ball.speed > 5);
+  }
+});
+
+test('a diving Sharky Shot save retains its pose through resistance and keeps the incoming speed for a graze', async () => {
+  const { m, skills, frame, ball } = await setup('yellow');
+  const { shot } = skills;
+  for (const lateral of [1, 1.8]) {
+    m.reset();
+    m.clearPlay();
+    m.started = true;
+    m.keeper.rng = () => .99;
+    shot.stage = 'flight';
+    ball.pos.set(10, ball.R, 0);
+    shot.origin.copy(ball.pos);
+    shot.dir.set(10, 0, lateral).normalize();
+    ball.launch(shot.dir.x, shot.dir.z, shot.speed, 0);
+    let held = 0;
+    for (let i = 0; i < 80 && shot.stage === 'flight'; i++) {
+      frame();
+      if (!shot.resisting) continue;
+      held++;
+      assert.equal(m.keeper._rigState.mode, 'dive');
+      assert.equal(ball.speed, 0);
+    }
+    assert.equal(held, 24);
+    assert.equal(m.keeper.state, 'knockback');
+    assert.equal(shot.clash.isFingertipGraze, lateral === 1.8);
+    if (shot.clash.isFingertipGraze) assert.ok(Math.abs(ball.speed - shot.clash.speed * .62) < 1e-6);
+    else assert.ok(ball.vel.x < 0);
+  }
+});
+
 test('manual throws land at a free point while the quick roll selects a teammate', async () => {
   const { m, ball } = await setup('yellow');
   for (const fps of [20, 30, 60]) {
@@ -211,7 +291,26 @@ test('5v5 touchline crossings keep rolling through the cut, then restart with bo
       assert.ok(gap > .09 && gap < .23, 'wrist distance ' + gap);
     }
     if (side > 0) assert.ok(m.request(camera, 'throw', {x: 0, y: -1}, .48));
-    for (let i = 0; i < fps * 2 && m.restart; i++) tick();
+    const root = r.taker.character.root;
+    const local = point => root.worldToLocal(point.clone());
+    const point = name => root.getObjectByName('DEF-' + name).getWorldPosition(ball.pos.clone());
+    let loaded = false;
+    for (let i = 0; i < fps * 2 && m.restart; i++) {
+      tick();
+      const center = local(ball.pos);
+      if (r.motion > .14 && r.motion < .23) {
+        assert.ok(center.z < -.16 && center.y > 1.66);
+        assert.ok(local(point('forearmL')).x > .26 && local(point('forearmR')).x < -.26);
+        loaded = true;
+      }
+      for (const suffix of ['L', 'R']) {
+        const finger = point('f_middle01' + suffix);
+        const thumb = point('thumb03' + suffix);
+        assert.ok(Math.abs(finger.distanceTo(ball.pos) - ball.R) < .037);
+        assert.ok(Math.abs(thumb.distanceTo(ball.pos) - ball.R) < .043);
+      }
+    }
+    assert.ok(loaded && local(ball.pos).z > .32);
     assert.equal(m.restart, null);
     assert.equal(m.lastTouch, side);
     assert.ok(ball.vel.z * side < -1);
@@ -242,15 +341,35 @@ test('crossing the end line wide awards a corner or goal kick and never a phanto
   }
 });
 
-test('5v5 freezes only travel for a single three-second keeper decision and preserves a live ball', async () => {
+test('ordinary shots arrive at full pace with no keeper prompt for any team', async () => {
+  for (const home of Object.keys(teams)) {
+    const { m, ball, frame, skills } = await setup(home);
+    m.clearPlay();
+    m.started = true;
+    m.lastTouch = -1;
+    ball.pos.set(-13, 1, 0);
+    ball.vel.set(-16, 1, 0);
+    for (let i = 0; i < 36; i++) {
+      frame();
+      assert.ok(!skills.choice.choosing && !skills.fire.choosing);
+      if (i === 11) assert.ok(ball.pos.x < -16);
+    }
+    assert.equal(skills.shield.casts, 0);
+  }
+});
+
+test('only the incoming Sharky Shot pauses for a single three-second keeper decision', async () => {
   const { m, ball, frame, skills } = await setup('red');
   for (const key of [null, 'ordinary', 'shield']) {
     m.reset();
     m.clearPlay();
     m.started = true;
     m.lastTouch = -1;
-    ball.pos.set(-13, 1, 0);
-    ball.vel.set(-16, 1, 0);
+    ball.pos.set(-13, ball.R, 0);
+    ball.vel.set(-38, 0, 0);
+    skills.shot.dir.set(-1, 0, 0);
+    skills.shot.origin.set(-8, ball.R, 0);
+    skills.shot.stage = 'flight';
     const start = ball.pos.clone(), velocity = ball.vel.clone();
     const q = ball.mesh.quaternion.clone(), t = m.allyKeeper.time;
     const n = key ? 25 : 180;

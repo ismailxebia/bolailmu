@@ -1181,6 +1181,12 @@ export function createKeeperRig({ root, model, clips }) {
         desiredCurl = style === 'mid_catch' ? 0.35 : parryPush > 0.1 ? -0.35 : -0.24;
       }
 
+      if (st.resistGrip && ballTarget) {
+        // Meet the drive without taking possession or pulling a diving
+        // keeper upright. Fingers close as pressure builds.
+        for (const A of arms) cupBall(A, ballTarget, 0, st.grip, st.resistGrip);
+        desiredCurl = .22 * st.grip;
+      }
       if (secure && ballTarget) {
         for (const A of arms) cupBall(A, ballTarget, 0, st.grip, smooth(0, .34, secure));
         desiredCurl = .32;

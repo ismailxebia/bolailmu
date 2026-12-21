@@ -514,12 +514,11 @@ export class FireTornado {
 
     this.burstPos.copy(contactPos);
     this.position.copy(contactPos);
-    b.pos.copy(contactPos);
     this.clash = {
       kind: 'glove',
       point: contactPos.clone(),
       age: 0,
-      duration: this.decision === 'ordinary' || allyKeeper.state === 'dive' ? 0 : 0.32,
+      duration: FIRE_CLASH_TIME,
       keeper: allyKeeper,
       through,
       isGraze,
@@ -527,14 +526,10 @@ export class FireTornado {
       radius: bestCap.r,
     };
 
-    if (this.clash.duration <= 0.02) {
-      this._resolveClash();
-    } else {
-      b.vel.set(0, 0, 0);
-      allyKeeper.vel.set(0, 0, 0);
-      allyKeeper.impactCD = 0.4;
-      this.onClash?.('glove', contactPos);
-    }
+    // Declining the shield skips only the wall. Keep the real contact
+    // on screen even when the shot will overpower a diving keeper.
+    allyKeeper.beginResistance(b, this.clash);
+    this.onClash?.('glove', contactPos);
     return true;
   }
 
@@ -564,6 +559,9 @@ export class FireTornado {
       return;
     }
 
+    // Release from the compressed glove position, never back at the
+    // initial sweep point from four tenths of a second earlier.
+    c.point.copy(b.pos);
     const k = c.keeper;
     const out = -k.side; // +1 for left keeper
     if (c.through) {
@@ -669,11 +667,14 @@ export class FireTornado {
       this.flightTime += realDt;
       if (this.clash) {
         this.clash.age += realDt;
-        // Vibrate & spin violently against the Water Shield or keeper gloves during clash!
         const p = this.clashPressure;
-        b.pos.copy(this.clash.ballCenter ?? this.clash.point);
-        b.pos.x += (Math.sin(this.clash.age * 70) * 0.03) * (1 - 0.3 * p);
-        b.pos.y += Math.cos(this.clash.age * 55) * 0.025;
+        // The keeper poses both gloves and ball together. Only the
+        // static shield needs its own impact displacement here.
+        if (this.clash.kind === 'steam') {
+          b.pos.copy(this.clash.ballCenter);
+          b.pos.x += (Math.sin(this.clash.age * 70) * 0.03) * (1 - 0.3 * p);
+          b.pos.y += Math.cos(this.clash.age * 55) * 0.025;
+        }
         b.vel.set(0, 0, 0);
         this._spinBall(realDt * lerp(14, 4, p));
         this.position.copy(b.pos);
@@ -681,7 +682,7 @@ export class FireTornado {
           this.clash.shield.impactPos.copy(this.clash.point);
           this.clash.shield.impactStrength = 1.45;
         }
-        if (this.clash.age >= this.clash.duration) {
+        if (this.clash.age >= this.clash.duration - 1e-8) {
           this._resolveClash();
         }
         return;

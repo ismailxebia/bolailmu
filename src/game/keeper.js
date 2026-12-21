@@ -731,6 +731,18 @@ export class Goalkeeper {
     }
   }
 
+  // All three ultimates have the same contact beat. Remember the pose
+  // *before* switching states so a flying save can never pop to a kneel.
+  beginResistance(ball, clash) {
+    clash.diving = this.state === 'dive';
+    clash.low = !clash.diving && clash.point.y < .53;
+    this._setState('resist');
+    ball.pos.copy(clash.point);
+    ball.impact = null; // Discard a later net hit from this same swept step.
+    ball.vel.set(0, 0, 0);
+    this.vel.set(0, 0, 0);
+  }
+
   _resolveShark(ball, shot) {
     const { through, sideBias, relSpeed, isFingertipGraze, radius } = shot.clash;
     shot.clash.releasedAt = shot.clash.age;
@@ -756,8 +768,8 @@ export class Goalkeeper {
       this.onImpact?.('ultimate_breakthrough', contactPos, relSpeed);
     } else if (isFingertipGraze) {
       // Ball blasts past/through stretched fingertips, losing power and deflecting slightly.
-      const sp = Math.hypot(ball.vel.x, ball.vel.z) * 0.62;
-      const baseAngle = Math.atan2(ball.vel.z, ball.vel.x);
+      const sp = shot.clash.speed * 0.62;
+      const baseAngle = shot.clash.angle;
       const deflect = (contactPos.z >= this.pos.z ? 1 : -1) * 0.18;
       ball.vel.set(Math.cos(baseAngle + deflect) * sp, 1.35, Math.sin(baseAngle + deflect) * sp);
       ball.pos.copy(contactPos).addScaledVector(shot.dir, ball.R * 0.8);
@@ -868,21 +880,16 @@ export class Goalkeeper {
       const lateralOffset = Math.abs(contactPos.z - this.pos.z);
       const isFingertipGraze = (bestCap.zone === 'glove' || bestCap.zone === 'arm') && this.state === 'dive' && lateralOffset > 0.58;
       const sideBias = bestCap.side !== 0 ? bestCap.side : (contactPos.z >= this.pos.z ? -1 : 1);
-      // One roll per real contact. Only a planted keeper can pin the drive.
+      // One roll per contact. Save the incoming tangent for a glancing
+      // deflection after the ball has been held still between the gloves.
       shot.clash = {
         point: contactPos.clone(), age: 0, releasedAt: null,
         through: this.rng() < shot.breakthroughChance,
+        speed: ball.speed, angle: Math.atan2(ball.vel.z, ball.vel.x),
         sideBias, relSpeed, isFingertipGraze, radius: bestCap.r,
       };
-      ball.pos.copy(contactPos);
-      if (this.state === 'dive' || contactPos.y > 0.5) {
-        this._resolveShark(ball, shot);
-      } else {
-        this._setState('resist');
-        ball.vel.set(0, 0, 0);
-        this.vel.set(0, 0, 0);
-        this.onImpact?.('ultimate_contact', contactPos, relSpeed);
-      }
+      this.beginResistance(ball, shot.clash);
+      this.onImpact?.('ultimate_contact', contactPos, relSpeed);
       return true;
     }
 
@@ -996,11 +1003,12 @@ export class Goalkeeper {
     }
 
     // 1. Check continuous ball <-> keeper contact right away (prevents 38 m/s tunneling).
+    const fireContact = fire?.clash?.keeper === this && fire.resisting;
     if (this.state === 'resist') {
-      if (!shot?.resisting) {
+      if (!fireContact && !shot?.resisting) {
         this.torsoPitch = this.torsoRoll = 0;
         this._setState('guard');
-      } else if (shot.pressure >= 1 - 1e-6) {
+      } else if (!fireContact && shot.pressure >= 1 - 1e-6) {
         this._resolveShark(ball, shot);
       }
     } else if (allowBallCollide) {
@@ -1061,25 +1069,29 @@ export class Goalkeeper {
     let gloveReach = 0;
     // 3. State machine update.
     if (this.state === 'resist') {
-      rigMode = 'knee_scoop';
-      scoop = 1;
-      const t = shot.pressure;
-      const { point, sideBias } = shot.clash;
+      const { dir, clash } = fireContact ? fire : shot;
+      const { point, sideBias, diving, low } = clash;
+      const t = fireContact ? fire.clashPressure : shot.pressure;
+      rigMode = diving ? 'dive' : low ? 'knee_scoop' : 'brace';
+      scoop = low ? 1 : 0;
+      gloveReach = !diving && !low ? 1 : 0;
       // Compress the last few centimetres into both gloves, then yield
       // under load. Keep the ball on the incoming line and outside the net.
-      const gap = this._tmp.subVectors(this.pos, point).dot(shot.dir);
-      const room = (this.field.halfLength - this.side * point.x) / Math.max(0.001, Math.abs(shot.dir.x));
-      const press = Math.min(Math.max(0, room), clamp(gap - 0.43, 0, 0.23) * smooth(0, 0.24, t)
-        + 0.075 * smooth(0.15, 1, t));
-      ball.pos.copy(point).addScaledVector(shot.dir, press);
-      ball.pos.y += 0.075 * smooth(0, 0.3, t) + 0.012 * Math.sin(28 * t);
-      ball.mesh.rotateOnWorldAxis(this._tmp.set(shot.dir.z, 0, -shot.dir.x), dt * (17 + 14 * t));
-      const yaw = Math.atan2(point.x - this.pos.x, point.z - this.pos.z);
-      this.yaw = wrap(this.yaw + clamp(wrap(yaw - this.yaw), -4 * dt, 4 * dt));
-      this.vel.copy(shot.dir).multiplyScalar(0.32 * smooth(0.3, 1, t));
+      const gap = this._tmp.subVectors(this.pos, point).dot(dir);
+      const room = (this.field.halfLength - this.side * point.x) / Math.max(.001, Math.abs(dir.x));
+      const press = Math.min(Math.max(0, room), clamp(gap - .43, 0, .23) * smooth(0, .24, t)
+        + .075 * smooth(.15, 1, t));
+      ball.pos.copy(point).addScaledVector(dir, press);
+      ball.pos.y = Math.max(ball.R, point.y + (low ? .075 * smooth(0, .3, t) : 0) + .012 * Math.sin(28 * t));
+      if (!fireContact) ball.mesh.rotateOnWorldAxis(this._tmp.set(dir.z, 0, -dir.x), dt * (17 + 14 * t));
+      if (!diving && gap > .1) {
+        const yaw = Math.atan2(point.x - this.pos.x, point.z - this.pos.z);
+        this.yaw = wrap(this.yaw + clamp(wrap(yaw - this.yaw), -4 * dt, 4 * dt));
+      }
+      this.vel.copy(dir).multiplyScalar(.32 * smooth(.3, 1, t));
       this.torsoPitch = 0.13 * Math.sin(t * Math.PI) - 0.12 * t;
       this.torsoRoll = sideBias * (0.058 * Math.sin(30 * t) + 0.08 * t);
-      this.grip = 0.28 + 0.66 * smooth(0, 0.45, t);
+      this.grip = lerp(diving && fireContact ? .85 : .28, .94, smooth(0, .45, t));
       this.hasHandTarget = true;
       handTarget = this.handTarget.copy(ball.pos);
     } else if (this.state === 'dive') {
@@ -1087,7 +1099,7 @@ export class Goalkeeper {
       handTarget = this.handTarget;
       moveTime = flightStep(this, dt);
       // Track ball in dive lane (clamped so outstretched arm sweeps right onto the shot).
-      if (!secured && !this.diveFloorHit && ball.pos.x * s < this.field.halfLength + 0.5) {
+      if (!secured && !fireFlight && !this.diveFloorHit && ball.pos.x * s < this.field.halfLength + 0.5) {
         const yMax = this.diveStyle === 'low_collapse' ? 0.56 : this.field.goalHeight;
         const minX = this.pos.x - (s > 0 ? 0.55 : 0.45);
         const maxX = this.pos.x + (s > 0 ? 0.45 : 0.55);
@@ -1451,6 +1463,15 @@ export class Goalkeeper {
           // A chest-height drive calls for two raised gloves, not a low scoop.
           handTarget = this.handTarget.set(pred.x, pred.y, pred.z);
           gloveReach = 1 - smooth(0.04, 0.25, pred.t);
+        } else if (fireFlight && pred.t < .24 && fire.decision !== 'accepted') {
+          // The keeper already read this lane during the decision. Push
+          // off on the first live frame, even for a shot beyond reach.
+          this._startDive(pred, false, ball.speed);
+          // Meet the high volley on a diagonal. A fully horizontal
+          // collapse would lower both shoulders below its flight.
+          this.bodyRoll = -this.diveSide * clamp(.62 + .22 * absDz + .45 * (1.3 - pred.y), .58, 1.22);
+          this.handTarget.x = this.pos.x - s * .36;
+          this.grip = 0;
         } else if (!isSharkFlight && absDz <= .56 && pred.y < 1.42 && pred.t <= .34) {
           // Set at the actual glove plane. Low drives get a knee barrier,
           // while waist/chest shots draw both hands together before contact.
@@ -1576,6 +1597,8 @@ export class Goalkeeper {
     // Let the catch retain the incoming reach as the elbows cushion the ball.
     this.catchReach = rigMode === 'gather' ? this.catchReach * Math.exp(-dt * 9) : gloveReach;
     rs.gloveReach = this.catchReach;
+    rs.resistGrip = this.state === 'resist' && !scoop ? this.grip
+      : fireFlight && rigMode === 'dive' ? smooth(0, .095, this.stateTime) : 0;
     rs.cushion = rigMode === 'gather' ? Math.sin(Math.PI * clamp(this.stateTime / .36, 0, 1)) : 0;
     rs.handTarget = handTarget;
     rs.throwPhase = throwPhase;

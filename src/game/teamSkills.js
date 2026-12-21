@@ -69,8 +69,8 @@ export class TeamSkills {
     return this.canCast && this.captain && this.match.defending && !this.match.team[0].defending;
   }
 
-  // A shot can only offer one choice. A pass, shield cooldown or a
-  // keeper already in flight never interrupts play to ask for a save.
+  // Only the visiting captain's ground ultimate uses this prompt.
+  // Fire Tornado owns its own decision clock. Regular shots stay live.
   readShot(elapsed, activate, decline) {
     const { match: m, choice, shield, shot, fire } = this;
     const { ball, allyKeeper: k } = m;
@@ -87,14 +87,16 @@ export class TeamSkills {
       }
       return;
     }
-    if (m.owner || ball.vel.x >= 0 || m.lastTouch !== -1) this.declined = false;
-    const shark = this.red && shot.stage === 'flight' && !shot.clash;
-    if (!m.full || this.declined || fire.active || (!shark && this.striking) || m.owner || m.flight
+    if (!this.red || shot.stage !== 'flight') {
+      this.declined = false;
+      return;
+    }
+    if (!m.full || this.declined || shot.clash || fire.active || m.owner || m.flight
         || m.lastTouch !== -1 || !shield.available || ball.vel.x > -8.5 || this.defense.casting
         || (k.state !== 'guard' && k.state !== 'brace' && k.state !== 'knee_scoop')) return;
     const gap = ball.pos.x + ball.goal.halfLength;
     if (gap > 7.6 || gap < SHIELD_OFFSET + SHIELD_CURVE + ball.R + .2) return;
-    const pred = k._predictGoalCross(ball, shark, shot);
+    const pred = k._predictGoalCross(ball, true, shot);
     if (!pred || Math.abs(pred.z) > k.field.goalHalfWidth || pred.y > k.field.goalHeight) return;
     choice.choosing = true;
     choice.remaining = FIRE_REACTION_TIME;

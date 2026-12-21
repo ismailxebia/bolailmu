@@ -418,6 +418,7 @@ async function playShot(map, { dt = 1 / 60, choice, cooldown = 0, wing = 0, cine
   let frames = 0;
   let distance = 0;
   let spin = 0;
+  let resistTime = 0;
   for (let i = 0; i < 10 / dt && fire.attacking; i++) {
     shield.tick(dt);
     const accept = fire.decision === 'pending' || (choice === 'late' && fire.remaining < dt * 2.1);
@@ -434,6 +435,7 @@ async function playShot(map, { dt = 1 / 60, choice, cooldown = 0, wing = 0, cine
     if (shield.casting) shield.castStep(dt, ball);
     else allyKeeper.update(step, ball, opponent.player, null, prev, fire);
     if (!held) fire.collideKeeper(allyKeeper, prev);
+    if (fire.clash?.kind === 'glove') resistTime += dt;
     fire.update(dt, step);
     if (fire.choosing) {
       if (!frames) {
@@ -446,6 +448,8 @@ async function playShot(map, { dt = 1 / 60, choice, cooldown = 0, wing = 0, cine
       frames++;
     }
   }
+  if (fire.decision === 'ordinary') assert.ok(Math.abs(resistTime - .4) < 1e-6);
+  else assert.equal(resistTime, 0);
   return { fire, shield, duration: frames * dt, distance, spin };
 }
 

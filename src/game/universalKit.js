@@ -69,27 +69,7 @@ vec3 footballKit(vec3 p, vec3 skin) {
     if (uSmile > 0.001 && isKeeper < .5 && z > 0.092 && abs(p.x) < 0.048 && y > 1.584 && y < 1.635) {
       // Subtle happy cheek flush during goal celebrations (linear color space).
       float cheek = 1.0 - smoothstep(0.0, 0.022, length(vec2(abs(p.x) - 0.032, (y - 1.617) * 1.4)));
-      vec3 c = mix(skin, vec3(0.66, 0.16, 0.13), cheek * 0.24 * uSmile);
-      // Erase the neutral flat mouth line with sampled linear lower-face skin tone.
-      float u = p.x / 0.0245;
-      float patchMask = (1.0 - smoothstep(0.85, 1.32, abs(u))) * smoothstep(1.586, 1.592, y) * (1.0 - smoothstep(1.608, 1.613, y));
-      vec3 baseCheek = diffuse * vec3(0.34, 0.165, 0.082);
-      c = mix(c, mix(skin, baseCheek, 0.72), patchMask * 0.90 * uSmile);
-      // Draw a joyful open D-shaped smile curving upward at the corners.
-      float yTop = 1.6058 + 0.0040 * u * u;
-      float yBot = 1.5930 + 0.0168 * u * u;
-      float inX = 1.0 - smoothstep(0.88, 1.04, abs(u));
-      float inOpen = inX * smoothstep(yBot - 0.0008, yBot + 0.0012, y) * (1.0 - smoothstep(yTop - 0.0010, yTop + 0.0008, y));
-      float inLip = inX * smoothstep(yBot - 0.0028, yBot - 0.0002, y) * (1.0 - smoothstep(yTop + 0.0002, yTop + 0.0024, y));
-      vec3 lipCol = vec3(0.36, 0.095, 0.082);
-      vec3 mouthCol = vec3(0.08, 0.014, 0.018);
-      float tongue = (1.0 - smoothstep(yBot + 0.0010, yBot + 0.0048, y)) * (1.0 - smoothstep(0.0, 0.65, abs(u)));
-      mouthCol = mix(mouthCol, vec3(0.50, 0.095, 0.105), tongue * 0.88);
-      float teeth = smoothstep(yTop - 0.0044, yTop - 0.0022, y) * (1.0 - smoothstep(0.72, 0.90, abs(u)));
-      mouthCol = mix(mouthCol, vec3(0.92, 0.90, 0.86), teeth * 0.96);
-      c = mix(c, lipCol, inLip * 0.72 * uSmile);
-      c = mix(c, mouthCol, inOpen * uSmile);
-      return c;
+      return mix(skin, vec3(0.66, 0.16, 0.13), cheek * 0.24 * uSmile);
     }
     return skin;
   }
@@ -232,8 +212,18 @@ function applyKitShader(material, role = 'player', number = 0) {
     shader.uniforms.isPartner = { value: role === 'partner' || role === 'rivalPartner' ? 1 : 0 };
     shader.uniforms.uSmile = material.userData.uSmile;
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vKit;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvKit = position;');
+      .replace('#include <common>', '#include <common>\nvarying vec3 vKit;\nuniform float uSmile;')
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+        vKit = position;
+        // Lift the actual lip corners around the Universal mesh's mouth seam.
+        // Keep the upper lip, lower lip and recessed inner faces together.
+        if (uSmile > 0.001 && position.z > .08 && abs(position.y - 1.592) < .03) {
+          float x = abs(position.x);
+          float corner = smoothstep(.003, .027, x) * (1. - smoothstep(.027, .051, x));
+          float smile = corner * (1. - smoothstep(.005, .023, abs(position.y - 1.592))) * uSmile;
+          transformed.y += .0065 * smile;
+          transformed.x += sign(position.x) * .003 * smile;
+        }`);
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', '#include <common>\n' + kitShader)
       .replace('#include <lights_physical_fragment>', `#include <lights_physical_fragment>
