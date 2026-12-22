@@ -39,7 +39,7 @@ uniform float uMix;
 uniform float uNight;
 uniform mat4 uViewToWorld;
 uniform vec4 uContacts[CONTACT_COUNT]; // xy ground position, inverse radius, contact weight
-uniform vec4 uCoolBounce, uWarmBounce;
+uniform vec4 uCoolBounce, uWarmBounce, uHush;
 uniform float uVenom;
 uniform sampler2D uCloudNoise;
 uniform float uTime;
@@ -129,7 +129,8 @@ void main() {
     line = e * purity(tag) * step(1.5, same) * (1.0 - smoothstep(120.0, 280.0, zc)) * clear;
     // A rolling ball and the centre mark can be nearly coplanar. Keep a
     // fine silhouette even when the depth threshold misses the boundary.
-    if (abs(tag - ${0.5 + BALL_ID / TAG_STEP}) < 0.4 / STEPS && same < 3.5)
+    if (abs(tag - ${0.5 + BALL_ID / TAG_STEP}) < 0.4 / STEPS && same < 3.5
+      && min(min(zl, zr), min(zd, zu)) > -0.012) // not where a drop of water lies over it
       col = mix(col, vec3(0.016, 0.022, 0.047), 0.84);
   }
   bool actor = tag >= ${0.5 + (ACTOR_ID - 0.4) / TAG_STEP} && isSolid(tag);
@@ -185,6 +186,14 @@ void main() {
     col += uSunColor * shafts * (1. - 0.75 * far) * smoothstep(1., 8., zc);
   }
 
+  // The pitch sinks back around a cast. Flames are brighter than the day,
+  // so they and whoever stands in their light keep their colour.
+  if (uHush.w > 0.) {
+    float away = smoothstep(1.3, 7.5, distance(world, uHush.xyz));
+    float own = smoothstep(0.82, 1.35, max(col.r, max(col.g, col.b)) - 0.8 * min(col.r, min(col.g, col.b)));
+    col *= mix(vec3(1.), vec3(0.50, 0.49, 0.62), uHush.w * away * (1. - own));
+  }
+
   gl_FragColor = vec4(mix(c0.rgb, col, uMix), 1.0);
 #ifdef DEBUG_TAGS
   gl_FragColor = vec4(isSolid(tag) ? vec3(fract(tag * 9.7), fract(tag * 23.3), fract(tag * 41.1)) * purity(tag) : vec3(tag > 0.9 ? 0.15 : 0.0), 1.0);
@@ -221,6 +230,7 @@ export class AnimePass extends Pass {
       uWarmBounce: shared.uWarmBounce,
       uVenom: shared.uVenom,
       uCoolBounce: shared.uCoolBounce,
+      uHush: shared.uHush,
       uCloudNoise: shared.uNoise,
       uTime: shared.uTime,
     };

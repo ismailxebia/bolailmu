@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { curve } from '../core/curve.js';
 import { closestSegments } from './contacts.js';
 import { SHIELD_CURVE, SHIELD_ERUPT, SHIELD_OFFSET, SHIELD_RISE, SHIELD_SPAN, SHIELD_THICKNESS } from './waterShield.js';
 
@@ -11,10 +12,28 @@ const wrap = (a) => {
   return a - Math.PI;
 };
 
-// Weighty, readable cinematic timings (real seconds) for Fire Tornado on either side.
-export const FIRE_SETTLE = 1.63;
-export const FIRE_HIT = 1.90;
-export const FIRE_ANIM_END = 2.65;
+// The cast on the real-time clock (seconds): he traps the ball, breathes in,
+// coils, explodes off the grass, hangs at the top and whips through it.
+export const FIRE_COIL = 0.92; // deepest point of the crouch
+export const FIRE_LEAP = 1.04; // the boot leaves the ground
+export const FIRE_SETTLE = 1.84; // the ball hangs on its mark, the scissor opens
+export const FIRE_HIT = 2.08;
+export const FIRE_STOP = 0.07; // boot and ball stay locked in the blow
+export const FIRE_ANIM_END = 3.10;
+// The pose has its own clock. Negative time is the trap and the breath, 0.23
+// the coil, 0.40 toe-off, 1.39 the apex and 1.90 the calibrated contact. It
+// runs quickly off the ground, slows at the top and snaps into the strike.
+export const POSE_SETTLE = 1.63;
+export const POSE_HIT = 1.90;
+const POSE_END = 2.98;
+export const castPose = curve([
+  [0, -0.60], [0.30, -0.29], [0.64, 0.0], [0.86, 0.205], [FIRE_COIL, 0.232], [FIRE_LEAP, 0.41], [1.20, 0.74],
+  [1.38, 1.12], [1.54, 1.39], [FIRE_SETTLE, POSE_SETTLE], [1.915, 1.675],
+  [FIRE_HIT, POSE_HIT], [FIRE_HIT + FIRE_STOP, POSE_HIT], [2.30, 2.09], [2.55, 2.40], [2.70, 2.55], [FIRE_ANIM_END, POSE_END],
+]);
+// One full turn. He leaves the ground slowly, spins fastest while the limbs
+// are pulled in and slows again as they open for the kick.
+const castTurn = curve([[0.30, 0], [0.42, 0.035], [0.62, 0.20], [0.92, 0.56], [1.20, 0.835], [1.45, 0.96], [1.72, 1]]);
 export const FIRE_SPEED = 38; // m/s at the instep
 export const FIRE_RANGE = 28;
 export const FIRE_OUTRO = 1.10;
@@ -25,6 +44,7 @@ export const FIRE_RESIDUAL = 5;
 export const FIRE_CHAR = 5;
 const REACTION_RANGE = 6.8;
 const BOOT_CLEARANCE = 0.50;
+const FEET_REACH = 0.56; // the ball in front of the hips before the scoop
 const WALL_FRONT = SHIELD_OFFSET + SHIELD_CURVE + SHIELD_THICKNESS * 0.5;
 const FULL_DRIBBLE_DIST = 8.5;
 
@@ -45,6 +65,8 @@ export class FireTornado {
 
     this.runIn = new THREE.Vector3();
     this.gatherPos = new THREE.Vector3();
+    this.rollIn = new THREE.Vector3();
+    this.plant = new THREE.Vector3();
     this.volleyMark = new THREE.Vector3();
     this.thigh = new THREE.Vector3();
     this.origin = new THREE.Vector3();
@@ -148,8 +170,8 @@ export class FireTornado {
   }
 
   get cutIn() {
-    if (this.stage !== 'windup' || !this.cinematic || this.animTime < 0.16 || this.animTime > 1.45) return -1;
-    return (this.animTime - 0.16) / 1.29;
+    if (this.stage !== 'windup' || !this.cinematic || this.animTime < 0.12 || this.animTime > 1.36) return -1;
+    return (this.animTime - 0.12) / 1.24;
   }
 
   get ready() {
@@ -233,8 +255,11 @@ export class FireTornado {
   _flightRate() {
     // Accelerate continuously out of the impact frame. The separate
     // keeper decision clock still guards the full three-second choice.
-    return 0.34 + 0.41 * smoothstep(this.flightTime, 0, 0.32)
-      + 0.25 * smoothstep(this.flightTime, 0.32, 0.78);
+    // Boot and ball stay together for a beat first, so the blow has weight.
+    // The ball parts first. The boot must never run into it at a low frame rate.
+    if (this.animating && this.flightTime < FIRE_STOP && this.animTime - FIRE_HIT < FIRE_STOP * 0.65) return 0.02;
+    const t = Math.max(0, this.flightTime - FIRE_STOP * 0.65);
+    return 0.34 + 0.41 * smoothstep(t, 0, 0.32) + 0.25 * smoothstep(t, 0.32, 0.78);
   }
 
   get rate() {
@@ -289,9 +314,15 @@ export class FireTornado {
     this.strikeAimZ = clamp(corner, -this.field.goalHalfWidth + 0.5, this.field.goalHalfWidth - 0.5);
     this.target.set(this.side * this.field.halfLength, 1.05 + this.rng() * 0.48, this.strikeAimZ);
 
+    // The ball rolls on until the sole comes down on it.
     this.gatherPos.copy(this.ball.pos);
-    // Preserve the final fraction of the dribbling stride while braking.
-    this.runIn.copy(opp.vel).setY(0).multiplyScalar(0.065).clampLength(0, 0.26);
+    this.rollIn.copy(this.ball.vel).setY(0).multiplyScalar(0.075).clampLength(0, 0.34);
+    // Preserve the final stride of the dribble while braking, and finish
+    // it within reach of the ball.
+    this.runIn.copy(opp.vel).setY(0).multiplyScalar(0.085).clampLength(0, 0.36);
+    this.launchPos.copy(this.gatherPos).add(this.rollIn).sub(opp.pos).sub(this.runIn).setY(0);
+    const reach = this.launchPos.length();
+    if (reach > 0.72) this.runIn.addScaledVector(this.launchPos, Math.min(0.76, reach - 0.72) / reach);
     this.launchPos.copy(opp.pos).setY(0).add(this.runIn);
     const dx = this.target.x - this.launchPos.x;
     const dz = this.target.z - this.launchPos.z;
@@ -338,48 +369,57 @@ export class FireTornado {
     this.animTime = Math.min(FIRE_ANIM_END, prev + realDt);
     const hit = prev < FIRE_HIT && this.animTime >= FIRE_HIT - 1e-8;
     if (hit) this.animTime = FIRE_HIT;
-    const t = this.animTime;
-    const phase = clamp(t / FIRE_ANIM_END, 0, 1);
+    const t = castPose(this.animTime);
+    const before = castPose(prev);
+    const phase = clamp(this.animTime / FIRE_ANIM_END, 0, 1);
 
     // Line up on the ground. The take-off always makes one full turn,
     // independent of the initial dribbling direction and the ±PI seam.
-    const align = smoothstep(t, 0, 0.42);
-    const turn = smoothstep(t, 0.40, 1.73);
+    const align = smoothstep(t, -0.60, -0.06);
     const alignedYaw = this.startYaw + wrap(this.targetYaw - this.startYaw) * align;
-    this.actor.yaw = alignedYaw + 2 * Math.PI * turn;
+    // The leg carries the hips on past the ball before he comes down.
+    this.actor.yaw = alignedYaw + 2 * Math.PI * castTurn(t) + 0.46 * smoothstep(t, POSE_HIT + 0.02, 2.34);
     opp.character.root.rotation.y = this.actor.yaw;
-    const brake = Math.max(0, 1 - t / 0.26);
+    const brake = Math.max(0, 1 - this.animTime / 0.36);
     opp.pos.copy(this.launchPos).addScaledVector(this.runIn, -(brake ** 3))
       .addScaledVector(this.dir, 0.345 * smoothstep(t, 0.34, 2.24));
     opp.vel.multiplyScalar(Math.exp(-realDt * 10));
     this.actor.speedF = 0;
 
-    const weight = smoothstep(t, 0, 0.16) * (1 - smoothstep(t, 2.49, FIRE_ANIM_END));
+    const weight = smoothstep(this.animTime, 0, 0.24) * (1 - smoothstep(t, 2.66, POSE_END));
     // Clear stale locomotion foot locks while the pose is fully airborne.
     // Resetting after the landing would move both feet on the final frame.
-    if (prev < 2.20 && t >= 2.20) opp.character.snapFeet();
-    this._st.speed = this.runIn.length() * 15 * brake * brake;
-    this._st.action = { type: 'fire_tornado', phase, time: t, hitTime: FIRE_HIT, weight };
+    if (before < 2.20 && t >= 2.20) opp.character.snapFeet();
+    this._st.speed = this.runIn.length() * 8 * brake * brake;
+    // The braking boot comes down where he will stand and stays there
+    // while the body arrives over it.
+    this.plant.copy(this.launchPos).addScaledVector(this.dir, 0.04);
+    this.plant.x += this.dir.z * 0.16;
+    this.plant.z -= this.dir.x * 0.16;
+    const goal = wrap(this.targetYaw - this.actor.yaw);
+    if (this.stage === 'windup' && t < 0.30) this._gatherBall(t);
+    this._st.action = { type: 'fire_tornado', phase, time: t, hitTime: POSE_HIT, weight, plant: this.plant, ball: this.ball.pos, goal };
     opp.character.update(realDt, this._st);
 
     if (this.stage === 'windup') {
       // Follow the turning thigh in the horizontal plane only. The jump
       // peaks above the strike, so the ball needs its own shallow arc.
       const b = this.ball;
-      const loft = smoothstep(t, 0.28, 0.69);
-      const release = smoothstep(t, 1.40, FIRE_SETTLE);
-      if (t < FIRE_SETTLE) {
+      const loft = smoothstep(t, 0.28, 0.76);
+      const release = smoothstep(t, 1.36, POSE_SETTLE);
+      if (t < 0.30) {
+        // still on the grass, under the sole
+      } else if (t < POSE_SETTLE) {
         const thigh = opp.character.getThighCenter(-1, this.thigh);
         const yaw = this.actor.yaw;
         const sx = Math.sin(yaw), sz = Math.cos(yaw);
         // Keep the rising ball just beyond the scooping toe at takeoff.
-        const reach = 0.56 + 0.105 * smoothstep(t, 0.21, 0.35);
+        const reach = FEET_REACH + 0.105 * smoothstep(t, 0.24, 0.36);
         b.pos.set(opp.pos.x + sx * reach - sz * 0.17, b.R, opp.pos.z + sz * reach + sx * 0.17);
         thigh.x += sx * 0.48;
         thigh.z += sz * 0.48;
-        thigh.y = this.volleyMark.y + 0.10 * (1 - smoothstep(t, 0.76, FIRE_SETTLE));
+        thigh.y = this.volleyMark.y + 0.05 * (1 - smoothstep(t, 0.76, POSE_SETTLE));
         b.pos.lerp(thigh, loft);
-        b.pos.lerp(this.gatherPos, 1 - smoothstep(t, 0, 0.29));
         // Pass outside the leading left shin before settling on the right.
         b.pos.x += (this.volleyMark.x - b.pos.x) * release;
         b.pos.z += (this.volleyMark.z - b.pos.z) * release;
@@ -392,16 +432,27 @@ export class FireTornado {
       }
       b.vel.set(0, 0, 0);
       b.impact = null;
-      this._spinBall(realDt * (2 + 5 * loft + 7 * release));
+      this._spinBall(realDt * (2 + 9 * loft + 6 * release));
       this.position.copy(b.pos);
       if (hit) this._launchBall();
     }
     if (this.animTime >= FIRE_ANIM_END - 1e-8) {
       this.animTime = -1;
-      this.actor.yaw = this.targetYaw;
-      opp.character.root.rotation.y = this.targetYaw;
       if (opp.state === 'fire_tornado') opp.state = 'return';
     }
+  }
+
+  // Until the scoop the ball only goes where a boot takes it: it rolls into
+  // the sole, then the sole draws it in front of the hips.
+  _gatherBall(t) {
+    const b = this.ball;
+    const roll = 1 - (1 - clamp(this.animTime / 0.24, 0, 1)) ** 2;
+    b.pos.copy(this.gatherPos).addScaledVector(this.rollIn, roll);
+    const drag = smoothstep(t, -0.32, -0.06);
+    const reach = FEET_REACH + 0.105 * smoothstep(t, 0.24, 0.36);
+    b.pos.x += (this.launchPos.x + this.dir.x * reach - this.dir.z * 0.17 - b.pos.x) * drag;
+    b.pos.z += (this.launchPos.z + this.dir.z * reach + this.dir.x * 0.17 - b.pos.z) * drag;
+    b.pos.y = b.R;
   }
 
   // This is an airborne topspin strike. Rolling at speed / radius would

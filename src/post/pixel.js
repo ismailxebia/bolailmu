@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
+import { WaterPass } from './water.js';
 
 // David Holland, https://www.davidhol.land/articles/3d-pixel-art-rendering/
 // Keep perspective for the match and cutscenes. Stabilize the plane through
@@ -192,6 +193,8 @@ export function createPixelRenderer(renderer, scene, camera, quality, env, share
   const target = new THREE.WebGLRenderTarget(1, 1, {
     ...opts, type, depthBuffer: true, depthTexture: new THREE.DepthTexture(1, 1),
   });
+  const flooded = target.clone(); // the same picture with the water in it
+  const water = new WaterPass(camera, quality, shared, type);
   const normals = new THREE.WebGLRenderTarget(1, 1, opts);
   const pixels = new THREE.WebGLRenderTarget(1, 1, opts);
   const s = env.state;
@@ -225,7 +228,7 @@ export function createPixelRenderer(renderer, scene, camera, quality, env, share
   function setSize() {
     renderer.getDrawingBufferSize(output);
     grid = pixelGrid(output.x, output.y);
-    for (const buffer of [target, normals, pixels]) buffer.setSize(grid.width, grid.height);
+    for (const buffer of [target, flooded, normals, pixels]) buffer.setSize(grid.width, grid.height);
     u.uStep.value.set(1 / grid.width, 1 / grid.height);
     u.uScale.value = grid.scale;
   }
@@ -245,6 +248,10 @@ export function createPixelRenderer(renderer, scene, camera, quality, env, share
         snapView(camera, focus, grid, output, u.uOffset.value);
         renderer.setRenderTarget(target);
         renderer.render(scene, camera);
+        const wet = water.active;
+        if (wet) water.render(renderer, flooded, target);
+        u.tScene.value = (wet ? flooded : target).texture;
+        u.tDepth.value = (wet ? flooded : target).depthTexture;
         u.uSunView.value.copy(s.sunDir).transformDirection(camera.matrixWorldInverse);
         u.uNight.value = s.night;
         u.uSaturation.value = s.saturation;
@@ -266,7 +273,7 @@ export function createPixelRenderer(renderer, scene, camera, quality, env, share
       }
     },
     dispose() {
-      for (const resource of [target, normals, pixels, normalMat, paint, present, quad]) resource.dispose();
+      for (const resource of [target, flooded, water, normals, pixels, normalMat, paint, present, quad]) resource.dispose();
     },
   };
 }

@@ -7,7 +7,7 @@ uniform float uNight, uTime, uVortexW, uFocus, uFlightW, uTailLen;
 uniform float uBurstAge, uSteam, uClashPressure, uDeflectFade;
 uniform vec3 uBurstPos, uDeflectDir, uLaunchPos, uBallPos, uOrigin;
 uniform vec4 uScorch, uWind;
-uniform float uSpin, uAfter;
+uniform float uSpin, uAfter, uRise, uTwist, uIgnite, uImpact;
 const float PI = 3.14159265;
 const float TAU = 6.2831853;
 
@@ -46,12 +46,14 @@ void main() {
   vUv = uv;
   vSeed = seed;
   float gather = uFocus * smoothstep(0.02, 0.90, h);
-  float curl = 5.2 + 1.45 * seed;
-  float a = id * 2.40 + uTime * 4.5 - curl * h + 0.23 * sin(h * 12.0 - uTime * 4.0 + id);
-  float radius = 0.69 + 0.48 * h + 0.42 * seed + 0.13 * sin(8.0*h - id + uTime*3.0);
+  // The fire turns with him. It lies low and is drawn in towards the boots
+  // while he crouches, then the leap pulls it up into a column.
+  float curl = 6.1 + 1.7 * seed;
+  float a = id * 2.40 + uTwist * (0.86 + 0.24 * seed) - curl * h * mix(0.62, 1.0, uRise) + 0.20 * sin(h * 11.0 - uTime * 4.0 + id);
+  float radius = mix(1.22 - 0.42 * h, 0.58 + 0.46 * h, uRise) + 0.30 * seed + 0.09 * sin(8.0*h - id + uTime*3.0);
   vec3 radial = vec3(sin(a),0.0,cos(a));
-  vec3 p = radial * (radius + 0.24 * w);
-  p.y = 0.06 + h * (2.25 + seed * 1.25) + w * (0.48 + 0.40 * h);
+  vec3 p = radial * (radius + 0.12 * w);
+  p.y = 0.05 + h * (2.15 + seed * 1.15) * mix(0.16, 1.0, uRise) + w * (0.17 + 0.25 * h) * mix(0.55, 1.0, uRise);
   // Wind the vortex into the ball just before contact. Keep its base
   // attached to the field as the last tongues burn out.
   p = mix(p, (uOrigin - uLaunchPos) + 0.19 * radial, gather);
@@ -69,17 +71,101 @@ void main() {
   float h = vUv.x;
   float w = vUv.y * 2.0 - 1.0;
   vec3 f = flow(vec2(h * 1.48 + vSeed, w * 0.28 + vSeed), 0.94);
-  float spine = w + 0.80 * f.y + 0.10 * sin(h * 15.0 - 8.0 * uTime);
-  float body = 0.71 - abs(spine) - 0.46 * h + f.x * 1.46 + f.z * 0.51;
+  float spine = w + 0.56 * f.y + 0.09 * sin(h * 15.0 - 8.0 * uTime);
+  float body = 0.60 - abs(spine) - 0.36 * h + f.x * 1.46 + f.z * 0.51;
   float front = smoothstep(0.12, 0.80, vFront) * smoothstep(0.28, 0.87, vWorld.y);
-  float edge = 1.0 - smoothstep(0.80, 1.0, abs(w));
-  float tip = 1.0 - smoothstep(0.68, 1.0, h);
+  float edge = 1.0 - smoothstep(0.58, 1.0, abs(w));
+  float tip = 1.0 - smoothstep(0.62, 1.0, h + 0.3 * f.x);
   float alpha = edge * tip * smoothstep(0.0, 0.09, h) * smoothstep(-0.09, 0.055, body);
   alpha *= (1.0 - front * 0.94) * uVortexW * revealBall(vWorld);
   if (alpha < 0.015 || vWorld.y < 0.0) discard;
   float core = smoothstep(0.12, 0.56, body) * (1.0 - h * 0.55);
   float heat = 0.12 + core * 0.70 + 0.35 * f.z;
   gl_FragColor = vec4(firePalette(heat), alpha * 0.94);
+}
+`;
+
+// The flame the ball draws through the air. It hangs on the path the ball
+// really took round him and lifts off it as it cools.
+export const PATH_POINTS = 24;
+export const helixVertex = common + /* glsl */ `
+uniform vec3 uPath[${PATH_POINTS}];
+varying vec2 vUv;
+varying vec3 vWorld;
+varying float vSeed;
+void main() {
+  float id = float(gl_InstanceID);
+  float k = uv.x;
+  float w = uv.y * 2.0 - 1.0;
+  float f = k * ${(PATH_POINTS - 1).toFixed(1)};
+  int i = int(min(f, ${(PATH_POINTS - 2).toFixed(1)}));
+  vec3 p0 = uPath[i], p1 = uPath[i + 1];
+  vec3 p = mix(p0, p1, f - float(i));
+  vec3 along = p0 - p1 + vec3(0.0, 0.0001, 0.0);
+  vec3 axis = normalize(mix(normalize(cross(normalize(along), normalize(cameraPosition - p)) + vec3(0.0,0.0001,0.0)), vec3(0.0,1.0,0.0), 0.35));
+  float width = (0.13 + 0.17 * sin(PI * min(1.0, k * 1.25))) * (1.0 - 0.35 * id);
+  float flick = sin(k * 13.0 - uTime * 11.0 + id * 2.6);
+  p += axis * (w * width + flick * 0.075 * k + (id - 0.5) * 0.10 * k);
+  p.y += (0.34 + 0.22 * id) * k * k;
+  vUv = uv;
+  vSeed = 0.31 + 0.43 * id;
+  vWorld = p;
+  gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
+}
+`;
+export const helixFragment = common + /* glsl */ `
+uniform float uPathW;
+varying vec2 vUv;
+varying vec3 vWorld;
+varying float vSeed;
+void main() {
+  float k = vUv.x;
+  float w = vUv.y * 2.0 - 1.0;
+  vec3 f = flow(vec2(k * 2.1 + vSeed, w * 0.33 + vSeed), 1.5);
+  float body = 0.86 - abs(w + f.z * (0.7 + k)) + f.x * (1.1 + 1.2 * k) - k * 0.94;
+  float alpha = smoothstep(-0.12, 0.14, body) * (1.0 - smoothstep(0.62, 1.0, abs(w))) * (1.0 - smoothstep(0.66, 1.0, k + 0.4 * f.y));
+  alpha *= revealBall(vWorld) * uPathW;
+  if (alpha < 0.015) discard;
+  float heat = 0.20 + body * 0.62 + f.y * 0.8 - k * 0.20;
+  gl_FragColor = vec4(firePalette(heat), alpha * 0.92);
+}
+`;
+
+// One wave of pressure: flat over the grass as he leaves it, upright
+// across the line of the shot as the boot goes through the ball.
+export const shockVertex = common + /* glsl */ `
+uniform vec3 uShockPos, uShockDir;
+uniform vec2 uShock; // progress, final radius
+varying vec2 vDisk;
+void main() {
+  vDisk = position.xy * 2.0;
+  vec3 n = normalize(uShockDir);
+  vec3 u = normalize(cross(n, abs(n.y) > 0.8 ? vec3(1.0,0.0,0.0) : vec3(0.0,1.0,0.0)));
+  vec3 v = cross(n, u);
+  float r = uShock.y * (0.12 + 0.88 * (1.0 - pow(1.0 - uShock.x, 2.6)));
+  vec3 p = uShockPos + (u * vDisk.x + v * vDisk.y) * r;
+  gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
+}
+`;
+export const shockFragment = common + /* glsl */ `
+uniform vec2 uShock;
+varying vec2 vDisk;
+void main() {
+  float r = length(vDisk);
+  if (r > 1.0) discard;
+  float t = uShock.x;
+  vec2 around = vDisk / max(r, 0.001);
+  vec3 n = texture2D(uNoise, around * 0.62 + vec2(0.0, t * 0.22)).rgb;
+  vec3 fine = texture2D(uNoise, vDisk * 1.1 - around * t * 0.4).rgb;
+  float front = 0.84 + (n.r - 0.5) * 0.26;
+  float d = r - front;
+  float wide = mix(0.05, 0.17, t);
+  float rim = exp(-pow(d / wide, 2.0) * (d > 0.0 ? 3.0 : 1.0));
+  float torn = smoothstep(0.30 + 0.34 * t, 0.62 + 0.2 * t, fine.g + 0.25 * rim);
+  float life = (1.0 - t) * (1.0 - t);
+  float alpha = rim * torn * life * (1.0 - smoothstep(0.94, 1.0, r));
+  if (alpha < 0.01) discard;
+  gl_FragColor = vec4(firePalette(0.34 + 0.56 * rim * (1.0 - t)), alpha * 0.85);
 }
 `;
 
@@ -90,7 +176,7 @@ varying vec2 vDisk;
 void main() {
   vDisk = position.xy * 2.0;
   vec4 center = modelViewMatrix * vec4(0.0,0.0,0.0,1.0);
-  center.xy += vDisk * 0.55;
+  center.xy += vDisk * 0.55 * (1.0 + 0.85 * uImpact);
   gl_Position = projectionMatrix * center;
 }
 `;
@@ -106,6 +192,11 @@ void main() {
   float glow = exp(-5.9 * max(0.0,r - 0.21)) * (1.0 - smoothstep(0.64,0.97,r));
   float hot = 1.0 - smoothstep(0.22,0.30,r);
   vec3 col = vec3(1.5,0.21,0.008)*glow + vec3(1.15,0.40,0.012)*wisps + vec3(1.2,1.10,0.40)*hot;
+  // The blow: the boot drives a few hard spokes of light out of the ball.
+  float spoke = pow(abs(cos(a * 4.0 + 0.7)), 26.0) + 0.6 * pow(abs(cos(a * 5.0 - 1.1)), 40.0);
+  // They start clear of the ball, so the boot on it stays readable.
+  col *= 1.0 - 0.62 * uImpact;
+  col += vec3(1.5,0.70,0.16) * uImpact * spoke * smoothstep(0.14,0.30,r) * (1.0 - smoothstep(0.26,0.98,r)) * 0.72;
   gl_FragColor = vec4(col, uFlightW * (1.0 - uSteam * 0.94) * (1.0 - uDeflectFade));
 }
 `;
@@ -167,6 +258,7 @@ void main() {
 // prevents the bases from sliding when the camera pans or time slows.
 export const ringVertex = common + /* glsl */ `
 varying vec2 vUv;
+varying vec3 vWorld;
 varying float vSeed;
 void main() {
   float id = float(gl_InstanceID);
@@ -182,6 +274,9 @@ void main() {
   float fuel = fract(id*0.437 + sin(a*4.0));
   float alive = 1.0 - smoothstep(0.30 + 4.35*fuel, 0.66 + 4.35*fuel, uAfter);
   float height = (0.29 + size + 0.078 * sin(uTime*15.0 + id)) * uScorch.w;
+  // It catches from the ball and runs round him both ways.
+  float along = abs(fract(a / TAU + 0.5) * 2.0 - 1.0);
+  alive *= smoothstep(along * 0.82, along * 0.82 + 0.18, uIgnite);
   height *= alive * (1.0 + after * 0.58);
   float sway = 0.073 * sin(id + 9.0 * uTime + h * 5.2);
   vec2 p = radial * radius + tangent * (0.19 * h * h + h * sway) * (1.0 - 0.84*after);
@@ -189,13 +284,16 @@ void main() {
   p += right * (uv.x - 0.5) * (0.29 + 0.24 * size) * alive * (1.0 - 0.41*after);
   vSeed = seed;
   vUv = uv;
-  gl_Position = projectionMatrix * modelViewMatrix * vec4(p.x, 0.018 + h * height, p.y, 1.0);
+  vWorld = (modelMatrix * vec4(p.x, 0.018 + h * height, p.y, 1.0)).xyz;
+  gl_Position = projectionMatrix * viewMatrix * vec4(vWorld, 1.0);
 }
 `;
 
 export const ringFragment = common + /* glsl */ `
 #ifdef TRACK_FLAME
 varying float vFuel;
+#elif !defined(SHIRT_FLAME)
+varying vec3 vWorld;
 #endif
 varying vec2 vUv;
 varying float vSeed;
@@ -209,6 +307,9 @@ void main() {
     alpha *= vFuel;
   #elif defined(SHIRT_FLAME)
     alpha *= smoothstep(0.0, 0.20, h);
+  #else
+    // The foot of the flame is lost between the blades, not cut off.
+    alpha *= smoothstep(0.0, 0.17, h - 0.12 * w * w - 0.22 * abs(f.r)) * (0.2 + 0.8 * revealBall(vWorld));
   #endif
   alpha *= min(1.0, uScorch.w * (1.0 + smoothstep(0.0,0.57,uAfter))) * (1.0 - smoothstep(0.70,1.0,abs(w)));
   if (alpha < 0.01) discard;
@@ -355,7 +456,7 @@ void main() {
     float cycle = fract(uTime * (0.65 + 0.50 * aSeed.y) + aSeed.z);
     float a = aSeed.x * TAU + cycle * 5.8 - uTime * 6.2;
     float r = mix(0.55, 2.02, pow(cycle, 1.12)) * (0.72 + 0.48 * aSeed.y);
-    float y = 0.08 + cycle * 3.85;
+    float y = 0.08 + cycle * 3.85 * mix(0.2, 1.0, uRise);
     worldP = mix(uLaunchPos + vec3(cos(a) * r, y, sin(a) * r), uOrigin, uFocus * cycle);
     vel = vec3(-sin(a) * 4.5, 3.4, cos(a) * 4.5);
     vFade = uVortexW * sin(cycle * PI);

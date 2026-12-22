@@ -12,8 +12,9 @@ export function markUltimateGoal(ball, shot, fire) {
   if (!side || !ball.goalEntry) return;
   const drive = shot.stage === 'flight' && shot.target.x * side > 0;
   ball.goalEntry.ultimate = drive || (fire.stage === 'flight' && fire.side === side);
-  ball.goalEntry.anaconda = drive && shot.kind === 'anaconda' && shot.cinematic;
-  if (ball.goalEntry.anaconda) ball.goalEntry.entryRate = shot.rate;
+  // The lens that followed the drive stays with it across the line.
+  ball.goalEntry.carried = drive && shot.cinematic ? shot.kind ?? 'shark' : null;
+  if (ball.goalEntry.carried) ball.goalEntry.entryRate = shot.rate;
 }
 
 // Find the first panel touched by the sphere. Village nets run straight
@@ -56,10 +57,10 @@ export class NetImpact {
     this.net = stretchNet(mesh, ball, center, normal);
     this.streaks = spinStreaks(ball, this.axis);
     this.spin = 0;
-    // The Anaconda lens stays with the drive across the line. Complete the
-    // last stretch at the incoming screen speed before loading the cords.
+    // The ground drives keep one lens across the line. Complete the last
+    // stretch at the incoming screen speed before loading the cords.
     this.arrival = 0;
-    if (ball.goalEntry.anaconda && !ball.impact) {
+    if (ball.goalEntry.carried && !ball.impact) {
       this.entry = ball.pos.clone();
       this.arrival = Math.min(.18, center.distanceTo(this.entry) / Math.max(1, vel.length() * ball.goalEntry.entryRate));
     }

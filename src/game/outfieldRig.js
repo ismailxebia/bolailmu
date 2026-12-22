@@ -1,7 +1,9 @@
 import * as THREE from 'three';
+import { curve } from '../core/curve.js';
 import { CAST } from './serpentPath.js';
 import { BALL_R } from '../world/pitch.js';
 import { createRig } from './rig.js';
+import { createKnockdown } from './knockdown.js';
 import { CELEBRATION_TEMPLATES, sampleTrack } from './celebrationTemplates.js';
 
 const X = new THREE.Vector3(1, 0, 0);
@@ -10,6 +12,41 @@ const Z = new THREE.Vector3(0, 0, 1);
 const clamp = THREE.MathUtils.clamp;
 const lerp = THREE.MathUtils.lerp;
 const smooth = THREE.MathUtils.smoothstep;
+
+// The keyed half of the Fire Tornado cast, on its pose clock. Angles in
+// radians: lean and thighs forward, bank to the right, twist to the left.
+const FIRE = {
+  hip: curve([[-0.60, 0], [-0.30, -0.055], [-0.02, -0.02], [0.06, -0.05], [0.205, -0.31], [0.232, -0.295], [0.32, -0.12], [0.42, 0.14], [0.5, 0.28]]),
+  lean: curve([[-0.60, 0.06], [-0.30, 0.17], [-0.02, -0.05], [0.225, 0.60], [0.26, 0.60], [0.42, -0.10], [0.62, -0.06], [0.95, 0.14], [1.55, 0]]),
+  bank: curve([[-0.60, 0], [-0.30, -0.07], [-0.02, -0.02], [0.23, 0.10], [0.42, -0.04], [0.70, 0]]),
+  twist: curve([[-0.60, 0], [-0.30, -0.12], [-0.02, -0.06], [0.20, -0.86], [0.23, -0.84], [0.40, -0.10], [0.62, 0.52], [0.90, 0.26], [1.30, 0]]),
+  crunch: curve([[-0.60, 0], [-0.30, 0.10], [-0.02, -0.12], [0.22, 0.20], [0.42, -0.18], [0.90, 0.26], [1.45, 0]]),
+  gaze: curve([[-0.60, 0], [-0.32, 0.42], [-0.20, 0.42], [0.0, 0.0], [0.23, -0.14], [0.45, 0.04], [0.9, 0.12], [1.4, 0]]),
+  leftThigh: curve([[0.40, -0.24], [0.50, -0.30], [0.92, 1.22], [1.25, 0.80]]),
+  leftBend: curve([[0.40, 0.10], [0.52, 0.42], [0.92, 1.86], [1.25, 1.10]]),
+  leftSole: curve([[0.40, -1.15], [0.60, -1.0], [0.95, -0.62], [1.25, -0.5]]),
+  rightThigh: curve([[0.40, 0.62], [0.58, 1.38], [0.92, 1.16], [1.25, 0.55]]),
+  rightBend: curve([[0.40, 0.60], [0.58, 1.35], [0.92, 1.88], [1.25, 1.55]]),
+  spread: curve([[0.40, 0.12], [0.92, 0.22], [1.5, 0.12]]),
+  hand: curve([[-0.60, 0], [-0.02, 0.75], [0.20, 0.1], [0.42, 0.8], [0.90, 0], [1.3, 0.3]]),
+  // upper arm forward, left, up, then the same for the forearm
+  leftArm: curve([
+    [-0.60, [0.10, 0.36, -0.92, 0.42, 0.10, -0.80]], [-0.30, [0.02, 0.42, -0.90, 0.30, 0.22, -0.86]],
+    [-0.02, [-0.16, 0.66, -0.72, 0.10, 0.62, -0.62]], [0.195, [0.58, 0.02, -0.80, 0.50, -0.82, -0.28]],
+    [0.215, [0.60, 0.04, -0.78, 0.56, -0.80, -0.22]], [0.28, [0.72, 0.28, -0.62, 0.86, -0.46, 0.20]],
+    [0.38, [0.62, 0.62, -0.34, 0.76, 0.02, 0.64]], [0.50, [0.24, 0.92, 0.00, 0.52, 0.26, 0.80]],
+    [0.66, [-0.06, 0.97, 0.04, 0.56, 0.20, 0.62]], [0.90, [0.62, 0.42, -0.60, 0.50, -0.80, 0.26]],
+    [1.20, [0.30, 0.86, -0.10, 0.60, 0.62, 0.20]], [1.50, [0.45, 0.85, 0.1, 0.5, 0.8, 0.1]],
+  ]),
+  rightArm: curve([
+    [-0.60, [0.02, -0.36, -0.92, 0.36, -0.12, -0.82]], [-0.30, [-0.06, -0.44, -0.88, 0.20, -0.30, -0.88]],
+    [-0.02, [-0.22, -0.66, -0.70, 0.04, -0.62, -0.62]], [0.195, [-0.80, -0.46, -0.34, -0.20, -0.62, -0.70]],
+    [0.215, [-0.78, -0.48, -0.38, -0.12, -0.62, -0.74]], [0.28, [-0.52, -0.58, -0.62, 0.32, -0.54, -0.72]],
+    [0.38, [0.04, -0.66, -0.72, 0.80, -0.26, -0.24]], [0.50, [0.40, -0.60, -0.62, 0.86, 0.22, 0.26]],
+    [0.66, [0.58, -0.44, -0.54, 0.50, 0.74, 0.36]], [0.90, [0.62, -0.34, -0.60, 0.46, 0.82, 0.34]],
+    [1.20, [-0.10, -0.90, -0.10, 0.42, -0.66, 0.36]], [1.50, [-0.4, -0.85, 0.05, 0.2, -0.8, 0.1]],
+  ]),
+};
 
 export function createOutfieldRig({ root, model, clips }) {
   const baseRig = createRig({ root, model, clips });
@@ -63,6 +100,8 @@ export function createOutfieldRig({ root, model, clips }) {
   const _b = new THREE.Vector3();
   const _d = new THREE.Vector3();
   const _dir = new THREE.Vector3();
+  const _mark = new THREE.Vector3();
+  const _arm = new Float64Array(6);
   const _pivot = new THREE.Vector3();
   const _targetDir = new THREE.Vector3();
   const _f = new THREE.Vector3();
@@ -152,6 +191,8 @@ export function createOutfieldRig({ root, model, clips }) {
       swingTo(arm.hand, arm.knuckle, _dir, align);
     }
   }
+
+  const knock = createKnockdown({ root, model, hips, spines: [lumbar, chest, spine], neck, head, arms, legs, relaxHand });
 
   let pushFoot = 0;
   const bodyTrack = new Float32Array(6);
@@ -290,7 +331,156 @@ export function createOutfieldRig({ root, model, clips }) {
   }
 
   const armTrack = new Float32Array(7);
+  const soles = new Set(legs.flatMap((L) => [L.foot, L.toe]));
   const floorPoints = [hips, spine, neck, head, ...arms.map((A) => A.hand), ...legs.flatMap((L) => [L.shin, L.foot, L.toe])];
+
+  // Right instep volley out of a full turn. The time runs on the pose clock
+  // of fireTornado.js: trap and breath below zero, coil at 0.23, toe-off at
+  // 0.40, apex at 1.39, contact at 1.90, touchdown at 2.40. The body is keyed
+  // up to the hang. From there the swing is timed around the contact.
+  function fireVolley(a, w) {
+    const t = a.time;
+    const beat = t - a.hitTime;
+    // Time the scissor around ball contact. The left leg reaches out
+    // first, then sweeps back as the right knee leads the heel.
+    const reachLeft = smooth(beat, -0.82, -0.40);
+    const drawRight = smooth(beat, -0.69, -0.30);
+    const sweep = smooth(beat, -0.25, 0.052);
+    // Quicker final acceleration while preserving the calibrated
+    // knee angle on the exact frame of right-foot contact.
+    const driveKnee = smooth(beat / 0.89, -0.224, 0.033);
+    const follow = 1 - smooth(beat, 0.16, 0.49);
+    const cock = drawRight * (1 - sweep);
+    const strike = sweep * follow;
+    const land = smooth(t, 2.34, 2.54) * (1 - smooth(t, 2.58, 2.94));
+
+    // Rise and fall on one ballistic arc, with a deep crouch either side.
+    const arc = Math.sin(Math.PI * (t - 0.38) / 2.02);
+    const flight = 1.14 * arc + 0.09 * (1 - smooth(t, 0.42, 1.30));
+    const jump = lerp(FIRE.hip(t), flight, smooth(t, 0.36, 0.46));
+    const lift = lerp(jump, -0.25 * land, smooth(t, 2.36, 2.46));
+    // The axis of the turn stays tilted the same way in the world, so the
+    // lean travels around the body as he corkscrews.
+    const tilt = 0.30 * smooth(t, 0.36, 0.70) * (1 - smooth(t, 1.18, 1.52));
+    const lean = FIRE.lean(t) - tilt * Math.sin(a.goal) - 0.05 * cock + 0.36 * strike + 0.46 * land;
+    const bank = FIRE.bank(t) - tilt * Math.cos(a.goal) - 0.16 * cock - 0.25 * strike;
+    applyBodyPivot(lean, bank, pivotY + lift, w);
+    // Shoulders initiate the rotation and unwind ahead of the hips.
+    const twist = FIRE.twist(t) - 0.49 * cock - 0.29 * strike + 0.24 * land;
+    const crunch = FIRE.crunch(t) + 0.14 * strike + 0.12 * land;
+    rotRootAxis(lumbar, Y, twist * 0.24 * w);
+    rotRootAxis(chest, Y, twist * 0.26 * w);
+    rotRootAxis(spine, Y, twist * 0.5 * w);
+    rotRootAxis(lumbar, X, crunch * 0.4 * w);
+    rotRootAxis(spine, X, crunch * 0.6 * w);
+
+    // Boots on the grass: the left holds its mark in the world, the right
+    // traps the ball, draws it in and scoops it up with the leap.
+    const airborne = smooth(t, 0.40, 0.56) * (1 - smooth(t, 2.19, 2.42));
+    if (airborne < 1) {
+      if (t < 1) {
+        const push = smooth(t, 0.25, 0.42);
+        _mark.copy(a.plant);
+        root.worldToLocal(_mark);
+        const settle = smooth(t, -0.60, -0.40);
+        baseRig.poseFoot(0, _mark.z, _mark.x, 0.07 * Math.sin(Math.PI * settle) + 1.1 * w * (1 - w) + 0.125 * push, 0.92 * push, w);
+        _mark.copy(a.ball);
+        root.worldToLocal(_mark);
+        const sole = smooth(t, -0.56, -0.33) * (1 - smooth(t, -0.07, 0.10));
+        const pop = smooth(t, 0.17, 0.35) * (1 - smooth(t, 0.35, 0.56));
+        const coil = smooth(t, 0.02, 0.22) * (1 - smooth(t, 0.22, 0.32));
+        baseRig.poseFoot(1,
+          lerp(-0.12, _mark.z - 0.115, sole) + 0.42 * pop - 0.05 * coil,
+          lerp(-0.17, _mark.x, sole),
+          2.02 * BALL_R * sole + 0.16 * pop + 0.03 * coil, 0.12 * sole - 0.38 * pop + 0.28 * coil, w);
+      } else {
+        // The left boot finds the ground first. The kicking leg swings
+        // through and catches the weight in front, then steps back under.
+        const step = smooth(t, 2.12, 2.40) * (1 - smooth(t, 2.40, 2.50));
+        const back = smooth(t, 2.64, 2.90);
+        const rise = Math.sin(Math.PI * back);
+        // The boots hold the grass until he is nearly upright again.
+        const grip = 1 - (1 - w) ** 4;
+        baseRig.poseFoot(0, lerp(-0.13, 0.03, back), 0.18, 0.065 * land * (1 - back), 0.42 * land * (1 - back), grip);
+        baseRig.poseFoot(1, lerp(0.34, -0.05, back), -0.17, 0.12 * step + 0.05 * rise, -0.20 * step, grip);
+      }
+    }
+    if (airborne > 0) {
+      // Keep the knee bent as the thigh accelerates. The shin passes
+      // through the strike and only finishes straightening afterwards.
+      const whip = smooth(beat / 0.88, -0.036, 0.180);
+      const heel = smooth(beat, -0.27, -0.09);
+      const amount = w * airborne;
+
+      // Open the left hip towards the goal ahead of the torso. Carry the
+      // knee and the sole through the turn, then let the leg fold back.
+      const openHip = clamp(a.goal, 0, 0.72) * smooth(beat, -0.84, -0.56) * (1 - smooth(beat, -0.53, -0.18));
+      const extension = reachLeft * follow;
+      const leftThigh = lerp(FIRE.leftThigh(t), lerp(1.35, -0.32, sweep), extension);
+      const leftBend = lerp(FIRE.leftBend(t), lerp(0.37, 1.53, sweep), extension);
+      const liftToe = smooth(beat, -0.80, -0.56) * follow;
+      // Keep the toe up until the knee starts its return. Limit how far
+      // the ankle can flex toward the shin while the leg is tucked.
+      const toeReturn = smooth(beat, -0.22, 0.05);
+      const solePitch = lerp(FIRE.leftSole(t), 0.17 - 2 * toeReturn, liftToe);
+      baseRig.poseAirLeg(0, openHip, FIRE.spread(t), leftThigh, leftBend,
+        Math.min(solePitch, leftThigh - leftBend + 0.20), amount);
+
+      // Preserve the right instep's calibrated contact path.
+      const leg = legs[1];
+      const weight = drawRight * follow;
+      const thigh = lerp(FIRE.rightThigh(t), lerp(-0.26, 1.91, driveKnee), weight);
+      const flex = lerp(FIRE.rightBend(t), lerp(1.63 + 0.35 * heel, 0.17, whip), weight);
+      const shin = thigh - flex;
+      const toe = lerp(lerp(shin - 0.85, -2.19 + 1.14 * driveKnee + 0.98 * whip, weight),
+        shin - 0.56, smooth(beat, 0, 0.10) * follow);
+      _dir.copy(_f).multiplyScalar(Math.sin(thigh)).addScaledVector(Y, -Math.cos(thigh))
+        .addScaledVector(_l, -(0.11 + 0.6 * (FIRE.spread(t) - 0.12)));
+      swingTo(leg.thigh, leg.shin, _dir, amount);
+      _dir.copy(_f).multiplyScalar(Math.sin(shin)).addScaledVector(Y, -Math.cos(shin))
+        .addScaledVector(_l, -0.07);
+      swingTo(leg.shin, leg.foot, _dir, amount);
+      _dir.copy(_f).multiplyScalar(Math.cos(toe)).addScaledVector(Y, Math.sin(toe));
+      swingTo(leg.foot, leg.toe, _dir, amount);
+    }
+
+    // The arms throw him off the ground, wrap in for the turn and open
+    // again for balance. Through the blow the left counters the leg.
+    const swing = smooth(t, 1.12, 1.50);
+    const open = smooth(t, 1.15, 1.72) * (1 - smooth(t, 2.03, 2.46));
+    // The guiding arm sweeps across first. The trailing hand follows
+    // the shoulder through contact, then drops to balance the landing.
+    const cross = smooth(beat, -0.21, 0.085) * (1 - smooth(beat, 0.13, 0.49));
+    const air = Math.max(0, arc);
+    for (const A of arms) {
+      const left = A.side > 0;
+      const lag = left ? 0.034 : 0.068;
+      const wrist = smooth(beat - lag, -0.21, 0.085) * (1 - smooth(beat - lag, 0.13, 0.49));
+      const reach = A.side * (0.72 * open + 0.25 * cross);
+      const spread = 0.30 + 0.48 * air + 0.34 * open + 0.46 * land;
+      const high = -0.77 + 0.46 * air + (left ? 0.44 : 0.15) * open + (left ? -0.56 : 1.10) * cross + 0.14 * land;
+      const key = (left ? FIRE.leftArm : FIRE.rightArm)(t, _arm);
+      _dir.copy(_f).multiplyScalar(lerp(key[0], reach - 0.34 * land, swing))
+        .addScaledVector(_l, lerp(key[1], A.side * spread - (left ? 0.92 * cross : 0), swing))
+        .addScaledVector(Y, lerp(key[2], high, swing));
+      swingTo(A.upper, A.fore, _dir, w);
+      _dir.copy(_f).multiplyScalar(lerp(key[3], 0.48 + reach - 0.35 * open - 0.12 * land, swing))
+        .addScaledVector(_l, lerp(key[4], A.side * spread * 0.72 - (left ? 1.76 * wrist : 0), swing))
+        .addScaledVector(Y, lerp(key[5], high + 0.37 - 0.41 * open + (left ? -0.4 : 0.89) * (wrist - cross), swing));
+      swingTo(A.fore, A.hand, _dir, w);
+      relaxHand(A, Math.max(0.87 * open, FIRE.hand(t)) * w);
+    }
+    // The eyes go down to the ball, up to the goal, and stay there. The
+    // head is the last to leave it in the turn and the first to find it.
+    const spot = clamp(1.22 * Math.sin(a.goal), -1.2, 1.2) * (1 - smooth(t, 1.30, 1.70));
+    const look = spot - twist * lerp(1, 0.75, swing);
+    const nod = FIRE.gaze(t) - (1 - swing) * 0.86 * (lean * Math.cos(look) + crunch) + swing * (0.36 * air + 0.32 * cock)
+      - 0.14 * strike - 0.40 * land;
+    rotRootAxis(neck, Y, clamp(look, -1.25, 1.25) * 0.45 * w);
+    rotRootAxis(head, Y, clamp(look, -1.25, 1.25) * 0.55 * w);
+    rotRootAxis(neck, X, nod * 0.45 * w);
+    rotRootAxis(head, X, nod * 0.55 * w);
+  }
 
   function actionPose(a, speed) {
     const type = a.type;
@@ -303,6 +493,17 @@ export function createOutfieldRig({ root, model, clips }) {
     const lead = legs.find((L) => L.side === side) || legs[1];
     const trail = lead === legs[0] ? legs[1] : legs[0];
 
+    if (type === 'fall' || type === 'getup') {
+      knock.stance();
+      if (a.mode === 'slide') {
+        // Out of the slide: fold the trailing leg under and come up over the
+        // boot that led.
+        actionPose({ type: 'slide', phase: 1, side, weight: w });
+        knock.pose({ type, mode: 'back', phase, side: -side }, w * smooth(phase, 0, 0.30));
+      } else knock.pose(a, w);
+      root.updateMatrixWorld(true);
+      return;
+    }
     if (type === 'stomp') {
       // Gather over a planted left boot, raise the right knee, then
       // drive the sole down and absorb the impact through both knees.
@@ -451,255 +652,6 @@ export function createOutfieldRig({ root, model, clips }) {
       }
       rotRootAxis(neck, X, -pitch * 0.28 * w);
       rotRootAxis(head, X, -pitch * 0.42 * w);
-    } else if (type === 'fall') {
-      const rawPitch = a.pitch ?? 0;
-      const rawRoll = a.roll ?? 0;
-      const mode = a.mode || (rawPitch < -0.2 ? 'back' : rawPitch > 0.2 ? 'front' : 'side');
-      const ground = smooth(phase, 0.18, 0.68);
-      const settle = Math.sin(smooth(phase, 0.62, 0.94) * Math.PI) * 0.035;
-      const impact = Math.sin(smooth(phase, 0.08, 0.52) * Math.PI);
-      const rSign = rawRoll !== 0 ? Math.sign(rawRoll) : -side;
-
-      let pitch;
-      let roll;
-      let targetHipY;
-      if (mode === 'back') {
-        // Stumble backward onto hips -> roll back slightly to one shoulder with chin tucked.
-        pitch = lerp(-0.35, -1.24, ground) + settle * 1.8;
-        roll = lerp(rawRoll * 0.35, -side * 0.18 + rawRoll * 0.35, ground);
-        targetHipY = lerp(pivotY, 0.21, smooth(phase, 0.08, 0.54)) + settle * 0.4;
-      } else if (mode === 'front') {
-        // Drop onto knees/palms with chest catching slightly off grass (no faceplant).
-        pitch = lerp(0.45, 1.12, ground) - settle * 1.4;
-        roll = lerp(rawRoll * 0.4, rawRoll * 0.55, ground);
-        targetHipY = lerp(pivotY, 0.28, smooth(phase, 0.10, 0.58)) + settle * 0.3;
-      } else {
-        // Side knock: collapse onto lower hip & outer thigh first.
-        pitch = lerp(-0.08, -0.22, ground);
-        roll = lerp(rawRoll * 0.45, rSign * 1.18, ground);
-        targetHipY = lerp(pivotY, 0.24, smooth(phase, 0.08, 0.56)) + settle * 0.3;
-      }
-      applyBodyPivot(pitch, roll, targetHipY, w);
-
-      if (mode === 'back') {
-        // Asymmetric bent legs: lead leg kicks higher & bends, trail leg settles bent on turf.
-        const leadKick = (0.48 * impact) + 0.14 * (1 - ground);
-        _dir.copy(_f).multiplyScalar(0.84).addScaledVector(_l, side * 0.16).addScaledVector(Y, leadKick - 0.10 * ground);
-        swingTo(lead.thigh, lead.shin, _dir, 0.90 * w);
-        _dir.copy(_f).multiplyScalar(0.58).addScaledVector(_l, side * 0.12).addScaledVector(Y, lerp(-0.78, -0.34, ground * 0.7));
-        swingTo(lead.shin, lead.foot, _dir, 0.86 * w);
-
-        _dir.copy(_f).multiplyScalar(0.88).addScaledVector(_l, -side * 0.24).addScaledVector(Y, 0.22 * impact - 0.06 * ground);
-        swingTo(trail.thigh, trail.shin, _dir, 0.88 * w);
-        _dir.copy(_f).multiplyScalar(0.68).addScaledVector(_l, -side * 0.22).addScaledVector(Y, lerp(-0.52, -0.26, ground));
-        swingTo(trail.shin, trail.foot, _dir, 0.84 * w);
-
-        // Arms reach out-back to slap/break the fall with soft elbow bend.
-        for (const A of arms) {
-          const flail = Math.sin(phase * Math.PI * 1.6 + A.side * 0.9) * (1 - ground);
-          _dir.copy(_f).multiplyScalar(-0.36 + 0.32 * flail).addScaledVector(_l, A.side * 0.76).addScaledVector(Y, lerp(0.10, -0.52, ground));
-          swingTo(A.upper, A.fore, _dir, 0.90 * w);
-          _dir.copy(_f).multiplyScalar(-0.22 + 0.22 * flail).addScaledVector(_l, A.side * 0.44).addScaledVector(Y, lerp(0.28, -0.62, ground));
-          swingTo(A.fore, A.hand, _dir, 0.82 * w);
-        }
-        // Tuck chin toward chest so head stays clear of turf.
-        rotRootAxis(neck, X, 0.30 * ground * w);
-        rotRootAxis(head, X, 0.44 * ground * w);
-      } else if (mode === 'front') {
-        // One leg tucked bent under hip, the other extended softly bent behind.
-        _dir.copy(_f).multiplyScalar(lerp(-0.40, -0.58, ground)).addScaledVector(_l, lead.side * 0.18).addScaledVector(Y, lerp(-0.56, -0.44, ground) + 0.18 * impact);
-        swingTo(lead.thigh, lead.shin, _dir, 0.90 * w);
-        _dir.copy(_f).multiplyScalar(-0.92).addScaledVector(_l, lead.side * 0.12).addScaledVector(Y, lerp(-0.22, 0.10, ground));
-        swingTo(lead.shin, lead.foot, _dir, 0.86 * w);
-
-        _dir.copy(_f).multiplyScalar(-0.88).addScaledVector(_l, trail.side * 0.22).addScaledVector(Y, 0.18 * impact - 0.18 * ground);
-        swingTo(trail.thigh, trail.shin, _dir, 0.88 * w);
-        _dir.copy(_f).multiplyScalar(-0.94).addScaledVector(_l, trail.side * 0.18).addScaledVector(Y, -0.04 + 0.14 * impact);
-        swingTo(trail.shin, trail.foot, _dir, 0.84 * w);
-
-        // Both palms reach down under shoulders to break the forward fall (bent elbows!).
-        for (const A of arms) {
-          _dir.copy(_f).multiplyScalar(lerp(0.62, 0.36, ground)).addScaledVector(_l, A.side * lerp(0.58, 0.48, ground)).addScaledVector(Y, lerp(-0.22, -0.78, ground));
-          swingTo(A.upper, A.fore, _dir, 0.92 * w);
-          _dir.copy(_f).multiplyScalar(lerp(0.70, 0.24, ground)).addScaledVector(_l, A.side * 0.22).addScaledVector(Y, lerp(-0.18, -0.88, ground));
-          swingTo(A.fore, A.hand, _dir, 0.86 * w);
-        }
-        // Keep head lifted slightly above turf looking ahead.
-        rotRootAxis(neck, X, -0.22 * ground * w);
-        rotRootAxis(head, X, -0.34 * ground * w);
-      } else {
-        // Lateral fall: lower hip/thigh hits first with both knees bent & arms shielding.
-        const sideDir = -rSign; // +1 if falling onto left (+X), -1 if falling onto right (-X)
-        for (const L of legs) {
-          const upper = Math.sign(L.side) !== sideDir;
-          _dir.copy(_f).multiplyScalar(upper ? 0.82 : 0.70).addScaledVector(_l, sideDir * (upper ? 0.42 : 0.56)).addScaledVector(Y, upper ? 0.10 * impact - 0.12 : -0.10);
-          swingTo(L.thigh, L.shin, _dir, 0.90 * w);
-          _dir.copy(_f).multiplyScalar(upper ? -0.36 : -0.58).addScaledVector(_l, sideDir * 0.70).addScaledVector(Y, -0.06);
-          swingTo(L.shin, L.foot, _dir, 0.86 * w);
-        }
-        for (const A of arms) {
-          const lowArm = Math.sign(A.side) === sideDir;
-          _dir.copy(_f).multiplyScalar(lowArm ? 0.34 : 0.52).addScaledVector(_l, lowArm ? sideDir * 0.76 : -sideDir * 0.22).addScaledVector(Y, lowArm ? -0.56 : -0.36);
-          swingTo(A.upper, A.fore, _dir, 0.90 * w);
-          _dir.copy(_f).multiplyScalar(lowArm ? 0.42 : 0.28).addScaledVector(_l, lowArm ? sideDir * 0.48 : sideDir * 0.42).addScaledVector(Y, lowArm ? -0.68 : -0.56);
-          swingTo(A.fore, A.hand, _dir, 0.84 * w);
-        }
-        rotRootAxis(neck, Z, -rSign * 0.20 * ground * w);
-        rotRootAxis(head, Z, -rSign * 0.28 * ground * w);
-      }
-    } else if (type === 'getup') {
-      // Natural mode-matched 4-beat rise from grass back to athletic standing.
-      const rawPitch = a.pitch ?? -0.96;
-      const rawRoll = a.roll ?? -side * 0.28;
-      const mode = a.mode || (rawPitch > 0.2 ? 'front' : Math.abs(rawRoll) > 0.6 ? 'side' : 'back');
-      const isSlide = mode === 'slide';
-      const rSign = rawRoll !== 0 ? Math.sign(rawRoll) : -side;
-      // Match the exact resting orientation at the end of fall/slide so there is zero seam pop.
-      const startPitch = isSlide ? rawPitch : mode === 'back' ? -1.24 : mode === 'front' ? 1.12 : -0.22;
-      const startRoll = isSlide ? rawRoll : mode === 'back' ? -side * 0.18 + rawRoll * 0.35 : mode === 'front' ? rawRoll * 0.55 : rSign * 1.18;
-
-      const tuck = smooth(phase, 0, 0.28);
-      const kneel = smooth(phase, 0.24, 0.56);
-      const stand = smooth(phase, 0.54, 0.94);
-      const poseW = (1 - stand) * w;
-
-      let pitch;
-      let roll;
-      let targetHipY;
-      if (mode === 'front') {
-        // Push-up chest off grass -> tuck lead knee (sprinter crouch) -> stand.
-        pitch = lerp(lerp(startPitch, 0.72, tuck), 0.48, kneel);
-        pitch = lerp(pitch, 0.04, stand);
-        roll = lerp(startRoll, 0, smooth(phase, 0.10, 0.45));
-        targetHipY = 0.28 + 0.10 * tuck + 0.14 * kneel + (pivotY - 0.56) * stand;
-      } else if (mode === 'side') {
-        // Roll from side onto knees/hands -> half-kneel -> drive upward.
-        pitch = lerp(lerp(startPitch, 0.54, tuck), 0.46, kneel);
-        pitch = lerp(pitch, 0.04, stand);
-        roll = lerp(startRoll, 0, smooth(phase, 0.06, 0.42));
-        targetHipY = 0.24 + 0.10 * tuck + 0.16 * kneel + (pivotY - 0.54) * stand;
-      } else {
-        // Reclined back / slide: sit-up crunch & draw knees in -> rock forward over lead foot -> drive up.
-        pitch = lerp(lerp(startPitch, -0.18, tuck), 0.52, kneel);
-        pitch = lerp(pitch, 0.04, stand);
-        roll = lerp(startRoll, 0, smooth(phase, 0.10, 0.52));
-        targetHipY = (isSlide ? 0.24 : 0.21) + 0.06 * tuck + 0.21 * kneel + (pivotY - (isSlide ? 0.55 : 0.52)) * stand;
-      }
-      applyBodyPivot(pitch, roll, targetHipY, w);
-
-      // Subtle pelvis twist so the rise feels driven from one hip, not robotic symmetry.
-      const twist = Math.sin(phase * Math.PI) * 0.22 * side * w;
-      hips.quaternion.multiply(_rotQ.setFromAxisAngle(Y, twist));
-      hips.updateMatrixWorld(true);
-
-      if (mode === 'front') {
-        // Lead knee draws right under chest to plant flat; trail foot pushes off toes.
-        _dir.copy(_f).multiplyScalar(lerp(-0.58, 0.68, kneel)).addScaledVector(_l, lead.side * 0.16).addScaledVector(Y, lerp(-0.44, -0.44, kneel));
-        swingTo(lead.thigh, lead.shin, _dir, poseW);
-        _dir.copy(_f).multiplyScalar(lerp(-0.92, 0.06, kneel)).addScaledVector(_l, lead.side * 0.08).addScaledVector(Y, lerp(0.10, -0.96, kneel));
-        swingTo(lead.shin, lead.foot, _dir, poseW);
-
-        _dir.copy(_f).multiplyScalar(lerp(-0.88, -0.28, kneel)).addScaledVector(_l, trail.side * 0.20).addScaledVector(Y, lerp(-0.18, -0.78, kneel));
-        swingTo(trail.thigh, trail.shin, _dir, poseW * 0.94);
-        _dir.copy(_f).multiplyScalar(lerp(-0.94, -0.62, kneel)).addScaledVector(_l, trail.side * 0.14).addScaledVector(Y, lerp(-0.04, -0.68, kneel));
-        swingTo(trail.shin, trail.foot, _dir, poseW * 0.92);
-
-        // Palms stay planted beneath shoulders through push-up, then release cleanly to rise.
-        const release = smooth(phase, 0.44, 0.72);
-        for (const A of arms) {
-          _dir.copy(_f).multiplyScalar(lerp(0.36, 0.28, release)).addScaledVector(_l, A.side * lerp(0.46, 0.56, release)).addScaledVector(Y, lerp(-0.78, -0.52, release));
-          swingTo(A.upper, A.fore, _dir, 0.90 * poseW);
-          _dir.copy(_f).multiplyScalar(lerp(0.24, 0.46, release)).addScaledVector(_l, A.side * 0.24).addScaledVector(Y, lerp(-0.88, -0.35, release));
-          swingTo(A.fore, A.hand, _dir, 0.84 * poseW);
-        }
-      } else if (mode === 'side') {
-        // Start from the exact side-fall limb pose, roll smoothly into half-kneel, then rise.
-        const sideDir = -rSign;
-        const rollIn = smooth(phase, 0, 0.36);
-        const liftOff = smooth(phase, 0.50, 0.78);
-        for (const L of legs) {
-          const upper = Math.sign(L.side) !== sideDir;
-          const isLead = L === lead;
-          const fx = lerp(upper ? 0.82 : 0.70, isLead ? 0.70 : -0.18, rollIn);
-          const lx = lerp(sideDir * (upper ? 0.42 : 0.56), L.side * (isLead ? 0.14 : 0.42), rollIn);
-          const yx = lerp(upper ? -0.12 : -0.10, isLead ? -0.36 : -0.82, rollIn);
-          _dir.copy(_f).multiplyScalar(fx).addScaledVector(_l, lx).addScaledVector(Y, yx);
-          swingTo(L.thigh, L.shin, _dir, poseW * 0.92);
-          const sfx = lerp(upper ? -0.36 : -0.58, isLead ? 0.08 : -0.84, rollIn);
-          const slx = lerp(sideDir * 0.70, L.side * (isLead ? 0.04 : 0.26), rollIn);
-          const syx = lerp(-0.06, isLead ? -0.96 : -0.22, rollIn);
-          _dir.copy(_f).multiplyScalar(sfx).addScaledVector(_l, slx).addScaledVector(Y, syx);
-          swingTo(L.shin, L.foot, _dir, poseW * 0.90);
-        }
-        for (const A of arms) {
-          const lowArm = Math.sign(A.side) === sideDir;
-          const fx = lerp(lowArm ? 0.34 : 0.52, lerp(0.42, 0.30, liftOff), rollIn);
-          const lx = lerp(lowArm ? sideDir * 0.76 : -sideDir * 0.22, A.side * lerp(0.44, 0.56, liftOff), rollIn);
-          const yx = lerp(lowArm ? -0.56 : -0.36, lerp(-0.72, -0.46, liftOff), rollIn);
-          _dir.copy(_f).multiplyScalar(fx).addScaledVector(_l, lx).addScaledVector(Y, yx);
-          swingTo(A.upper, A.fore, _dir, 0.90 * poseW);
-          const ffx = lerp(lowArm ? 0.42 : 0.28, lerp(0.28, 0.44, liftOff), rollIn);
-          const flx = lerp(lowArm ? sideDir * 0.48 : sideDir * 0.42, A.side * 0.26, rollIn);
-          const fyx = lerp(lowArm ? -0.68 : -0.56, lerp(-0.82, -0.34, liftOff), rollIn);
-          _dir.copy(_f).multiplyScalar(ffx).addScaledVector(_l, flx).addScaledVector(Y, fyx);
-          swingTo(A.fore, A.hand, _dir, 0.84 * poseW);
-        }
-      } else {
-        // Back / slide / side: pull lead foot flat under knee, trail knee tucks beneath, push off grass/thigh.
-        const lThighF = lerp(isSlide ? 0.95 : 0.84, 0.72, kneel);
-        const lThighY = lerp(isSlide ? -0.10 : 0.08, -0.34, kneel);
-        _dir.copy(_f).multiplyScalar(lThighF).addScaledVector(_l, side * lerp(0.07, 0.14, kneel)).addScaledVector(Y, lThighY);
-        swingTo(lead.thigh, lead.shin, _dir, poseW);
-        _dir.copy(_f).multiplyScalar(lerp(isSlide ? 0.97 : 0.58, 0.08, kneel)).addScaledVector(_l, side * 0.04 * (1 - kneel)).addScaledVector(Y, lerp(isSlide ? -0.16 : -0.38, -0.96, kneel));
-        swingTo(lead.shin, lead.foot, _dir, poseW);
-        if (isSlide && kneel < 0.35) {
-          _dir.copy(_f).multiplyScalar(0.68).addScaledVector(_l, side * 0.14).addScaledVector(Y, 0.72);
-          swingTo(lead.foot, lead.toe, _dir, (1 - kneel / 0.35) * 0.85 * poseW);
-        }
-
-        _dir.copy(_f).multiplyScalar(lerp(isSlide ? 0.58 : 0.82, -0.18, kneel)).addScaledVector(_l, -side * lerp(isSlide ? 0.62 : 0.28, 0.44, kneel)).addScaledVector(Y, lerp(-0.20, -0.82, kneel));
-        swingTo(trail.thigh, trail.shin, _dir, poseW * 0.92);
-        _dir.copy(_f).multiplyScalar(lerp(isSlide ? -0.78 : 0.35, -0.84, kneel)).addScaledVector(_l, -side * lerp(isSlide ? 0.52 : 0.26, 0.26, kneel)).addScaledVector(Y, lerp(-0.10, -0.22, kneel));
-        swingTo(trail.shin, trail.foot, _dir, poseW * 0.92);
-        if (isSlide && kneel < 0.4) {
-          _dir.copy(_f).multiplyScalar(-0.45).addScaledVector(_l, -side * 0.65).addScaledVector(Y, 0.35);
-          swingTo(trail.foot, trail.toe, _dir, (1 - kneel / 0.4) * 0.65 * poseW);
-        }
-
-        const push = smooth(phase, 0, isSlide ? 0.28 : 0.34);
-        const liftOff = smooth(phase, 0.52, 0.78);
-        for (const A of arms) {
-          const brace = A.side === side;
-          const fx = brace
-            ? lerp(isSlide ? -0.42 : -0.36, lerp(0.42, 0.28, liftOff), push)
-            : lerp(isSlide ? 0.45 : -0.30, lerp(0.48, 0.34, liftOff), push);
-          const lx = A.side * lerp(isSlide ? (brace ? 0.68 : 0.82) : 0.74, lerp(0.42, 0.56, liftOff), push);
-          const yx = brace
-            ? lerp(-0.52, lerp(-0.72, -0.48, liftOff), push)
-            : lerp(isSlide ? -0.14 : -0.50, lerp(-0.62, -0.44, liftOff), push);
-          _dir.copy(_f).multiplyScalar(fx).addScaledVector(_l, lx).addScaledVector(Y, yx);
-          swingTo(A.upper, A.fore, _dir, 0.88 * poseW);
-          const ffx = brace
-            ? lerp(isSlide ? -0.34 : -0.22, lerp(0.26, 0.42, liftOff), push)
-            : lerp(isSlide ? 0.75 : -0.20, lerp(0.32, 0.48, liftOff), push);
-          const flx = A.side * lerp(isSlide ? (brace ? 0.56 : 0.42) : 0.44, 0.26, push);
-          const fyx = brace
-            ? lerp(isSlide ? -0.56 : -0.62, lerp(-0.84, -0.36, liftOff), push)
-            : lerp(isSlide ? 0.16 : -0.58, lerp(-0.76, -0.34, liftOff), push);
-          _dir.copy(_f).multiplyScalar(ffx).addScaledVector(_l, flx).addScaledVector(Y, fyx);
-          swingTo(A.fore, A.hand, _dir, 0.82 * poseW);
-        }
-      }
-
-      if (pitch < -0.12) {
-        const lift = clamp(-pitch * 0.55, 0, 0.55) * poseW;
-        rotRootAxis(neck, X, lift * 0.35);
-        rotRootAxis(head, X, lift * 0.65);
-      } else if (pitch > 0.35) {
-        const look = clamp((pitch - 0.3) * 0.45, 0, 0.42) * poseW;
-        rotRootAxis(neck, X, -look * 0.35);
-        rotRootAxis(head, X, -look * 0.65);
-      }
     } else if (type === 'teamCheer') {
       // Keep the running clip below the ribs. An early shout leads into
       // a second, shorter gesture as the scorer finishes his run.
@@ -906,126 +858,16 @@ export function createOutfieldRig({ root, model, clips }) {
         }
       }
     } else if (type === 'fire_tornado') {
-      // Right instep volley. Gather on the left leg, draw both knees in
-      // during the turn, then lead with the thigh before extending the shin.
-      const t = a.time;
-      const load = smooth(t, 0, 0.23) * (1 - smooth(t, 0.23, 0.45));
-      const drive = smooth(t, 0.22, 0.63) * (1 - smooth(t, 0.63, 1.14));
-      const arc = Math.sin(Math.PI * (t - 0.38) / 2.02);
-      const air = Math.max(0, arc);
-      const tuck = smooth(t, 0.50, 1.05) * (1 - smooth(t, 1.08, 1.66));
-      // Time the scissor around ball contact. The left leg reaches out
-      // first, then sweeps back as the right knee leads the heel.
-      const beat = t - a.hitTime;
-      const reachLeft = smooth(beat, -0.82, -0.40);
-      const drawRight = smooth(beat, -0.69, -0.30);
-      const sweep = smooth(beat, -0.25, 0.052);
-      // Quicker final acceleration while preserving the calibrated
-      // knee angle on the exact frame of right-foot contact.
-      const driveKnee = smooth(beat / 0.89, -0.224, 0.033);
-      const follow = 1 - smooth(beat, 0.14, 0.51);
-      const cock = drawRight * (1 - sweep);
-      const strike = sweep * follow;
-      const land = smooth(t, 2.26, 2.49) * (1 - smooth(t, 2.49, 2.65));
-      // Carry vertical velocity through toe-off and first ground contact.
-      const jump = lerp(-0.15 * smooth(t, 0, 0.23), 1.14 * arc, smooth(t, 0.28, 0.38));
-      const lift = lerp(jump, -0.155, smooth(t, 2.40, 2.49));
-      const lean = 0.31 * load - 0.18 * drive + 0.13 * tuck - 0.05 * cock + 0.36 * strike + 0.29 * land;
-      const bank = 0.09 * load - 0.20 * drive + 0.22 * tuck - 0.16 * cock - 0.25 * strike;
-      applyBodyPivot(lean, bank, pivotY + lift, w);
-      // Shoulders initiate the rotation and unwind ahead of the hips.
-      const twist = -0.26 * load + 0.52 * drive - 0.17 * tuck - 0.49 * cock - 0.29 * strike + 0.20 * land;
-      rotRootAxis(spine, Y, twist * w);
-      rotRootAxis(spine, X, (0.08 * tuck + 0.14 * strike) * w);
-
-      // Keep soles planted while loading and absorbing the landing.
-      const airborne = smooth(t, 0.37, 0.61) * (1 - smooth(t, 2.19, 2.42));
-      if (airborne < 1) {
-        const pop = smooth(t, 0.13, 0.34) * (1 - smooth(t, 0.34, 0.58));
-        baseRig.poseFoot(0, 0.04, 0.16, 0, 0, w);
-        const step = smooth(t, 2.14, 2.39) * (1 - smooth(t, 2.39, 2.53));
-        baseRig.poseFoot(1, -0.11 + 0.41 * pop + 0.20 * step, -0.17, 0.15 * pop + 0.095 * step, -0.36 * pop, w);
-      }
-      if (airborne > 0) {
-        // The left knee drives take-off first. Trade leads at the apex
-        // so the two legs never settle into a parallel seated pose.
-        const changeLead = smooth(t, 0.83, 1.20) * (1 - smooth(t, 1.20, 1.59));
-        // Keep the knee bent as the thigh accelerates. The shin passes
-        // through the strike and only finishes straightening afterwards.
-        const whip = smooth(beat / 0.88, -0.036, 0.180);
-        const heel = smooth(beat, -0.27, -0.09);
-        const amount = w * airborne;
-
-        // Open the left hip ahead of the torso. Carry the knee and the
-        // sole through the turn together, then let the leg fold back.
-        const openHip = 0.70 * smooth(beat, -0.84, -0.56) * (1 - smooth(beat, -0.53, -0.18));
-        const extension = reachLeft * follow;
-        const leftThigh = lerp(0.39 + 0.88 * drive + 0.70 * tuck - 0.41 * changeLead,
-          lerp(1.35, -0.32, sweep), extension);
-        const leftBend = lerp(0.91 + 0.54 * tuck + 0.38 * drive + 0.15 * changeLead,
-          lerp(0.37, 1.53, sweep), extension);
-        const liftToe = smooth(beat, -0.80, -0.56) * follow;
-        // Keep the toe up until the knee starts its return. Limit how far
-        // the ankle can flex toward the shin while the leg is tucked.
-        const toeReturn = smooth(beat, -0.22, 0.05);
-        const solePitch = lerp(-0.64 + 0.19 * tuck, 0.17 - 0.06 * tuck - 2 * toeReturn, liftToe);
-        baseRig.poseAirLeg(0, openHip, 0.12 + 0.15 * tuck, leftThigh, leftBend,
-          Math.min(solePitch, leftThigh - leftBend + 0.20), amount);
-
-        // Preserve the right instep's calibrated contact path.
-        const leg = legs[1];
-        const weight = drawRight * follow;
-        const thigh = lerp(0.23 + 0.88 * tuck + 0.24 * changeLead - 0.43 * drive,
-          lerp(-0.26, 1.91, driveKnee), weight);
-        const flex = lerp(0.81 + 0.84 * tuck + 0.38 * drive,
-          lerp(1.63 + 0.35 * heel, 0.17, whip), weight);
-        const shin = thigh - flex;
-        const toe = lerp(lerp(-0.78, -2.19 + 1.14 * driveKnee + 0.98 * whip, weight),
-          shin - 0.56, smooth(beat, 0, 0.10) * follow);
-        _dir.copy(_f).multiplyScalar(Math.sin(thigh)).addScaledVector(Y, -Math.cos(thigh))
-          .addScaledVector(_l, -(0.11 + 0.20 * tuck));
-        swingTo(leg.thigh, leg.shin, _dir, amount);
-        _dir.copy(_f).multiplyScalar(Math.sin(shin)).addScaledVector(Y, -Math.cos(shin))
-          .addScaledVector(_l, -0.07);
-        swingTo(leg.shin, leg.foot, _dir, amount);
-        _dir.copy(_f).multiplyScalar(Math.cos(toe)).addScaledVector(Y, Math.sin(toe));
-        swingTo(leg.foot, leg.toe, _dir, amount);
-      }
-
-      // Fold elbows during the spin, then counter the kicking leg with
-      // the opposite arm. Keep the chin down even when the torso leans back.
-      const open = smooth(t, 1.15, 1.72) * (1 - smooth(t, 2.03, 2.50));
-      const elbow = smooth(t, 0.32, 0.80) * (1 - smooth(t, 0.80, 1.37));
-      // The guiding arm sweeps across first. The trailing hand follows
-      // the shoulder through contact, then drops to balance the landing.
-      const cross = smooth(beat, -0.21, 0.085) * (1 - smooth(beat, 0.11, 0.49));
-      for (const A of arms) {
-        const left = A.side > 0;
-        const lag = left ? 0.034 : 0.068;
-        const wrist = smooth(beat - lag, -0.21, 0.085) * (1 - smooth(beat - lag, 0.11, 0.49));
-        const reach = A.side * (0.42 * tuck - 0.72 * drive + 0.72 * open + 0.25 * cross);
-        const spread = 0.30 + 0.48 * air + 0.18 * drive - 0.36 * tuck + 0.34 * open + 0.26 * land;
-        const lift = -0.77 + 0.46 * air + (left ? -0.08 : 0.39) * drive
-          + (left ? 0.44 : 0.15) * open + (left ? -0.56 : 1.10) * cross;
-        _dir.copy(_f).multiplyScalar(reach - 0.64 * load - 0.20 * land)
-          .addScaledVector(_l, A.side * spread - (left ? 0.92 * cross : 0)).addScaledVector(Y, lift);
-        swingTo(A.upper, A.fore, _dir, w);
-        _dir.copy(_f).multiplyScalar(0.48 + reach + 0.17 * elbow - 0.62 * load - 0.35 * open)
-          .addScaledVector(_l, A.side * (spread * 0.72 - 0.66 * tuck) - (left ? 1.76 * wrist : 0))
-          .addScaledVector(Y, lift + 0.37 + 0.38 * tuck + 0.42 * elbow - 0.41 * open + (left ? -0.4 : 0.89) * (wrist - cross));
-        swingTo(A.fore, A.hand, _dir, w);
-        const relax = 0.36 * drive + 0.20 * elbow + 0.87 * open;
-        relaxHand(A, relax * w);
-      }
-      rotRootAxis(neck, Y, (-twist * 0.75 + 0.39 * tuck) * w);
-      rotRootAxis(neck, X, (0.16 * air + 0.14 * cock) * w);
-      rotRootAxis(head, X, (0.20 * air + 0.18 * cock - 0.14 * strike + 0.08 * load) * w);
+      fireVolley(a, w);
     }
 
     root.updateMatrixWorld(true);
     let floor = Infinity;
     for (const b of floorPoints) {
       _d.setFromMatrixPosition(b.matrixWorld);
+      // The cast stands on boots poseFoot has already set to sole height.
+      // Lifting the whole body for a toe would jolt it on every step.
+      if (type === 'fire_tornado' && soles.has(b)) continue;
       const margin = b === head ? 0.12 : b === hips || b === spine ? 0.08 : 0.035;
       floor = Math.min(floor, _d.y - margin);
     }

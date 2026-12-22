@@ -25,7 +25,11 @@ export function applyReaction(actor, type, dir, strength = 1, loseBall = true) {
   else actor.vel.multiplyScalar(keepVel).addScaledVector(_dir, (fall ? 1.9 : 0.72) * s);
   const maxSpeed = charged ? 8 : fall ? 6.2 : 5.4;
   if (actor.vel.length() > maxSpeed) actor.vel.setLength(maxSpeed);
-  const mode = fwd < -0.2 ? 'back' : fwd > 0.2 ? 'front' : 'side';
+  // He goes down the way he was hit: the nearest of the three falls, turned by
+  // whatever angle is left over.
+  const near = side >= 0 ? 1 : -1;
+  const mode = Math.abs(side) > Math.abs(fwd) ? 'side' : fwd > 0 ? 'front' : 'back';
+  const turn = mode === 'side' ? Math.atan2(-near * fwd, near * side) : mode === 'front' ? Math.atan2(side, fwd) : Math.atan2(-side, -fwd);
   actor.reaction = {
     type: fall ? 'fall' : 'stumble',
     phase: fall ? 'fall' : 'stumble',
@@ -37,7 +41,9 @@ export function applyReaction(actor, type, dir, strength = 1, loseBall = true) {
     dirZ: _dir.z,
     pitch: clamp(fwd, -1, 1) * (fall ? 1.18 : 0.28),
     roll: -clamp(side, -1, 1) * (fall ? 0.42 : 0.30),
-    side: side >= 0 ? 1 : -1,
+    side: near,
+    turn,
+    marks: null,
   };
   if (loseBall) {
     actor.hasBall = false;
@@ -46,6 +52,8 @@ export function applyReaction(actor, type, dir, strength = 1, loseBall = true) {
   actor.touchPlan = null;
   actor.controlLock = Math.max(actor.controlLock || 0, fall ? 1.15 : loseBall ? 0.28 : 0.14);
   if (fall && actor.character.kicking) actor.character.snapFeet();
+  // The grass under his boots at the moment of the hit.
+  if (fall) actor.reaction.marks = actor.character.feet?.map((foot) => ({ x: foot.pos.x, z: foot.pos.z })) ?? null;
   actor.onReaction?.(actor.reaction);
   return actor.reaction;
 }
@@ -106,17 +114,17 @@ export function updateReaction(actor, dt, ball, input = null, camera = null) {
     }
   } else if (r.phase === 'fall') {
     const phase = clamp(r.t / r.duration, 0, 1);
-    action = { type: 'fall', mode: r.mode, phase, pitch: r.pitch, roll: r.roll, side: r.side, weight: smooth(r.t, 0, 0.12) };
+    action = { type: 'fall', mode: r.mode, phase, pitch: r.pitch, roll: r.roll, side: r.side, turn: r.turn, marks: r.marks, weight: smooth(r.t, 0, 0.12) };
     if (phase >= 1) {
       r.phase = 'getup';
       r.t = 0;
       actor.vel.set(0, 0, 0);
       actor.speedF = 0;
-      action = { type: 'getup', mode: r.mode, phase: 0, pitch: r.pitch, roll: r.roll, side: r.side, weight: 1 };
+      action = { type: 'getup', mode: r.mode, phase: 0, pitch: r.pitch, roll: r.roll, side: r.side, turn: r.turn, weight: 1 };
     }
   } else {
     const phase = clamp(r.t / 0.95, 0, 1);
-    action = { type: 'getup', mode: r.mode, phase, pitch: r.pitch, roll: r.roll, side: r.side, weight: 1 - smooth(phase, 0.78, 1) };
+    action = { type: 'getup', mode: r.mode, phase, pitch: r.pitch, roll: r.roll, side: r.side, turn: r.turn, weight: 1 - smooth(phase, 0.86, 1) };
     if (phase >= 1) {
       actor.reaction = null;
       actor.vel.set(0, 0, 0);

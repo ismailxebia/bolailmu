@@ -3,6 +3,7 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { DEFAULT_STYLE, STYLE_NAMES } from '../core/styles.js';
+import { WaterPass } from './water.js';
 
 // Colour grade in linear HDR, done inside the output pass right before tone
 // mapping (one full-screen pass instead of two): cool shadows, warm
@@ -157,13 +158,27 @@ function createComposer(renderer, scene, camera, quality, style, type, effect, g
   const ink = style === 'anime';
   const paint = style === 'watercolor';
   const rt = new THREE.WebGLRenderTarget(size.x, size.y, {
-    type, samples: quality.msaa,
-    depthTexture: ink || paint || atmosphere ? new THREE.DepthTexture(size.x, size.y) : null,
+    type, samples: quality.msaa, depthTexture: new THREE.DepthTexture(size.x, size.y),
   });
   const composer = new EffectComposer(renderer, rt);
+  // Only the scene has edges to smooth. The passes after it fill the screen,
+  // so they hand their picture on in buffers without samples of their own. A
+  // pass may still read the depth of the one before last, never write to it.
+  composer.renderTarget2.samples = 0;
+  const spare = composer.renderTarget2.clone();
+  const chain = [composer.renderTarget2, spare, rt];
+  let turn = 0;
+  composer.swapBuffers = () => {
+    composer.readBuffer = composer.writeBuffer;
+    composer.writeBuffer = chain[++turn % 3];
+  };
   // Use the actual integer drawing buffer size even at fractional DPR.
   composer.setPixelRatio(1);
   composer.addPass(new RenderPass(scene, camera));
+  // Before the fog, the ink lines and the bloom, which treat it as part of
+  // the scene. Skipped while the pitch is dry.
+  const water = new WaterPass(camera, quality, shared, type);
+  composer.addPass(water);
   const air = atmosphere ? atmosphere.createPass(camera, quality, { writeDepth: paint }) : null;
   if (air) composer.addPass(air);
   const anime = ink ? new effect.AnimePass(camera, quality, shared, air?.transmittance, air?.sceneDepth) : null;
@@ -195,6 +210,7 @@ function createComposer(renderer, scene, camera, quality, style, type, effect, g
     setSize() {
       renderer.getDrawingBufferSize(size);
       composer.setSize(size.x, size.y);
+      spare.setSize(size.x, size.y);
     },
     render(dt, focus, s) {
       if (anime) {
@@ -206,6 +222,10 @@ function createComposer(renderer, scene, camera, quality, style, type, effect, g
       u.uLift.value.copy(s.lift);
       u.uSaturation.value = s.saturation;
       if (paint) u.uNight.value = s.night;
+      water.enabled = water.active;
+      turn = 0;
+      composer.readBuffer = rt;
+      composer.writeBuffer = chain[0];
       composer.render(dt);
     },
     dispose() {
@@ -213,6 +233,7 @@ function createComposer(renderer, scene, camera, quality, style, type, effect, g
       bloom?.materialHighPassFilter.dispose();
       for (const pass of composer.passes) pass.dispose();
       composer.dispose();
+      spare.dispose();
     },
   };
 }

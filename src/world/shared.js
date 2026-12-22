@@ -62,6 +62,8 @@ export function createSharedUniforms({
     uNight: { value: 0 },
     uAnime: { value: 0 },
     uFireGlow: { value: new THREE.Vector4(0, 0, 0, 0) },
+    // an ultimate in full daylight: caster xyz, how far the pitch dims around it
+    uHush: { value: new THREE.Vector4(0, 0, 0, 0) },
     uWarmBounce: { value: new THREE.Vector4(0, 0, 0, 0) },
     uVenom: { value: 0 },
     uCoolBounce: { value: new THREE.Vector4(0, 0, 0, 0) },

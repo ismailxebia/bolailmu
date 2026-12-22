@@ -9,7 +9,7 @@ const RESIST_TIME = 0.40; // real seconds from glove contact to release
 const POSE_TIME = 0.18;
 const HOLD_RATE = 0.22;
 // The portrait occupies the whole pause, starting on the first held frame.
-export const CUT_IN_TIME = 1.65;
+export const CUT_IN_TIME = 1.4;
 const FULL_DISTANCE = 12; // metres travelled together, excluding loose-ball chases
 const { smoothstep, lerp, clamp } = THREE.MathUtils;
 
@@ -122,14 +122,33 @@ export class SharkShot {
     return this.clash && !this.resisting ? this.clash.age - this.clash.releasedAt : 0;
   }
 
+  // Metres of the shot left before the goal line.
+  get remaining() {
+    return (this.target.x - this.position.x) / (this.dir.x || Math.sign(this.target.x));
+  }
+
+  // 0..1 as the wave gathers in front of the goal.
+  get swell() {
+    if (this.stage !== 'flight' && !this.flightTime) return 0;
+    return (1 - smoothstep(this.remaining, 2.4, 7.5)) * smoothstep(this.travel, 0.9, 3.6);
+  }
+
   get rate() {
-    if (!this.cinematic || this.clash) return 1;
+    if (!this.cinematic) return 1;
+    // A breakthrough crosses the line in a tenth of a second. Hold that
+    // beat long enough to see the ball beat the keeper and reach the net.
+    if (this.clash) return this.resisting || !this.clash.through ? 1 : lerp(0.25, 1, smoothstep(this.releaseAge, 0.2, 0.5));
     if (this.stage === 'windup') {
       if (this.holdTime >= this.holdDuration) return 0.48;
       const t = this.player.character.kickTime;
       return t >= POSE_TIME ? 0 : lerp(0.52, HOLD_RATE, smoothstep(t, 0.07, POSE_TIME));
     }
-    if (this.stage === 'flight') return 0.17 + 0.45 * smoothstep(this.age, 0.12, 0.72) + 0.38 * smoothstep(this.age, 0.72, 1.18);
+    if (this.stage === 'flight') {
+      // Creep off the boot, tear past the lens across the open grass, then
+      // draw breath in front of the gloves. The line is crossed as slowly.
+      const cruise = 0.17 + 0.41 * smoothstep(this.age, 0.12, 0.62) + 0.34 * smoothstep(this.age, 0.95, 1.4);
+      return lerp(cruise, Math.min(cruise, 0.3), 1 - smoothstep(this.remaining, 2.6, 6.4));
+    }
     if (this.stage === 'outro') return lerp(this.exitRate, 1, smoothstep(this.age, 0, 0.45));
     return 1;
   }

@@ -10,6 +10,7 @@ import { createLampLightMap, addLampLightToScene } from './world/night.js';
 import { createParticles } from './world/particles.js';
 import { CameraRig, MODES } from './camera/cameraRig.js';
 import { ShotCamera } from './camera/shotCamera.js';
+import { Foreground } from './camera/foreground.js';
 import { choosePlayer, roster, rivalOf } from './ui/roster.js';
 import { AnacondaShot } from './game/anacondaShot.js';
 import { createAnacondaEffect } from './game/anacondaEffect.js';
@@ -24,7 +25,7 @@ import { FireTornado } from './game/fireTornado.js';
 import { CHARGE_LOAD } from './game/fireCharge.js';
 import { createFireChargeEffect } from './game/fireChargeEffect.js';
 import { createFireTornadoEffect } from './game/fireTornadoEffect.js';
-import { createPuddles } from './game/puddles.js';
+import { createWater } from './game/water.js';
 import { createCutIn } from './ui/cutIn.js';
 import { createGoalBanner } from './ui/goalBanner.js';
 import { createEnergyMeter } from './ui/energy.js';
@@ -212,9 +213,10 @@ async function init(saved = {}) {
   }
   const {
     opponent, duel, celebration,
-    waterShield, fireKeeper, fireTornado, shot, ultimate, defense, quakeActors, shotCamera,
-    drawWaterShield, drawFireTornado, drawCharge, drawDefense, drawShot, puddles,
+    waterShield, fireKeeper, fireTornado, shot, ultimate, defense, quakeActors, shotCamera, foreground,
+    drawWaterShield, drawFireTornado, drawCharge, drawDefense, drawShot, water,
   } = drillOnly ? {} : await setupSkills();
+  const people = lab?.actors ?? [player, opponent, keeper, allyKeeper]; // whoever can stand in the water or in front of the lens
 
   const skills = pairs ? new TeamSkills(lab, opponent, shot, fireTornado, defense, waterShield, celebration, world.goalNet) : null;
 
@@ -248,9 +250,10 @@ async function init(saved = {}) {
     const drawDefense = snake ? createQuake(scene, shared, quality) : createWhirlpool(scene, shared, env.skyUniforms);
     const quakeActors = snake ? [...(lab?.actors ?? [player, opponent, keeper, allyKeeper]), ball]
       .map(({ pos }) => ({ pos, height: 0 })) : null;
+    const water = createWater(shared, env.skyUniforms, { goal: map.field });
     const shotCamera = new ShotCamera();
-    const drawShot = snake ? createAnacondaEffect(scene, shared, quality) : createSharkEffect(scene, shared, env.skyUniforms);
-    const puddles = createPuddles(scene, shared, env.skyUniforms, bounds);
+    const foreground = new Foreground();
+    const drawShot = snake ? createAnacondaEffect(scene, shared, quality) : createSharkEffect(water);
     if (snake) {
       shot.onSummon = () => ambience.anacondaCue('earth');
       shot.onFracture = () => ambience.anacondaFracture();
@@ -270,7 +273,6 @@ async function init(saved = {}) {
     shot.onSplash = () => {
       if (snake) return ambience.anaconda(true);
       ambience.surge(true);
-      puddles.spawn(shot);
     };
     defense.onCast = () => ambience.castSkill(STOMP_HIT, snake);
     defense.onCancelCast = () => ambience.stopCast();
@@ -278,13 +280,13 @@ async function init(saved = {}) {
     waterShield.onCast = () => ambience.waterShieldCast(SHIELD_ERUPT);
     waterShield.onErupt = (pos) => {
       ambience.surge(true);
-      puddles.spawnAt(pos.x + waterShield.outDir * 0.65, pos.z, waterShield.outDir, 0, 2.8);
+      water.spawnAt(pos.x + waterShield.outDir * 0.65, pos.z, waterShield.outDir, 0, 2.8);
     };
     waterShield.onBlock = (pos) => {
       ambience.waterShieldHit();
-      puddles.spawnAt(pos.x + waterShield.outDir * 0.45, pos.z, waterShield.outDir, 0, 2.2);
+      water.spawnAt(pos.x + waterShield.outDir * 0.45, pos.z, waterShield.outDir, 0, 2.2);
     };
-    waterShield.onCollapse = (pos) => puddles.spawnAt(pos.x + waterShield.outDir * 0.55, pos.z, waterShield.outDir, 0, 3.0);
+    waterShield.onCollapse = (pos) => water.spawnAt(pos.x + waterShield.outDir * 0.55, pos.z, waterShield.outDir, 0, 3.0);
     opponent.onCharge = () => ambience.fireTornadoWindup();
     opponent.onChargeCancel = () => ambience.stopFireCast();
     opponent.onChargeLaunch = () => {
@@ -301,12 +303,12 @@ async function init(saved = {}) {
     fireTornado.onClash = (kind) => ambience.glove(kind === 'steam' ? 'ultimate_block' : 'ultimate_contact');
     fireTornado.onImpact = (kind, pos) => {
       ambience.fireTornadoImpact(kind);
-      if (kind === 'steam') puddles.spawnAt(pos.x + waterShield.outDir * 0.65, pos.z, waterShield.outDir, 0, 3.2);
+      if (kind === 'steam') water.spawnAt(pos.x + waterShield.outDir * 0.65, pos.z, waterShield.outDir, 0, 3.2);
     };
     return {
       opponent, duel, celebration,
-      waterShield, fireKeeper, fireTornado, shot, ultimate, defense, quakeActors, shotCamera,
-      drawWaterShield, drawFireTornado, drawCharge, drawDefense, drawShot, puddles,
+      waterShield, fireKeeper, fireTornado, shot, ultimate, defense, quakeActors, shotCamera, foreground,
+      drawWaterShield, drawFireTornado, drawCharge, drawDefense, drawShot, water,
     };
   }
 
@@ -576,7 +578,7 @@ async function init(saved = {}) {
     waterShield,
     fireTornado,
     celebration,
-    puddles,
+    water,
     trail,
     birds,
     crowd,
@@ -855,14 +857,15 @@ async function init(saved = {}) {
   function drawSkills(realDt, worldDt) {
     if (snake && (shot.stage === 'idle' || (shot.stage === 'windup' && !shot.cinematic)
         || (shot.stage === 'outro' && !shot.flightTime))) ambience.stopAnacondaCast();
-    drawShot(shot, post.target.height, stamps);
+    if (snake) drawShot(shot, post.target.height, stamps);
+    else drawShot(shot, realDt);
     drawDefense(defense, post.target.height);
     drawWaterShield(waterShield, realDt, post.target.height);
     drawFireTornado(fireTornado, realDt, post.target.height);
     drawCharge?.(worldDt, post.target.height, reduced.matches, realDt);
     hud.defense(defense, !pairs || skills.canDefend);
     hud.waterShield(waterShield, skills?.choice.choosing ? skills.choice : fireTornado, !pairs || (lab.started && skills.canCast));
-    puddles.update(realDt, player, ball);
+    water.update((shot.stage === 'idle' ? worldDt : realDt) * water.rate, { people, ball });
     meter(ultimate, !pairs || skills.canShoot, !pairs || skills.captain);
     if (!pairs) defense.stamps(stamps);
     waterShield.stamps(stamps);
@@ -876,12 +879,16 @@ async function init(saved = {}) {
       const radius = shot.stage === 'flight' ? 0.87 : 0.87 + shot.age * 2.75;
       stamps.push({ x: shot.position.x, z: shot.position.z, radius, strength: 1, outward: 1 });
     }
-    puddles.stamps(stamps);
   }
 
   function skillCamera(celebCam, allowCinema, realDt, carrier) {
     const shieldCam = !celebCam && shotCamera.applyWaterShield(rig, waterShield);
     const fireCam = !celebCam && !shieldCam && shotCamera.applyFireTornado(rig, fireTornado);
+    if (fireCam) {
+      foreground.update(camera, people, fireTornado.actor.character,
+        fireTornado.stage === 'windup' ? fireTornado.actor.pos : null, fireKeeper,
+        visit => shotCamera.fireLenses(camera, fireTornado, visit));
+    } else foreground.reset();
     const tracking = celebCam || shieldCam || fireCam || shotCamera.applyStomp(rig, defense) || shotCamera.apply(rig, shot);
     cinema(celebCam || shieldCam || fireCam || (tracking && (shot.stage !== 'outro' || shot.age < 0.63)));
     // The defensive camera leaves the joystick, kick and shot meter live.

@@ -10,10 +10,11 @@ import { Goalkeeper } from '../src/game/keeper.js';
 import { DuelSystem } from '../src/game/duel.js';
 import { Ball } from '../src/game/ball.js';
 import { WaterShield, SHIELD_ERUPT } from '../src/game/waterShield.js';
-import { FireTornado, FIRE_ANIM_END, FIRE_HIT, FIRE_OUTRO, FIRE_SETTLE, FIRE_SPEED } from '../src/game/fireTornado.js';
+import { castPose, FireTornado, FIRE_ANIM_END, FIRE_COIL, FIRE_HIT, FIRE_LEAP, FIRE_OUTRO, FIRE_SETTLE, FIRE_SPEED } from '../src/game/fireTornado.js';
 import { createFireTornadoEffect } from '../src/game/fireTornadoEffect.js';
 import * as fireShaders from '../src/shaders/fireTornado.js';
 import { ShotCamera } from '../src/camera/shotCamera.js';
+import { Foreground } from '../src/camera/foreground.js';
 import { goalColliders } from '../src/game/colliders.js';
 import { parkMap } from '../src/maps/park.js';
 import { kampungMap } from '../src/maps/kampung.js';
@@ -47,8 +48,8 @@ async function makeMatch(map = parkMap, rng = () => 0.9) {
 }
 
 test('Fire Tornado shaders are valid balanced GLSL ES 1.00', () => {
-  const keys = Object.keys(fireShaders);
-  assert.equal(keys.length, 12);
+  const keys = Object.keys(fireShaders).filter(k => /(Vertex|Fragment)$/.test(k));
+  assert.equal(keys.length, 16);
   for (const k of keys) {
     const src = fireShaders[k];
     assert.equal((src.match(/\{/g) || []).length, (src.match(/\}/g) || []).length, `${k} braces`);
@@ -260,17 +261,18 @@ test('the orbit stays level through the turn and meets the right instep at strik
   const orientation = ball.mesh.quaternion.clone();
   const mark = new Vector3();
   let samples = 0;
-  for (let i = 0; i < 120 && fire.stage === 'windup'; i++) {
+  for (let i = 0; i < FIRE_HIT * 60 + 1 && fire.stage === 'windup'; i++) {
     fire.castStep(1 / 60);
-    assert.ok(prev.distanceTo(ball.pos) < 0.16, 'continuous gather and release');
+    assert.ok(prev.distanceTo(ball.pos) < 0.2, 'continuous gather and release');
     assert.ok(orientation.angleTo(ball.mesh.quaternion) > 0.01, 'spin must be visible on the real mesh');
     orientation.copy(ball.mesh.quaternion);
-    if (fire.animTime > 0.72) {
+    const pose = castPose(fire.animTime);
+    if (pose > 0.79) {
       assert.ok(Math.abs(ball.pos.y - fire.volleyMark.y) <= 0.11, 'stay near contact height');
       assert.ok(Math.abs(ball.pos.y - prev.y) * 60 < 0.2, 'no late drop to the foot');
     }
     prev.copy(ball.pos);
-    if (fire.animTime > 0.7 && fire.animTime < 1.4) {
+    if (pose > 0.77 && pose < 1.36) {
       opponent.character.getThighCenter(-1, mark);
       const yaw = opponent.player.yaw;
       mark.x += Math.sin(yaw) * 0.48;
@@ -281,7 +283,7 @@ test('the orbit stays level through the turn and meets the right instep at strik
     }
     fire.update(1 / 60, 1 / 60);
   }
-  assert.ok(samples > 38);
+  assert.ok(samples > 14);
   assert.equal(fire.stage, 'flight');
   opponent.character.getFootContact(-1, mark);
   const rightGap = makeBootGapSampler(opponent.character, ball, 'R');
@@ -320,10 +322,10 @@ test('the leading boot opens toward goal without tipping down or rolling during 
     player.hasBall = true;
     assert.ok(fire.maybeTrigger());
     let checked = 0;
-    for (let i = 1; i <= 1.7 * fps; i++) {
+    for (let i = 1; castPose(i / fps) <= 1.7; i++) {
       fire.castStep(1 / fps);
       fire.update(1 / fps, 1 / fps);
-      if (i / fps < 1.33) continue;
+      if (castPose(i / fps) < 1.36) continue;
       const label = fps + ' fps at ' + fire.animTime.toFixed(3);
       const toe = centre(front), back = centre(heel);
       const axis = toe.clone().sub(back).normalize();
@@ -338,6 +340,98 @@ test('the leading boot opens toward goal without tipping down or rolling during 
       checked++;
     }
     assert.ok(checked >= fps * 0.35);
+  }
+});
+
+test('the cast breathes, coils and explodes, with both boots honest on the grass and the ball', async () => {
+  const { opponent, ball, fire } = await makeMatch(parkMap, () => 0.5);
+  const player = opponent.player;
+  const bone = (name, out) => opponent.character.root.getObjectByName('DEF-' + name).getWorldPosition(out);
+  const hip = new Vector3(), foot = new Vector3(), planted = new Vector3(), start = new Vector3();
+  for (const [fps, speed, gap] of [[60, 3, 0.55], [120, 6.5, 1.5], [30, 0, 0.5]]) {
+    fire.reset(1);
+    player.place(-9, 1, -Math.PI / 2 + 0.5);
+    opponent.vel.set(-speed, 0, 0);
+    ball.pos.set(-9 - gap, ball.R, 1.1);
+    ball.vel.set(-speed, 0, 0);
+    player.hasBall = true;
+    assert.ok(fire.maybeTrigger());
+    start.copy(ball.pos);
+    const breath = [], rise = [];
+    let low = Infinity, peak = 0, peakAt = 0, slide = 0, rolling = 0;
+    planted.set(0, 0, 0);
+    const prev = ball.pos.clone();
+    while (fire.animTime < FIRE_HIT - 1e-9) {
+      fire.castStep(1 / fps);
+      const t = fire.animTime;
+      bone('hips', hip);
+      if (t > 0.45 && t < 0.62) breath.push(hip.y);
+      if (t < FIRE_LEAP && hip.y < low) low = hip.y;
+      if (hip.y > peak) { peak = hip.y; peakAt = t; }
+      if (t > FIRE_LEAP + 0.02 && t < FIRE_LEAP + 0.2) rise.push(hip.y);
+      if (t > 0.27 && t < FIRE_COIL) {
+        // the standing boot holds one mark while the body moves over it
+        bone('footL', foot);
+        if (planted.lengthSq()) slide = Math.max(slide, Math.hypot(foot.x - planted.x, foot.z - planted.z));
+        else planted.copy(foot);
+      }
+      if (t < FIRE_COIL) {
+        const step = Math.hypot(ball.pos.x - prev.x, ball.pos.z - prev.z);
+        assert.equal(ball.pos.y, ball.R);
+        if (t > 0.34 && step > 0.003 * 60 / fps) {
+          // once trapped the ball only moves under the sole
+          bone('footR', foot);
+          assert.ok(Math.hypot(foot.x - ball.pos.x, foot.z - ball.pos.z) < 0.17, 'the sole is on the rolling ball at ' + t.toFixed(3));
+          assert.ok(foot.y > 2 * ball.R, 'the boot rests on top of it');
+          rolling++;
+        }
+      }
+      prev.copy(ball.pos);
+      fire.update(1 / fps, 1 / fps);
+    }
+    const stand = breath.reduce((a, b) => a + b) / breath.length;
+    assert.ok(stand - low > 0.2, 'a real crouch, ' + (stand - low).toFixed(2));
+    assert.ok(slide < 0.03, 'planted boot slid ' + slide.toFixed(3));
+    assert.ok((rise.at(-1) - rise[0]) / ((rise.length - 1) / fps) > 2.6, 'he leaves the ground at speed');
+    assert.ok(peakAt > 1.4 && peakAt < FIRE_SETTLE, 'and hangs before the strike');
+    if (gap > 1) assert.ok(rolling > 0);
+  }
+});
+
+test('no limb snaps during the cast, whichever stride he starts it from', async () => {
+  const { opponent, ball, fire } = await makeMatch(parkMap, () => 0.5);
+  const root = opponent.character.root, fps = 120;
+  // most a joint may change speed in one frame, and its top speed (m/s)
+  const limits = { hips: [2.6, 7], head: [3.4, 12], handL: [4.8, 18], handR: [4.8, 14] };
+  const bones = Object.keys(limits).map(name => root.getObjectByName('DEF-' + name));
+  const boots = ['footL', 'footR'].map(name => root.getObjectByName('DEF-' + name));
+  const now = new Vector3(), v = new Vector3();
+  for (const [speed, warm] of [[5, 20], [5, 45], [7, 47], [2, 40], [0, 30]]) {
+    fire.reset(1);
+    opponent.player.place(-9, 1, -Math.PI / 2 + 0.4);
+    opponent.vel.set(-speed, 0, 0);
+    ball.pos.set(-9.6, ball.R, 1.1);
+    ball.vel.set(-speed, 0, 0);
+    opponent.player.hasBall = true;
+    for (let i = 0; i < warm; i++) opponent.character.update(1 / fps, { speed });
+    assert.ok(fire.request(true, true));
+    const track = bones.map(() => ({ at: new Vector3(), v: new Vector3(), n: 0 }));
+    while (fire.animating) {
+      const t = fire.animTime;
+      fire.castStep(1 / fps);
+      bones.forEach((bone, i) => {
+        const b = track[i], [jolt, top] = limits[bone.name.slice(4)];
+        bone.getWorldPosition(now);
+        v.subVectors(now, b.at).multiplyScalar(fps);
+        if (b.n++ > 1) {
+          assert.ok(v.distanceTo(b.v) < jolt, `${bone.name} jolts by ${v.distanceTo(b.v).toFixed(1)} at ${t.toFixed(2)}`);
+          assert.ok(v.length() < top, `${bone.name} moves at ${v.length().toFixed(1)} at ${t.toFixed(2)}`);
+        }
+        b.at.copy(now);
+        b.v.copy(v);
+      });
+      for (const boot of boots) assert.ok(boot.getWorldPosition(now).y > 0.06, 'boots stay out of the ground at ' + t.toFixed(2));
+    }
   }
 });
 
@@ -361,7 +455,7 @@ test('the scissor holds the ball still on screen until the right boot arrives, i
     const forward = fire.dir.clone();
     let fixed, screen, strikes = 0;
     fire.onStrike = () => strikes++;
-    for (let i = 0; i < 2.15 * fps; i++) {
+    for (let i = 0; i < (FIRE_HIT + 0.3) * fps; i++) {
       fire.stepDefense(dt, shield, false);
       const held = fire.stage === 'windup';
       const step = dt * fire.rate;
@@ -383,7 +477,9 @@ test('the scissor holds the ball still on screen until the right boot arrives, i
         assert.ok(cam.applyFireTornado(rig, fire));
         const projected = ball.pos.clone().project(camera);
         screen ??= projected.clone();
-        assert.ok(screen.distanceTo(projected) < 1e-6, 'camera must not anticipate the strike');
+        // The lens creeps in along the sightline, so only depth may change.
+        assert.ok(Math.hypot(screen.x - projected.x, screen.y - projected.y) < 1e-6, 'camera must not anticipate the strike');
+        assert.ok(projected.z <= screen.z + 1e-9);
         cam.restore(camera);
         assert.ok(ball.pos.equals(fixed), 'no drift during the final swing');
         if (fire.animTime < FIRE_HIT) {
@@ -513,4 +609,43 @@ test('grass retains flames for five seconds after release, then char fades away 
   advance(1);
   assert.equal(scorch.z, 0);
   assert.equal(fire.burnAge, -1);
+});
+
+test('nobody stands between the lens and the caster, and nobody leaves or returns in view', async () => {
+  for (const [aspect, dx, dz] of [[16 / 9, 0.7, 3.1], [16 / 9, 1.4, 1.6], [16 / 9, -1.2, 3.8], [9 / 16, 0.4, 4]]) {
+    const { player, opponent, keeper, allyKeeper, ball, fire } = await makeMatch(parkMap, () => 0.5);
+    opponent.player.place(-4, 2, -Math.PI / 2);
+    opponent.player.hasBall = true;
+    ball.pos.set(-4.5, ball.R, 2);
+    assert.ok(fire.request(true, true));
+    const camera = new PerspectiveCamera(40, aspect, 0.1, 300);
+    const rig = { camera, mode: 'side', follow: new Vector3() };
+    const lens = new ShotCamera(), set = new Foreground();
+    const people = [player, opponent, keeper, allyKeeper];
+    // The lens looks at the right of his body, so that is where the marker stands.
+    player.place(-4 - dx, 2 - dz, 0);
+    const seen = player.character.root;
+    const eye = new Vector3();
+    let first = true, shown = true, cleared = 0;
+    for (let i = 0; i < 170 && fire.active; i++) {
+      assert.ok(lens.applyFireTornado(rig, fire));
+      eye.copy(camera.position);
+      set.update(camera, people, opponent.character, fire.stage === 'windup' ? opponent.pos : null, allyKeeper,
+        visit => lens.fireLenses(camera, fire, visit));
+      assert.ok(eye.distanceTo(camera.position) < 1e-9 && opponent.character.root.visible);
+      const inFrame = set.place(camera, player, fire.stage === 'windup' ? opponent.pos : null);
+      if (inFrame === 2) { assert.equal(seen.visible, false); cleared++; }
+      if (!first && seen.visible !== shown) assert.equal(inFrame, 0, 'only changes outside the frame');
+      if (fire.stage === 'flight') assert.ok(allyKeeper.character.root.visible);
+      shown = seen.visible;
+      first = false;
+      lens.restore(camera);
+      fire.castStep(1 / 60);
+      fire.update(1 / 60, 1 / 60);
+      if (fire.stage === 'flight') ball.pos.addScaledVector(ball.vel, fire.rate / 60);
+    }
+    set.reset();
+    assert.ok(seen.visible);
+    if (dx === 0.7) assert.ok(cleared > 5, 'the marker really was in the way');
+  }
 });

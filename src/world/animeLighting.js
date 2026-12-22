@@ -137,7 +137,11 @@ export function createAnimeLighting(shared, sky, actors, ball) {
       // Let the incoming filaments light the boot during the close-up.
       // The wide shot's full bounce washes out the leather at this scale.
       let bounce = power;
-      if (shot.kind === 'anaconda') {
+      if (shot.kind !== 'anaconda') {
+        // Clear water throws a tint on the grass and the boots, not a
+        // floodlight: the blades pressed flat under it turned white.
+        bounce *= 0.3 + 0.16 * shot.pressure;
+      } else {
         if (shot.stage === 'windup') {
           const t = shot.compression;
           bounce *= .37 - .27 * smoothstep(t, 0, .39) + .17 * smoothstep(t, .55, 1);

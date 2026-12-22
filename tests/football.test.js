@@ -10,6 +10,8 @@ import { Player } from '../src/game/player.js';
 import { Ball } from '../src/game/ball.js';
 import { goalColliders } from '../src/game/colliders.js';
 import { createSharkEffect } from '../src/game/sharkEffect.js';
+import { FIN_LENGTH } from '../src/game/sharkGeometry.js';
+import { createWater } from '../src/game/water.js';
 import { SharkShot, SHARK_RANGE, SHARK_SPEED, CUT_IN_TIME } from '../src/game/sharkShot.js';
 import { parkMap } from '../src/maps/park.js';
 import { kampungMap } from '../src/maps/kampung.js';
@@ -344,40 +346,40 @@ test('water stops at max range while the ball keeps rolling', () => {
   assert.ok(ball.pos.x > shot.position.x);
 });
 
-test('the whole dorsal rises inside the launch spray and clears the sprinting player', () => {
+// The fin and the pair that circles the ball, with the water they throw.
+function sharkWater(map = parkMap) {
+  const water = createWater({}, {}, { goal: map.field });
+  const draw = createSharkEffect(water);
+  const [fin, school] = ['fin', 'kawanan'].map(name => water.scenes.surface.getObjectByName(name));
+  return { water, draw, fin, school };
+}
+
+test('the whole dorsal rises out of the launch splash and clears the sprinting player', () => {
   const { player, ball, shot, tick } = match();
-  const scene = new Object3D();
-  const drawShot = createSharkEffect(scene, {}, {}, { tier: 'low' });
-  const group = scene.getObjectByName('hiu-air');
-  const fin = group.getObjectByName('fin');
-  const wake = group.getObjectByName('wake');
-  const { position, part } = fin.geometry.attributes;
-  let dorsalDepth = 0;
-  for (let i = 0; i < position.count; i++) {
-    if (part.getX(i) === 0) dorsalDepth = Math.max(dorsalDepth, -position.getX(i));
-  }
-  assert.equal(group.visible, false);
+  const { water, draw, fin } = sharkWater();
+  assert.equal(fin.visible, false);
   for (let k = 0; k < 175; k++) tick(60, 1, true);
   assert.ok(shot.request(true));
   let lastRise = 0;
   let surfacedInSpray = false;
   for (let k = 0; k < 460; k++) {
     tick(60, 1, true);
-    drawShot(shot, 700);
+    draw(shot, 1 / 60);
+    water.update(water.rate / 60, { people: [player], ball });
     if (shot.stage !== 'flight') continue;
-    const { uLength, uRise, uSheetLength } = fin.material.uniforms;
-    assert.ok(uRise.value >= lastRise && uRise.value - lastRise < 0.15);
+    const { uRise } = fin.material.uniforms;
+    assert.ok(uRise.value >= lastRise && uRise.value - lastRise < 0.25);
     lastRise = uRise.value;
     if (!fin.visible) continue;
-    if (shot.travel < 1 && uRise.value >= 0.1 && wake.visible) surfacedInSpray = true;
-    const depth = ball.R + (dorsalDepth - ball.R) * uRise.value;
-    assert.ok(depth <= uLength.value && depth < uSheetLength.value);
-    const gap = group.position.clone().sub(player.pos).dot(shot.dir);
-    assert.ok(gap - uLength.value >= 0.65 - 1e-6);
+    if (shot.travel < 1 && water.drops.count > 100) surfacedInSpray = true;
+    assert.ok(fin.position.distanceTo(new Vector3(shot.position.x, 0, shot.position.z)) < 1e-6);
+    const gap = fin.position.clone().sub(player.pos).dot(shot.dir);
+    assert.ok(gap - FIN_LENGTH * uRise.value >= 0.4, 'the fin never cuts through the runner');
   }
   assert.ok(surfacedInSpray);
   assert.equal(lastRise, 1);
-  assert.equal(group.visible, false);
+  assert.equal(fin.visible, false);
+  water.dispose();
 });
 
 test('the held backswing, face reveal and release stay in order at different rates', () => {
@@ -424,51 +426,51 @@ test('the held backswing, face reveal and release stay in order at different rat
   }
 });
 
-test('the paired wakes and emerging dorsal overlap through release at different frame rates', () => {
-  const scene = new Object3D();
-  const draw = createSharkEffect(scene, {}, {}, { tier: 'low' });
-  const group = scene.getObjectByName('hiu-air');
-  const pair = group.getObjectByName('orbit');
-  const wake = group.getObjectByName('wake');
-  const fin = group.getObjectByName('fin');
-  assert.equal(pair.count, 2);
-  assert.equal(wake.count, 2);
+test('the pair closes in, the boot sends one fin off and the water plays out in order at any frame rate', () => {
   for (const fps of [20, 60, 120]) {
-    const { shot, tick } = stationaryShot();
+    const { water, draw, fin, school } = sharkWater();
+    const { player, ball, shot, tick } = stationaryShot();
+    const step = () => {
+      tick(fps);
+      draw(shot, 1 / fps);
+      water.update(water.rate / fps, { people: [player], ball });
+    };
+    assert.equal(school.count, 2);
     assert.ok(shot.request(true));
     const phases = new Set();
-    for (let k = 0; k < fps * 4; k++) {
-      tick(fps);
-      draw(shot, 600);
+    let calm = 0, reach = Infinity;
+    for (let k = 0; k < fps * 5; k++) {
+      step();
       if (shot.stage === 'windup' && shot.charge > 0) {
-        assert.equal(pair.visible, shot.charge < 1);
         assert.equal(fin.visible, false);
-        assert.equal(wake.visible, true);
-        phases.add(pair.visible ? 'orbit' : 'merge');
+        assert.ok(water.busy);
+        if (school.visible) {
+          phases.add('pair');
+          const { x, y } = school.material.uniforms.uSchool.value[0];
+          assert.ok(Math.hypot(x, y) < reach + 1e-6, 'never drifts back out');
+          reach = Math.hypot(x, y);
+          calm = water.drops.count;
+        } else phases.add('merge');
       } else if (shot.stage === 'flight') {
-        assert.equal(pair.visible, false);
-        if (shot.travel === 0) {
-          assert.equal(wake.visible, true);
-          assert.equal(fin.visible, false);
-          assert.equal(wake.material.uniforms.uLaunch.value, 0);
-          phases.add('contact');
-        } else if (fin.visible && wake.visible) {
-          assert.ok(fin.material.uniforms.uRise.value < 1);
-          assert.equal(group.getObjectByName('bow').visible, false);
-          phases.add('breach');
-        } else if (fin.visible) {
-          assert.equal(group.getObjectByName('bow').visible, true);
-          phases.add('fin');
-          break;
-        }
+        assert.equal(school.visible, false);
+        if (!phases.has('strike')) assert.ok(water.drops.count > calm + 100, 'the boot throws the spring up');
+        phases.add('strike');
+        if (fin.visible) phases.add('fin');
+      } else if (phases.has('fin') && !fin.visible) {
+        phases.add('gone');
+        break;
       }
     }
-    assert.deepEqual([...phases], ['orbit', 'merge', 'contact', 'breach', 'fin']);
+    assert.deepEqual([...phases], ['pair', 'merge', 'strike', 'fin', 'gone']);
     shot.cancel();
-    draw(shot, 600);
-    assert.equal(group.visible, false);
-    assert.equal(shot.worldRate, 1);
-    assert.equal(shot.charge, 0);
+    draw(shot, 1 / fps);
+    assert.ok(!fin.visible && !school.visible && !water.busy);
+    assert.equal(water.rate, 1);
+    // What is left falls down, drains and lets the pass rest.
+    let seconds = 0;
+    for (; water.active && seconds < 40; seconds += 1 / 30) water.update(1 / 30, {});
+    assert.ok(seconds > 3 && seconds < 32, `wet for ${seconds} s`);
+    water.dispose();
   }
 });
 

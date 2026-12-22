@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { waterLevel } from '../shaders/whirlpool.js';
+import { CELL } from './waterField.js';
 
 // Trampling field for the grass: a small ping-pong render target over the
 // playable area. Every frame the old values relax towards upright grass and
@@ -52,6 +53,10 @@ export function createTrail(renderer, shared, { rect, texel = 0.125, recover = 3
       uNoise: shared.uNoise,
       uStamp: { value: stampPos },
       uDir: { value: stampDir },
+      // the sheets of shallow water (water.js): texture, origin and direction
+      tPool: { value: [null, null] },
+      uPool: { value: [new THREE.Vector4(), new THREE.Vector4()] },
+      uPoolGrid: { value: [new THREE.Vector3(), new THREE.Vector3()] }, // cells along, across, behind. 0: dry
     },
     vertexShader: /* glsl */ `
       varying vec2 vUv;
@@ -67,7 +72,34 @@ export function createTrail(renderer, shared, { rect, texel = 0.125, recover = 3
       uniform float uDecay, uDryStep;
       uniform vec4 uStamp[${MAX_STAMPS}]; // x, z, radius, strength
       uniform vec4 uDir[${MAX_STAMPS}];   // unit direction xz, outward weight, swept length
+      uniform sampler2D tPool[2];
+      uniform vec4 uPool[2];
+      uniform vec3 uPoolGrid[2];
       varying vec2 vUv;
+      float levelAt(sampler2D tex, vec2 uv, vec2 size) {
+        vec2 p = uv * size - 0.5;
+        ivec2 i = ivec2(floor(p));
+        vec2 f = fract(p);
+        return mix(mix(texelFetch(tex, i, 0).r, texelFetch(tex, i + ivec2(1, 0), 0).r, f.x),
+          mix(texelFetch(tex, i + ivec2(0, 1), 0).r, texelFetch(tex, i + 1, 0).r, f.x), f.y);
+      }
+      // Blades lie down under the water that is really there, combed by it.
+      void flood(sampler2D tex, vec4 at, vec3 grid, vec2 world, inout vec3 acc, inout float wet) {
+        vec2 d = world - at.xy;
+        vec2 c = vec2(dot(d, at.zw) / ${CELL} + grid.z, (d.y * at.z - d.x * at.w) / ${CELL} + 0.5 * grid.y) / grid.xy;
+        if (c.x <= 0.01 || c.y <= 0.01 || c.x >= 0.99 || c.y >= 0.99) return;
+        float level = levelAt(tex, c, grid.xy);
+        if (level < -0.0299) return;
+        wet = max(wet, 0.42 * smoothstep(-0.03, 0.004, level));
+        float press = 0.96 * smoothstep(-0.006, 0.007, level);
+        if (press > acc.b) {
+          vec2 e = vec2(1.6 / grid.x, 0.);
+          vec2 slope = vec2(texture2D(tex, c - e.xy).r - texture2D(tex, c + e.xy).r,
+            texture2D(tex, c - e.yx * grid.x / grid.y).r - texture2D(tex, c + e.yx * grid.x / grid.y).r);
+          slope = mat2(at.z, at.w, -at.w, at.z) * slope + acc.rg * 0.02 + 0.0015 * (texture2D(uNoise, world * 0.21).rg - 0.5);
+          acc = vec3(normalize(slope + 1e-6) * press, press);
+        }
+      }
       void main() {
         vec4 prev = texture2D(uPrev, vUv);
         float wet = max(0., prev.a - uDryStep);
@@ -102,6 +134,8 @@ export function createTrail(renderer, shared, { rect, texel = 0.125, recover = 3
             }
           }
         }
+        if (uPoolGrid[0].x > 0.) flood(tPool[0], uPool[0], uPoolGrid[0], world, acc, wet);
+        if (uPoolGrid[1].x > 0.) flood(tPool[1], uPool[1], uPoolGrid[1], world, acc, wet);
         gl_FragColor = vec4(acc, wet);
       }
     `,
@@ -116,7 +150,17 @@ export function createTrail(renderer, shared, { rect, texel = 0.125, recover = 3
   // stamps: [{ x, z, radius, strength, dx, dz, outward }], up to MAX_STAMPS
   let idle = 0;
   function update(dt, stamps, realDt = dt) {
-    const any = shared.uFlood.value.z > 0 || stamps.some((s) => s && s.strength > 0);
+    let flooded = false;
+    const pool = material.uniforms;
+    shared.water?.pools.forEach(({ field, surface }, i) => {
+      if (field.wet) {
+        flooded = true;
+        pool.tPool.value[i] = surface;
+        pool.uPool.value[i].set(field.x, field.z, field.dx, field.dz);
+        pool.uPoolGrid.value[i].set(field.nx, field.nz, field.behind);
+      } else pool.uPoolGrid.value[i].x = 0;
+    });
+    const any = flooded || shared.uFlood.value.z > 0 || stamps.some((s) => s && s.strength > 0);
     idle = any ? 0 : idle + dt;
     if (idle > 12) return; // everything has recovered: nothing to do
     for (let i = 0; i < MAX_STAMPS; i++) {

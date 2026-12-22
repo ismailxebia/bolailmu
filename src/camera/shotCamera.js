@@ -3,14 +3,32 @@ import { STOMP_HIT } from '../game/defense.js';
 import { CELEB_DURATION, CELEB_POSE_END } from '../game/celebration.js';
 import { SHIELD_CINEMA, SHIELD_ERUPT } from '../game/waterShield.js';
 import { CHARGE_LOAD } from '../game/fireCharge.js';
-import { FIRE_OUTRO } from '../game/fireTornado.js';
+import { FIRE_COIL, FIRE_HIT, FIRE_LEAP, FIRE_OUTRO, FIRE_SETTLE, FIRE_STOP } from '../game/fireTornado.js';
+import { curve } from '../core/curve.js';
 import { CUT_IN_TIME } from '../game/sharkShot.js';
 import { CAST, castHead } from '../game/serpentPath.js';
 
 const { smoothstep, lerp, degToRad, clamp } = THREE.MathUtils;
 
+// 0..1 as a shot runs into the depth of the pitch. The lens is always on the
+// near touchline, at +Z.
+const awayFromLens = (v) => 1 - smoothstep(v.z / (Math.hypot(v.x, v.z) || 1), -0.12, 0.12);
+
 // A temporary dolly over the regular tracking camera. Its pose is restored
 // after rendering, so steering always uses the player's original camera axes.
+// The Fire Tornado cast on its real-time clock. Azimuth turns from the
+// profile of the body towards its face, lead runs towards the goal.
+const FIRE_LENS = {
+  azimuth: curve([[0, 0.90], [0.62, 0.74], [FIRE_COIL, 0.48], [1.22, 0.02], [1.50, 0.12], [FIRE_SETTLE, 0.24]]),
+  dist: curve([[0, 4.75], [0.46, 4.10], [0.70, 3.40], [FIRE_COIL, 3.50], [FIRE_LEAP, 3.95], [1.26, 4.65], [1.50, 4.75], [FIRE_SETTLE, 4.70]]),
+  height: curve([[0, 0.82], [0.46, 0.84], [0.70, 1.02], [FIRE_COIL, 0.80], [FIRE_LEAP, 1.02], [1.24, 1.56], [1.42, 1.84], [FIRE_SETTLE, 1.68]]),
+  lead: curve([[0, 0.22], [0.62, 0.10], [FIRE_COIL, 0.22], [1.30, 0.20], [FIRE_SETTLE, 0.50]]),
+  pitch: curve([[0, 0.10], [0.62, 0.0], [FIRE_COIL, 0.03], [1.20, -0.11], [1.50, -0.10], [FIRE_SETTLE, -0.04]]),
+  fov: curve([[0, 33], [0.62, 30], [FIRE_COIL, 31], [1.20, 38], [FIRE_SETTLE, 36]]),
+  width: curve([[0, 1.10], [0.62, 0.92], [FIRE_COIL, 0.98], [1.26, 1.56], [FIRE_SETTLE, 1.56]]),
+  roll: curve([[0, 0], [0.62, 0.012], [FIRE_COIL, 0.045], [1.22, -0.06], [1.52, -0.035], [FIRE_SETTLE, -0.02]]),
+};
+
 export class ShotCamera {
   constructor() {
     this.base = new THREE.Vector3();
@@ -65,7 +83,7 @@ export class ShotCamera {
     const fieldView = lerp(track, Math.min(track, -0.48), pitchSide * chase);
     const gloves = THREE.MathUtils.clamp(-Math.asin(dir.z) - 0.25, -1.16, -0.18);
     const turn = side * lerp(fieldView, gloves, close * (1 - smoothstep(release, 0, 0.21))) * amount;
-    const pitch = lerp(degToRad(rig.cur.pitch), lerp(0.268 - 0.059 * push, 0.255, chase) + 0.14 * breakWave - 0.073 * close, amount);
+    const pitch = lerp(degToRad(rig.cur.pitch), lerp(0.268 - (coil ? 0.059 : 0.15) * push, coil ? 0.255 : 0.19, chase) + 0.14 * breakWave - 0.073 * close, amount);
     // Leave room for the orbit on both sides, with a little extra headroom
     // for the strip of artwork on narrow screens.
     this.wide = cam.aspect >= 1.23;
@@ -166,6 +184,7 @@ export class ShotCamera {
       }
       cam.position.copy(this.focus).addScaledVector(this.eye, distance);
       if (coil) this.frameAnaconda(cam, shot, remaining, amount);
+      else this.frameShark(cam, shot, amount);
     }
     cam.lookAt(this.focus);
     cam.updateMatrixWorld();
@@ -249,17 +268,76 @@ export class ShotCamera {
     // Start clearing the post on approach even if neither glove connects.
     const line = 1 - smoothstep(remaining, .14, 2.93);
     const weight = Math.max(line, clash ? smoothstep(clash.age, .02, .39) : 0) * clearance;
-    if (shot.ball.goalEntry?.anaconda) {
-      const view = this.netView;
-      view.entry = shot.ball.goalEntry;
-      view.offset.subVectors(this.focus, shot.ball.pos);
-      view.eye.subVectors(cam.position, this.focus);
-      view.fov = cam.fov;
-      view.postWeight = weight;
-    }
+    this.carryIntoNet(cam, shot, weight);
     if (weight > 0) {
       this.clearPost(cam, shot.ball, weight * amount * (parry ? 1 - smoothstep(shot.releaseAge, 0, .34) : 1));
     }
+  }
+
+  // One continuous move from the open grass to the cords. The lens drops to
+  // the water just ahead of the ball, the fin bears down on it, overtakes and
+  // runs on to the goal while the lens turns after it. It presses in on the
+  // gloves, then lets the ball run away from it towards the net. The angle
+  // only ever turns one way, so left and right stay where they were.
+  frameShark(cam, shot, amount) {
+    if (shot.stage !== 'flight') return;
+    const { dir, clash } = shot;
+    const side = dir.x < 0 ? -1 : 1;
+    const low = smoothstep(shot.travel, 0.25, 2.7);
+    if (low > 0) {
+      const passed = smoothstep(shot.travel / Math.max(1, shot.travel + shot.remaining - 2.6), 0.16, 1);
+      const angle = -Math.asin(dir.z) + Math.atan2(lerp(2.3, -1.75, passed), 3.05);
+      const fov = this.wide ? 42 : clamp(34 / cam.aspect, 44, 62);
+      const blow = 0.05 * Math.exp(-6 * shot.travel) * Math.sin(17 * shot.travel);
+      const range = Math.max(2.6, 4.3 / cam.aspect) * 0.5 / Math.tan(degToRad(fov * 0.5));
+      this.target.copy(shot.position).addScaledVector(dir, lerp(-0.5, -0.1, passed));
+      this.target.y = 0.66 + blow;
+      this.moveLens(cam, low * amount, side * clamp(angle, -0.95, 0.95), lerp(-0.035, 0.03, passed), range, fov);
+    }
+    const near = Math.max(smoothstep(shot.swell, 0.02, 0.9), clash ? smoothstep(clash.age, 0, 0.2) : 0);
+    if (near <= 0) return;
+    const age = clash?.age ?? 0;
+    const press = clash ? smoothstep(age, 0, 0.36) : 0;
+    const parry = clash && !clash.through && clash.releasedAt != null;
+    const escape = smoothstep(shot.releaseAge, 0, parry ? 0.45 : 0.34);
+    // the blow travels through the camera, once at the gloves and once free
+    const recoil = clash ? 0.05 * Math.exp(-11 * age) * Math.sin(42 * age)
+      + (shot.releaseAge > 0 ? 0.05 * Math.exp(-9 * shot.releaseAge) * Math.sin(38 * shot.releaseAge) : 0) : 0;
+    // Keep the same angle to the line of the shot from either wing, so the
+    // fin stands behind the ball and never between it and the lens.
+    // The keeper goes down on the line. Past him the lens swings in behind
+    // the ball, further when it slips by on the side away from the lens.
+    const past = -0.98 - 0.32 * awayFromLens(shot.ball.goalEntry?.vel ?? shot.ball.vel);
+    const angle = lerp(clamp(-Math.asin(dir.z) - 0.46, -0.84, -0.06) - 0.15 * press, past, parry ? 0 : escape);
+    const pitch = 0.17 + 0.05 * press + 0.1 * escape + recoil * 0.3;
+    const fov = (this.wide ? 34 : clamp(26 / cam.aspect, 36, 54)) + 7 * press;
+    const height = 3.25 - 0.24 * press + (parry ? 1.1 : 0.5) * escape + recoil;
+    const width = 4.3 - 1.0 * press + (parry ? 1.4 : 0.5) * escape;
+    const range = Math.max(height, width / cam.aspect) * 0.5 / Math.tan(degToRad(fov * 0.5));
+    this.target.copy(shot.position).addScaledVector(dir, lerp(-0.15, 0.2, press));
+    if (clash?.releasedAt != null) {
+      // Hold the keeper in the frame while the ball draws the lens on.
+      this.target.lerp(clash.point, parry ? 1 - 0.5 * escape : 0.36 * (1 - 0.6 * escape));
+    }
+    this.target.y = 0.74 + 0.05 * press * (1 - escape) + recoil;
+    this.moveLens(cam, near * amount, side * angle, pitch, range, fov);
+    // The upright only comes between them once the ball is on its way past
+    // it. Squeezing in any earlier would push the lens into the fin.
+    const weight = (1 - smoothstep(shot.remaining, 0.1, 2.6)) * (clash ? escape : 1) * near;
+    this.carryIntoNet(cam, shot, weight);
+    this.clearPost(cam, shot.ball, weight * amount * (parry ? 1 - escape : 1));
+  }
+
+  // The goal director takes over on the frame after the crossing. Hand it
+  // the exact lens relative to the ball.
+  carryIntoNet(cam, shot, postWeight) {
+    if (!shot.ball.goalEntry?.carried) return;
+    const view = this.netView;
+    view.entry = shot.ball.goalEntry;
+    view.offset.subVectors(this.focus, shot.ball.pos);
+    view.eye.subVectors(cam.position, this.focus);
+    view.fov = cam.fov;
+    view.postWeight = postWeight;
   }
 
   // Fit the lens inside the near upright as the keeper gives way.
@@ -409,26 +487,34 @@ export class ShotCamera {
       const push = smoothstep(u, 0, .47);
       const pull = smoothstep(u, .94, celebration.heroStart - arrival);
       const corner = carry ? 1 - smoothstep(goal.goalHalfWidth - celebration.impact.center.z, .18, 1.62) : 0;
-      const azimuth = carry ? 1.89 + 1.25 * corner + .58 * smoothstep(u, .51, 1.49)
-        : 1.42 - .98 * smoothstep(t, .12, celebration.heroStart);
-      const radius = 1.48 - .51 * push + .69 * pull;
+      // The wave follows the ball in. Stand back from it until it has
+      // fallen, then move up to the ball hanging in the wet net.
+      const wave = carry && view.entry.carried === 'shark';
+      const settle = wave ? smoothstep(u, .3, 1.45) : 0;
+      const azimuth = wave ? Math.PI / 2 + .98 + .32 * awayFromLens(view.entry.vel) + .22 * corner - .1 * settle
+        : carry ? 1.89 + 1.25 * corner + .58 * smoothstep(u, .51, 1.49)
+          : 1.42 - .98 * smoothstep(t, .12, celebration.heroStart);
+      const radius = wave ? (this.wide ? 3.5 : 4.2) - 1.25 * settle : 1.48 - .51 * push + .69 * pull;
       fx = ball.pos.x;
       fy = ball.pos.y;
       fz = ball.pos.z;
       ex = fx + side * radius * Math.cos(azimuth);
       ez = fz + (carry ? 1 : cameraSide) * radius * Math.sin(azimuth);
-      ey = fy + .32 - .16 * push + .38 * pull + .34 * (1 - smoothstep(fy, .13, .55));
+      ey = wave ? fy + .98 - .2 * settle
+        : fy + .32 - .16 * push + .38 * pull + .34 * (1 - smoothstep(fy, .13, .55));
       targetFov = this.wide ? 33 : clamp(26 / cam.aspect, 38, 58);
       shiftY = this.wide ? .19 : .12;
       if (carry) {
         const follow = smoothstep(t, 0, arrival + .57);
         const offset = view.offset;
         const start = this.eye.copy(view.eye);
-        const end = this.target.set(ex - fx, ey - fy, ez - fz);
+        // Leave headroom for the splash while it stands.
+        const lift = wave ? .3 * (1 - settle) : 0;
+        const end = this.target.set(ex - fx, ey - fy - lift, ez - fz);
         const range = start.length() * Math.pow(end.length() / start.length(), sweep);
         start.normalize().lerp(end.normalize(), sweep).normalize();
         fx += (1 - follow) * offset.x;
-        fy += (1 - follow) * offset.y;
+        fy += (1 - follow) * offset.y + lift * sweep;
         fz += (1 - follow) * offset.z;
         ex = fx + start.x * range;
         ey = fy + start.y * range;
@@ -490,7 +576,9 @@ export class ShotCamera {
     cam.updateProjectionMatrix();
     if (carry) {
       const weight = lerp(this.netView.postWeight, 1, smoothstep(t, 0, .25));
-      this.clearPost(cam, celebration.impact.ball, weight * (1 - smoothstep(t, .36, .83)));
+      // The wave shot stays wide, so its rail stays inside the post as well.
+      const hold = view.entry.carried === 'shark' ? 1 : 1 - smoothstep(t, .36, .83);
+      this.clearPost(cam, celebration.impact.ball, weight * hold);
     }
     cam.projectionMatrix.elements[9] -= shiftY;
     cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
@@ -537,6 +625,32 @@ export class ShotCamera {
     return true;
   }
 
+  // The user's own cast shares the frame with the portrait.
+  leaveCutInSpace(cam, fire, age) {
+    if (fire.side < 0) return;
+    const space = smoothstep(age, 0, 0.19) * (1 - smoothstep(age, 1.06, 1.52));
+    if (this.wide) cam.projectionMatrix.elements[8] += 0.28 * space;
+    else cam.projectionMatrix.elements[9] += 0.23 * space;
+    cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
+  }
+
+  // Every lens of the cast in turn, so the set can be cleared before it starts.
+  fireLenses(cam, fire, visit) {
+    const lens = this.scout ??= new THREE.PerspectiveCamera();
+    const focus = this.focus.clone();
+    const x = Math.sin(fire.targetYaw), z = Math.cos(fire.targetYaw);
+    lens.aspect = cam.aspect;
+    for (let age = 0; age < FIRE_HIT + 0.1; age += 0.13) {
+      this.frameFireCast(lens, fire, age, Math.atan2(-fire.side * z, fire.side * x), x, z);
+      lens.updateProjectionMatrix();
+      lens.lookAt(this.focus);
+      this.leaveCutInSpace(lens, fire, age);
+      lens.updateMatrixWorld();
+      visit(lens);
+    }
+    this.focus.copy(focus);
+  }
+
   applyFireTornado(rig, fire) {
     if (!fire?.active || !fire.cinematic || rig.mode === 'free' || !rig.follow) return false;
     const cam = rig.camera;
@@ -550,62 +664,107 @@ export class ShotCamera {
     // Cut across the touchline instead of flying the camera over the
     // striker and momentarily inverting the screen at the zenith.
     if (exit && fire.age >= FIRE_OUTRO - 0.14) return false;
-    const lift = windup ? smoothstep(fire.age, 0.31, 1.21) : 1;
-    const chase = exit ? 1 : smoothstep(fire.flightTime, 0, 0.40);
+    const side = fire.side;
+    const after = windup ? 0 : Math.max(0, fire.flightTime - FIRE_STOP);
+    const chase = exit ? 1 : smoothstep(after, 0, 0.42);
+    // The ball departs from the right of the body. Its final aim correction
+    // must not move the camera on the frame the boot reaches the ball.
+    const forwardX = Math.sin(fire.targetYaw), forwardZ = Math.cos(fire.targetYaw);
+    const profile = Math.atan2(-side * forwardZ, side * forwardX);
+    let roll = 0;
+    if (chase < 1) {
+      this.frameFireCast(cam, fire, windup ? fire.age : FIRE_HIT, profile, forwardX, forwardZ);
+      roll = FIRE_LENS.roll(windup ? fire.age : FIRE_HIT) * (1 - chase);
+    }
+    if (chase > 0) {
+      const { position: eye } = cam;
+      const from = this.eye.copy(eye), focus = this.focus.clone(), lens = cam.fov;
+      this.frameFireFlight(cam, fire, profile, forwardX, forwardZ, exit);
+      cam.position.lerpVectors(from, cam.position, chase);
+      this.focus.lerpVectors(focus, this.focus, chase);
+      cam.fov = lerp(lens, cam.fov, chase);
+    }
+    cam.position.y = Math.max(0.85, cam.position.y);
+    cam.updateProjectionMatrix();
+    cam.lookAt(this.focus);
+    if (roll) cam.rotateZ(roll);
+    // Two blows travel through the lens: the push off the grass and the
+    // strike. The second is the harder one and dies away over the stop.
+    const leap = windup ? Math.max(0, fire.age - FIRE_LEAP) : 1;
+    const kick = windup ? 0 : fire.flightTime;
+    const jolt = windup ? (leap > 0 ? 0.011 * Math.exp(-13 * leap) : 0) : exit ? 0 : 0.021 * Math.exp(-10 * kick);
+    if (jolt > 1e-4) {
+      const beat = windup ? leap : kick;
+      cam.rotateX(jolt * Math.sin(beat * 88));
+      cam.rotateY(0.7 * jolt * Math.sin(beat * 71));
+    }
+    if (windup) this.leaveCutInSpace(cam, fire, fire.age);
+    cam.updateMatrixWorld();
+    return true;
+  }
+
+  // The cast is one move of the lens. It starts in front of him at chest
+  // height while he breathes, sinks with the crouch, is left behind by the
+  // leap and looks up at the turn, then creeps in on the ball.
+  frameFireCast(cam, fire, age, profile, forwardX, forwardZ) {
+    const t = Math.min(age, FIRE_SETTLE);
+    const lead = FIRE_LENS.lead(t);
+    this.focus.set(fire.launchPos.x + forwardX * lead, FIRE_LENS.height(t), fire.launchPos.z + forwardZ * lead);
+    const fov = this.wide ? FIRE_LENS.fov(t) : clamp(37 / cam.aspect, 39, 52);
+    const fit = FIRE_LENS.width(t) / (Math.tan(degToRad(fov / 2)) * cam.aspect);
+    const dist = Math.max(FIRE_LENS.dist(t), fit);
+    // Orbit around the player at tight near-post angles. Clamping just
+    // the eye's X coordinate would crop the foot and head on the wing.
+    const pitch = FIRE_LENS.pitch(t);
+    const maxAngle = Math.asin(clamp((fire.field.halfLength - fire.side * this.focus.x - 1.25) / (dist * Math.cos(pitch)), -1, 1));
+    // See the striking boot from the same side of the body for both teams.
+    const turn = (fire.side < 0 ? Math.PI : 0) + Math.min(profile + FIRE_LENS.azimuth(t), maxAngle);
+    cam.position.set(Math.sin(turn) * Math.cos(pitch), Math.sin(pitch), Math.cos(turn) * Math.cos(pitch))
+      .multiplyScalar(dist).add(this.focus);
+    cam.position.y = Math.max(0.85, cam.position.y);
+    cam.fov = fov;
+    if (age > FIRE_SETTLE) {
+      // Move along the sightline of the ball. It stays on its spot in the
+      // frame until the boot arrives while everything else grows around it.
+      const creep = 1 - 0.17 * smoothstep(age, FIRE_SETTLE, FIRE_HIT + 0.08);
+      this.target.copy(fire.volleyMark);
+      cam.position.sub(this.target).multiplyScalar(creep).add(this.target);
+      this.focus.sub(this.target).multiplyScalar(creep).add(this.target);
+    }
+  }
+
+  // Follow the ball into the box with both gloves in the same shot.
+  frameFireFlight(cam, fire, profile, forwardX, forwardZ, exit) {
     const side = fire.side;
     const keeper = (side > 0 ? fire.duel.keeper : fire.duel.allyKeeper).pos;
     const ball = exit ? fire.burstPos : fire.position;
     const gap = Math.hypot(ball.x - keeper.x, ball.z - keeper.z);
-    const approach = chase * (1 - smoothstep(gap, 9.5, 14));
+    const approach = 1 - smoothstep(gap, 9.5, 14);
     const close = approach * (1 - smoothstep(gap, 1.3, 5));
     // Keep the ball and both gloves in one shot. Pan into the goal as
     // the gap closes instead of cutting to a second camera for the wall.
     const frame = approach * lerp(0.48, 0.30, close);
-    // The ball departs from the right of the body. Its final aim correction
-    // must not move the camera on the frame the boot reaches the ball.
-    const forwardX = Math.sin(fire.targetYaw), forwardZ = Math.cos(fire.targetYaw);
-    this.target.copy(fire.launchPos);
-    this.target.x += forwardX * 0.52;
-    this.target.z += forwardZ * 0.52;
-    this.target.y = lerp(0.93, 1.52, lift);
-    this.target.lerp(ball, chase);
+    this.target.copy(ball);
     this.target.x = lerp(this.target.x, keeper.x, frame);
     this.target.z = lerp(this.target.z, keeper.z, frame);
     this.target.y = lerp(this.target.y, 1.04, frame) - approach * (1 - close) * 0.22;
     this.focus.copy(this.target);
-
-    const profile = Math.atan2(-side * forwardZ, side * forwardX);
     // Approach in profile so the live flame trail stays clear of the
     // keeper's face and both gloves are visible through the contest.
-    const azimuth = lerp(profile + 0.13 + 0.11 * lift, -0.53 + .16 * close, approach);
-    const pitch = lerp(0.18 - 0.10 * lift, 0.25 - 0.10 * close, chase);
+    const azimuth = lerp(profile + 0.24, -0.53 + .16 * close, approach);
+    const pitch = 0.25 - 0.10 * close;
     const fov = this.wide ? 36 : clamp(37 / cam.aspect, 39, 52);
     // An angled drive brings one end of the shot closer to the lens.
     // Leave room for the keeper's outstretched glove on the near post.
     const width = lerp(1.56, 1.24 + Math.min(5.70, gap * 0.50) + 0.36 * Math.abs(forwardZ), approach);
     const fit = width / (Math.tan(degToRad(fov / 2)) * cam.aspect);
-    const pullBack = windup ? 1 - smoothstep(fire.age, 0, 0.61) : exit ? smoothstep(fire.age, 0.31, FIRE_OUTRO) : 0;
-    const dist = Math.max(lerp(6.30, 6.95 - 2.31 * close, chase), fit) + pullBack * 1.55;
-    // Orbit around the player at tight near-post angles. Clamping just
-    // the eye's X coordinate would crop the foot and head on the wing.
+    const pullBack = exit ? smoothstep(fire.age, 0.31, FIRE_OUTRO) : 0;
+    const dist = Math.max(6.95 - 2.31 * close, fit) + pullBack * 1.55;
     const maxAngle = Math.asin(clamp((fire.field.halfLength - side * this.target.x - 1.25) / (dist * Math.cos(pitch)), -1, 1));
-    // See the striking boot from the same side of the body for both teams.
     const turn = (side < 0 ? Math.PI : 0) + Math.min(azimuth, maxAngle);
-    this.eye.set(Math.sin(turn) * Math.cos(pitch), Math.sin(pitch), Math.cos(turn) * Math.cos(pitch))
+    cam.position.set(Math.sin(turn) * Math.cos(pitch), Math.sin(pitch), Math.cos(turn) * Math.cos(pitch))
       .multiplyScalar(dist).add(this.target);
-    cam.position.copy(this.eye);
-    cam.position.y = Math.max(0.85, cam.position.y);
     cam.fov = fov;
-    cam.updateProjectionMatrix();
-    cam.lookAt(this.focus);
-    if (side > 0 && windup) {
-      const space = smoothstep(fire.age, 0, 0.19) * (1 - smoothstep(fire.age, 1.06, 1.56));
-      if (this.wide) cam.projectionMatrix.elements[8] += 0.28 * space;
-      else cam.projectionMatrix.elements[9] += 0.23 * space;
-      cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
-    }
-    cam.updateMatrixWorld();
-    return true;
   }
 
   restore(camera) {

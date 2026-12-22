@@ -7,6 +7,7 @@ import { GoalCelebration, CELEB_HERO_START } from '../src/game/celebration.js';
 import { markUltimateGoal, NET_SHOT_END } from '../src/game/netImpact.js';
 import { ShotCamera } from '../src/camera/shotCamera.js';
 import { AnacondaShot } from '../src/game/anacondaShot.js';
+import { SharkShot } from '../src/game/sharkShot.js';
 import { createPitchProps } from '../src/world/pitch.js';
 import { parkMap } from '../src/maps/park.js';
 
@@ -153,6 +154,71 @@ test('Anaconda follows a breakthrough from the gloves to the cords without a cut
         assert.ok(camera.position.equals(origin));
       }
       scene.skip();
+    }
+  }
+});
+
+test('Sharky Shot hands one continuous lens from the gloves to the net on either wing', () => {
+  for (const aspect of [390 / 844, 16 / 9]) {
+    for (const side of [-1, 1]) {
+      for (const wing of [-1, 1]) {
+        const { ball, net, scene } = setup(side, .22, wing * .6, wing * 12);
+        const camera = new PerspectiveCamera(34, aspect, .5, 1400);
+        camera.position.set(0, 8, 12);
+        const rig = { camera, mode: 'side', follow: true, cur: { pitch: 17 }, shadowFocus: new Vector3() };
+        const lens = new ShotCamera();
+        const shot = new SharkShot(scene.player, ball, 0, side);
+        ball.vel.copy(ball.goalEntry.vel);
+        ball.impact = null;
+        shot.cinematic = true;
+        shot.stage = 'flight';
+        shot.dir.set(side, 0, -wing * .3).normalize();
+        shot.travel = 11;
+        shot.age = shot.flightTime = 1.2;
+
+        // Pressed against the gloves the whole fin has to fit between the
+        // lens and the ball without touching the near plane.
+        const gloves = new Vector3(side * (field.halfLength - 1.5), .2, wing * .3);
+        ball.pos.copy(gloves);
+        shot.position.copy(gloves);
+        shot.origin.copy(gloves).addScaledVector(shot.dir, -11);
+        shot.clash = { age: .36, releasedAt: null, through: true, point: gloves.clone() };
+        assert.ok(lens.apply(rig, shot));
+        const tip = gloves.clone().addScaledVector(shot.dir, -1.5).setY(2.2);
+        assert.ok(camera.position.distanceTo(tip) > 1.6, 'the lens stays clear of the fin');
+        const toBall = ball.pos.clone().sub(camera.position).setY(0).normalize();
+        assert.ok(toBall.dot(shot.dir) < .84, 'the fin never stands between the lens and the ball');
+        lens.restore(camera);
+
+        ball.pos.copy(ball.goalEntry.pos);
+        shot.position.copy(ball.pos);
+        shot.clash.age = .8;
+        shot.clash.releasedAt = .4;
+        markUltimateGoal(ball, shot, {});
+        assert.equal(ball.goalEntry.carried, 'shark');
+        assert.ok(lens.apply(rig, shot));
+        const eye = camera.position.clone(), turn = camera.quaternion.clone(), fov = camera.fov;
+        lens.restore(camera);
+        scene.trigger(ball.pos, true, { ball, goalNet: net, side });
+        assert.ok(lens.applyGoalCelebration(rig, scene));
+        assert.ok(camera.position.distanceTo(eye) < 1e-6 && camera.quaternion.angleTo(turn) < 1e-6);
+        assert.ok(Math.abs(camera.fov - fov) < 1e-6);
+        lens.restore(camera);
+        const last = eye.clone(), from = ball.pos.clone();
+        for (let i = 0; i < 84; i++) {
+          scene.update(1 / 60, ball);
+          if (scene.age >= scene.heroStart) break;
+          lens.applyGoalCelebration(rig, scene);
+          const screen = ball.pos.clone().project(camera);
+          assert.ok(Math.abs(screen.x) < .8 && Math.abs(screen.y) < .8, 'the ball stays in the frame');
+          // It may run along with the ball, but never cut away from it.
+          assert.ok(camera.position.distanceTo(last) < ball.pos.distanceTo(from) + .12, 'the lens glides');
+          last.copy(camera.position);
+          from.copy(ball.pos);
+          lens.restore(camera);
+        }
+        scene.skip();
+      }
     }
   }
 });

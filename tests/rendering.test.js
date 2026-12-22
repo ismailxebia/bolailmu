@@ -9,6 +9,7 @@ import { createSharedUniforms } from '../src/world/shared.js';
 import { createAnimeLighting } from '../src/world/animeLighting.js';
 import { MAP_LIST, MAPS } from '../src/maps/index.js';
 import { createSharkEffect } from '../src/game/sharkEffect.js';
+import { createWater } from '../src/game/water.js';
 import { createWaterShieldEffect } from '../src/game/waterShieldEffect.js';
 import { createWhirlpool } from '../src/game/whirlpool.js';
 
@@ -79,9 +80,10 @@ test('anime contacts follow the posed boots and ball, and local light expires wi
 test('water skills retain desktop shaders, geometry and spray budgets on mobile', () => {
   function parts(tier) {
     const scene = new THREE.Scene();
-    for (const build of [createSharkEffect, createWhirlpool, createWaterShieldEffect]) {
-      build(scene, {}, {}, { tier });
-    }
+    const water = createWater({}, {});
+    createSharkEffect(water);
+    scene.add(...Object.values(water.scenes));
+    for (const build of [createWhirlpool, createWaterShieldEffect]) build(scene, {}, {}, { tier });
     const result = [];
     scene.traverse(obj => {
       if (!obj.geometry) return;
@@ -165,9 +167,9 @@ async function fixture(initial) {
 test('switching styles disposes the previous target and owns only the required passes', async () => {
   const { post, env } = await fixture('normal');
   const passes = {
-    normal: ['RenderPass', 'GradeOutputPass'],
-    anime: ['RenderPass', 'AnimePass', 'UnrealBloomPass', 'GradeOutputPass'],
-    watercolor: ['RenderPass', 'WatercolorPrep', 'GradeOutputPass'],
+    normal: ['RenderPass', 'WaterPass', 'GradeOutputPass'],
+    anime: ['RenderPass', 'WaterPass', 'AnimePass', 'UnrealBloomPass', 'GradeOutputPass'],
+    watercolor: ['RenderPass', 'WaterPass', 'WatercolorPrep', 'GradeOutputPass'],
     pixel: [],
   };
   for (const style of [...STYLE_NAMES, 'normal']) {

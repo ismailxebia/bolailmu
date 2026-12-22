@@ -12,6 +12,7 @@ import { goalColliders } from '../src/game/colliders.js';
 import { SharkShot, SHARK_SPEED } from '../src/game/sharkShot.js';
 import { AnacondaShot } from '../src/game/anacondaShot.js';
 import { createSharkEffect } from '../src/game/sharkEffect.js';
+import { createWater } from '../src/game/water.js';
 import { parkMap } from '../src/maps/park.js';
 import { kampungMap } from '../src/maps/kampung.js';
 import { BALL_R } from '../src/world/pitch.js';
@@ -736,15 +737,14 @@ test('Sharky Shot locks the radial chance on activation and resolves one contest
 });
 
 test('a planted keeper pins the fin briefly while water flows, then releases at full speed or parries', async () => {
-  const scene = new Object3D();
-  const draw = createSharkEffect(scene, {}, {}, { tier: 'low' });
-  const fin = scene.getObjectByName('fin');
-  const impact = scene.getObjectByName('impact');
-  const { uTime, uBurst, uPressure } = fin.material.uniforms;
   for (const map of [parkMap, kampungMap]) {
     for (const fps of [20, 60, 120]) {
       for (const through of [false, true]) {
         const { keeper, keeperChar, ball, player, shot, tick } = await createMatch(map, 1, () => through ? 0 : 0.99);
+        const water = createWater({}, {}, { goal: map.field });
+        const draw = createSharkEffect(water);
+        const fin = water.scenes.surface.getObjectByName('fin');
+        const { uTime, uBurst, uLoad } = fin.material.uniforms;
         const x = map.field.halfLength - shot.radius * 0.55;
         player.place(x, 0, Math.PI / 2);
         ball.pos.set(x + 0.6, ball.R, 0);
@@ -753,19 +753,22 @@ test('a planted keeper pins the fin briefly while water flows, then releases at 
         assert.ok(shot.request(true));
         let held = 0;
         let previousWaterTime = 0;
+        let thrown = 0;
         let released = false;
         for (let i = 0; i < 6 * fps; i++) {
           tick(fps);
-          draw(shot, 648);
+          draw(shot, 1 / fps);
+          water.update(water.rate / fps, { people: [player, keeper], ball });
           if (keeper.state === 'resist') {
             held++;
             assert.equal(shot.stage, 'flight');
-            assert.ok(keeper.holdingBall && fin.visible && impact.visible);
+            assert.ok(keeper.holdingBall && fin.visible);
             assert.equal(splashes.length, 0);
             assert.equal(keeper.stats.goals, 0);
             assert.equal(uBurst.value, 0);
-            assert.ok(uTime.value > previousWaterTime && uPressure.value > 0);
+            assert.ok(uTime.value > previousWaterTime && uLoad.value > 0);
             previousWaterTime = uTime.value;
+            thrown = water.drops.count + water.spray.count;
             assert.ok(shot.position.distanceTo(shot.clash.point) < 0.35);
             if (held / fps > 0.18) {
               for (const side of [-1, 1]) assert.ok(keeperChar.getHandPos(side).distanceTo(ball.pos) < 0.23);
@@ -773,8 +776,10 @@ test('a planted keeper pins the fin briefly while water flows, then releases at 
           } else if (held && !released) {
             assert.equal(keeper.state, 'knockback');
             assert.equal(keeper.holdingBall, false);
-            assert.equal(shot.rate, 1);
-            assert.equal(uPressure.value, 0);
+            // the ball crosses the line in slow motion, a parry plays on at once
+            assert.equal(shot.rate, through ? 0.25 : 1);
+            assert.equal(uLoad.value, 0);
+            assert.ok(thrown > 200, 'water breaks off the gloves all along');
             if (through) {
               assert.ok(Math.abs(ball.speed - SHARK_SPEED) < 1e-6);
               assert.equal(shot.stage, 'flight');
@@ -791,7 +796,8 @@ test('a planted keeper pins the fin briefly while water flows, then releases at 
         assert.equal(splashes[0] > map.field.halfLength, through);
         assert.equal(keeper.stats.goals, Number(through));
         assert.equal(shot.clash, null);
-        assert.equal(scene.getObjectByName('hiu-air').visible, false);
+        assert.ok(!fin.visible && !water.busy && water.active, 'the fin is gone, its water is not');
+        water.dispose();
       }
     }
   }

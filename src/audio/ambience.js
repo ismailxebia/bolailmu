@@ -636,7 +636,9 @@ export class Ambience {
       source.connect(gain);
       voice.sources.push(source);
       source.onended = ended;
-      source.start(t);
+      // The recording swells half a second in. Bring that onto the coil and
+      // the leap, after the quiet of the breath.
+      source.start(t + 0.42);
       return;
     }
 
