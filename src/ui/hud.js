@@ -31,6 +31,93 @@ const TIMES = {
   night: { icon: 'moon', label: 'Malam' },
 };
 
+function setupMapMenu(button, menu, maps, mapId, onMap, signal) {
+  if (!button || !menu) return () => {};
+  const on = { signal };
+  const current = maps.find(m => m.id === mapId) || maps[0];
+  button.hidden = !onMap || maps.length < 2;
+  button.disabled = false;
+  if (button.hidden) return () => {};
+  button.innerHTML = ICONS.map + '<span></span>';
+  button.querySelector('span').textContent = current.label;
+  button.setAttribute('aria-label', 'Pilih map, sekarang ' + current.label);
+
+  let returnFocus = false;
+  function close() {
+    // Hiding a focused option alone can leave it receiving keys until the next paint.
+    if (menu.contains(document.activeElement)) document.activeElement.blur();
+    menu.hidden = true;
+    button.setAttribute('aria-expanded', 'false');
+  }
+  function align() {
+    if (menu.hidden) return;
+    const room = window.innerWidth - menu.offsetParent.getBoundingClientRect().left - 10;
+    menu.style.left = Math.min(button.offsetLeft, room - menu.offsetWidth) + 'px';
+  }
+  function toggle() {
+    if (!menu.hidden) return close();
+    if (button.disabled || button.closest('.hidden, .cinematic, .duel-cast, .choosing-save')) return;
+    returnFocus = button.matches(':focus-visible');
+    menu.hidden = false;
+    button.setAttribute('aria-expanded', 'true');
+    align();
+    menu.querySelector('[aria-checked="true"]').focus();
+  }
+  menu.replaceChildren(...maps.map(map => {
+    const option = document.createElement('button');
+    option.type = 'button';
+    option.tabIndex = -1;
+    option.textContent = map.label;
+    option.setAttribute('role', 'menuitemradio');
+    option.setAttribute('aria-checked', String(map === current));
+    option.addEventListener('click', () => {
+      if (menu.hidden) return;
+      close();
+      if (map === current || button.disabled) return;
+      button.disabled = true;
+      button.querySelector('span').textContent = map.label + '…';
+      onMap(map.id);
+    }, on);
+    return option;
+  }));
+
+  // Keep menu navigation and Space out of the movement and shot handlers.
+  menu.addEventListener('keydown', e => {
+    if (e.key === 'Tab') return;
+    e.stopPropagation();
+    if (e.key === 'Escape' || e.key.toLowerCase() === 'p') {
+      if (e.repeat) return;
+      close();
+      // When opened from the pitch with P, arrows and Space belong to the player again.
+      if (returnFocus) button.focus();
+      return;
+    }
+    const items = [...menu.children];
+    const index = items.indexOf(e.target);
+    const step = { ArrowUp: -1, ArrowDown: 1, Home: -index, End: items.length - 1 - index }[e.key];
+    if (step === undefined) return;
+    e.preventDefault();
+    items[(index + step + items.length) % items.length].focus();
+  }, on);
+  button.addEventListener('click', toggle, on);
+  button.addEventListener('keydown', e => {
+    if (e.key === ' ') e.stopPropagation();
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      e.stopPropagation();
+      toggle();
+    }
+  }, on);
+  function dismiss(e) {
+    if (!menu.hidden && !button.contains(e.target) && !menu.contains(e.target)) close();
+  }
+  document.addEventListener('pointerdown', dismiss, { signal, capture: true });
+  document.addEventListener('focusin', dismiss, on);
+  window.addEventListener('resize', align, on);
+  signal?.addEventListener('abort', close);
+  return toggle;
+}
+
 // maps: [{ id, label }], onMap(id) switches the world (rebuilt from scratch)
 // onStyle(name) switches the art style in MATCH_STYLES order.
 export function createHud({ skill, quake = false, rig, env, ambience, modes, presetOrder, signal, maps = [], mapId = null, onMap = null, style = DEFAULT_STYLE, onStyle = null, showGuide = true, onGuide }) {
@@ -78,23 +165,7 @@ export function createHud({ skill, quake = false, rig, env, ambience, modes, pre
     soundBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
   };
   fullBtn.innerHTML = ICONS.expand;
-  const mapIdx = Math.max(0, maps.findIndex((m) => m.id === mapId));
-  if (mapBtn) {
-    mapBtn.hidden = maps.length < 2;
-    mapBtn.disabled = false;
-    if (maps.length) {
-      const label = maps[mapIdx].label;
-      mapBtn.innerHTML = `${ICONS.map}<span>${label}</span>`;
-      mapBtn.setAttribute('aria-label', 'Ganti map, sekarang ' + label);
-    }
-  }
-  const nextMap = () => {
-    if (!onMap || maps.length < 2 || mapBtn.disabled) return;
-    const next = maps[(mapIdx + 1) % maps.length];
-    mapBtn.disabled = true;
-    mapBtn.innerHTML = `${ICONS.map}<span>${next.label}…</span>`;
-    onMap(next.id);
-  };
+  const toggleMap = setupMapMenu(mapBtn, $('map-menu'), maps, mapId, onMap, signal);
   setCam(rig.mode);
   setTime(env.preset);
   setStyleLabel(curStyle);
@@ -133,7 +204,6 @@ export function createHud({ skill, quake = false, rig, env, ambience, modes, pre
   guideBtn.addEventListener('click', toggleGuide, on);
   soundBtn.addEventListener('click', toggleSound, on);
   fullBtn.addEventListener('click', toggleFull, on);
-  if (mapBtn) mapBtn.addEventListener('click', nextMap, on);
   // keep HUD clicks from reaching the canvas
   for (const b of [camBtn, timeBtn, styleBtn, guideBtn, soundBtn, fullBtn, mapBtn]) b?.addEventListener('pointerdown', (e) => e.stopPropagation(), on);
 
@@ -146,7 +216,7 @@ export function createHud({ skill, quake = false, rig, env, ambience, modes, pre
     else if (k === 'v') toggleGuide();
     else if (k === 'm') toggleSound();
     else if (k === 'f') toggleFull();
-    else if (k === 'p') nextMap();
+    else if (k === 'p') toggleMap();
     else if (k === 'h') hud.classList.toggle('hidden');
   }, on);
 

@@ -1,8 +1,42 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Scene, Vector3, Vector4 } from 'three';
+import { Scene, ShaderLib, Vector3, Vector4 } from 'three';
 import { createQuake, quakeDrop, renderQuake } from '../src/game/quake.js';
 import { QUAKE_TIME } from '../src/game/defense.js';
+import { createCoastGround } from '../src/world/pesisir/ground.js';
+import { createSharedUniforms } from '../src/world/shared.js';
+
+test('Gempa retains the live coastal surface and cuts bare sand before the grass branch', () => {
+  const scene = new Scene();
+  const shared = createSharedUniforms({ parkMap: {}, lampMap: {} });
+  const coast = createCoastGround({
+    shared, detailTex: {}, coastMap: {}, coast: {value: new Vector4()},
+    reflection: { attach() {}, texture: {} },
+  });
+  scene.add(coast.mesh);
+  createQuake(scene, shared, {tier:'low'});
+  const patch = scene.getObjectByName('quake-terrain');
+  const compile = material => {
+    const shader = { ...ShaderLib.standard, defines: material.defines, uniforms: {} };
+    material.onBeforeCompile(shader);
+    return shader;
+  };
+  const field = compile(coast.mesh.material), cracked = compile(patch.material);
+  assert.notEqual(coast.mesh.material.customProgramCacheKey(), patch.material.customProgramCacheKey());
+  assert.equal(patch.layers.isEnabled(0), false, 'exclude the mirror sampler from its own pass');
+  assert.equal(patch.layers.isEnabled(2), true);
+  for (const key of ['uCoastMap', 'uCoast', 'uDetail', 'uTrail', 'uQuake', 'uLineStyle']) {
+    assert.equal(cracked.uniforms[key], coast.uniforms[key], key);
+  }
+  assert.ok(field.fragmentShader.indexOf('if (inside) discard') > 0);
+  assert.ok(field.fragmentShader.indexOf('if (inside) discard') < field.fragmentShader.indexOf('if (sandy <'));
+  assert.equal(cracked.defines.QUAKE_PATCH, 1);
+  assert.match(cracked.vertexShader, /cGround\(p\)/);
+  assert.match(cracked.fragmentShader, /quakeSand = sandy/);
+  assert.ok(cracked.fragmentShader.indexOf('vec3 surface = diffuseColor.rgb') >
+    cracked.fragmentShader.indexOf('diffuseColor.rgb = alb'));
+  coast.dispose();
+});
 
 test('Gempa folds every plate below the pitch and closes the same footprint', () => {
   for (const tier of ['low','high']) {

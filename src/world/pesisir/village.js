@@ -18,7 +18,7 @@ export const WALL_PASTELS = ['#7cc7c0', '#e9a6a1', '#f1d77a', '#9fcf9a', '#a9c5e
 export const TRIMS = ['#f4f1e8', '#2f6f9e', '#3f7c5a', '#c2493b', '#f1d77a'];
 
 // corrugated sheet: origin p0, across u (corrugations run along v), size
-function corrugated(p0, uDir, vDir, uLen, vLen, period = 0.11, amp = 0.014) {
+export function corrugated(p0, uDir, vDir, uLen, vLen, period = 0.11, amp = 0.014) {
   const n = new THREE.Vector3().crossVectors(uDir, vDir).normalize();
   // wind the sheet so its face points up (the outside of a roof)
   const flip = n.y < 0;
@@ -54,7 +54,7 @@ function corrugated(p0, uDir, vDir, uLen, vLen, period = 0.11, amp = 0.014) {
 }
 
 // gable roof of zinc over a box (local: ridge along x), both faces
-function zincRoof(W, rng, w, d, y0, rise, over, color, age) {
+export function zincRoof(W, rng, w, d, y0, rise, over, color, age) {
   const hw = w / 2 + over;
   const hd = d / 2 + over;
   const slope = Math.hypot(hd, rise);

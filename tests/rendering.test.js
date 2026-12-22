@@ -21,7 +21,7 @@ test('kickoff leaves the centre turf intact before any quake effect exists', () 
 
 test('Kampung opens first and the other map IDs are still selectable', () => {
   assert.equal(MAP_LIST[0], MAPS.kampung);
-  assert.deepEqual(MAP_LIST.map(map => map.id), ['kampung', 'park', 'makam', 'pesisir']);
+  assert.deepEqual(MAP_LIST.map(map => map.id), ['kampung', 'park', 'makam', 'pesisir', 'teh']);
 });
 
 test('match controls expose only Anime and Normal and old URLs fall back to Anime', () => {

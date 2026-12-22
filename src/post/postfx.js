@@ -102,7 +102,10 @@ class GradeOutputPass extends OutputPass {
 
 // Exactly one pipeline owns the targets, shaders and auxiliary textures.
 // A style change is a cut, with no hidden warm-up or cross-rendering.
-export async function createPost(renderer, scene, camera, quality, env, shared, initial) {
+// atmosphere (optional, from the map): { createPass(camera, quality) } — a pass
+// run right after the scene render, before the style passes (the tea estate's
+// volumetric fog). It needs the scene depth, so the targets get a depth texture.
+export async function createPost(renderer, scene, camera, quality, env, shared, initial, atmosphere = null) {
   const ext = renderer.extensions;
   const type = ext.has('EXT_color_buffer_half_float') || ext.has('EXT_color_buffer_float')
     ? THREE.HalfFloatType : THREE.UnsignedByteType;
@@ -124,7 +127,7 @@ export async function createPost(renderer, scene, camera, quality, env, shared, 
     if (id !== generation) return false;
     const next = style === 'pixel'
       ? effect.createPixelRenderer(renderer, scene, camera, quality, env, shared, type)
-      : createComposer(renderer, scene, camera, quality, style, type, effect, glow, shared);
+      : createComposer(renderer, scene, camera, quality, style, type, effect, glow, shared, atmosphere);
     active?.dispose();
     active = next;
     env.setStyle(style);
@@ -149,19 +152,21 @@ export async function createPost(renderer, scene, camera, quality, env, shared, 
   };
 }
 
-function createComposer(renderer, scene, camera, quality, style, type, effect, glow, shared) {
+function createComposer(renderer, scene, camera, quality, style, type, effect, glow, shared, atmosphere) {
   const size = renderer.getDrawingBufferSize(new THREE.Vector2());
   const ink = style === 'anime';
   const paint = style === 'watercolor';
   const rt = new THREE.WebGLRenderTarget(size.x, size.y, {
     type, samples: quality.msaa,
-    depthTexture: ink || paint ? new THREE.DepthTexture(size.x, size.y) : null,
+    depthTexture: ink || paint || atmosphere ? new THREE.DepthTexture(size.x, size.y) : null,
   });
   const composer = new EffectComposer(renderer, rt);
   // Use the actual integer drawing buffer size even at fractional DPR.
   composer.setPixelRatio(1);
   composer.addPass(new RenderPass(scene, camera));
-  const anime = ink ? new effect.AnimePass(camera, quality, shared) : null;
+  const air = atmosphere ? atmosphere.createPass(camera, quality, { writeDepth: paint }) : null;
+  if (air) composer.addPass(air);
+  const anime = ink ? new effect.AnimePass(camera, quality, shared, air?.transmittance, air?.sceneDepth) : null;
   const glowDir = new THREE.Vector3();
   if (anime) {
     anime.uniforms.uMix.value = 1;

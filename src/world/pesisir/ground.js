@@ -81,6 +81,10 @@ const FRAG_COLOR = /* glsl */ `
   {
     vec2 p = vGroundPos.xz;
     float y = vGroundPos.y;
+    #ifdef QUAKE_PATCH
+      // The crack depth is local relief. Do not interpret it as a tidal pool.
+      y = cGround(p);
+    #endif
     float t = uCoast.x;
     float lv = uCoast.y;
     float u = p.y - cBay(p.x);
@@ -93,6 +97,9 @@ const FRAG_COLOR = /* glsl */ `
 
     float beach = 1.0 - smoothstep(C_DUNE1 - 2.0, C_DUNE1 + 0.6, u);
     float sandy = clamp(max(cm.r, beach), 0.0, 1.0);
+    #ifdef QUAKE_PATCH
+      quakeSand = sandy;
+    #endif
 
     // ---- grass (pitch, village) -------------------------------------------
     float wear = 0.0;
@@ -347,8 +354,11 @@ export function createCoastGround({ shared, detailTex, coastMap, coast, reflecti
   const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, metalness: 0 });
   mat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
+    const elevation = shader.defines?.QUAKE_PATCH ? `${COAST_GLSL}
+      #define QUAKE_HEIGHT(p) cGround(p)
+    ` : '';
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', `#include <common>\n${VERT_PARS}`)
+      .replace('#include <common>', `#include <common>\n${VERT_PARS}${elevation}`)
       .replace('#include <worldpos_vertex>', VERT);
     shader.fragmentShader = shader.fragmentShader
       .replace(
@@ -371,6 +381,7 @@ ${SAND_GLSL}`
   const mesh = new THREE.Mesh(groundGeometry(), mat);
   mesh.receiveShadow = true;
   mesh.name = 'ground';
+  mesh.userData.excludeFromReflection = !!reflection;
   // Wet sand reads the sea mirror. Exclude it while rendering that same target.
   reflection?.attach(mesh);
   return {

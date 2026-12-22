@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import { mulberry32 } from '../core/random.js';
-import { pickUniforms, GROUND_UNIFORM_NAMES } from '../world/shared.js';
-import { GROUND_PARS } from '../shaders/groundCommon.js';
-import { SUBSIDENCE, quakeProfile, soilPose, soilColor, quakeDust, dustColor } from '../shaders/quake.js';
+import { pickUniforms } from '../world/shared.js';
+import { createGroundMaterial } from '../world/ground.js';
+import { SUBSIDENCE, quakeCut, quakeProfile, soilPose, soilColor, quakeDust, dustColor } from '../shaders/quake.js';
 import { QUAKE_RADIUS, QUAKE_TIME, QUAKE_TRAVEL } from './defense.js';
 import { brokenPitch } from './fracture.js';
 
@@ -75,6 +75,48 @@ function stones(vents, random, count) {
   return {mesh,update};
 }
 
+// Capture the map's own shader before the scene-wide lighting/tag hooks.
+// The top of a closed plate must render exactly like the pitch below it.
+function fractureMaterial(surface) {
+  const mapShader = surface.onBeforeCompile;
+  const key = surface.customProgramCacheKey();
+  const mat = surface.clone();
+  mat.side = THREE.DoubleSide;
+  mat.flatShading = true;
+  mat.defines = { ...mat.defines, QUAKE_PATCH: 1 };
+
+  function compile(shader, renderer) {
+    mapShader.call(this, shader, renderer);
+    shader.fragmentShader = shader.fragmentShader.replace('#include <clipping_planes_fragment>', quakeCut);
+  }
+  surface.onBeforeCompile = compile;
+  surface.customProgramCacheKey = () => key + '|quake-cut';
+  surface.needsUpdate = true;
+
+  mat.onBeforeCompile = function (shader, renderer) {
+    compile.call(this, shader, renderer);
+    const varyings = 'varying vec3 vSoil; varying vec4 vPlate;\n';
+    shader.vertexShader = quakeProfile + varyings + 'attribute vec4 aChip; attribute float aTone;\n' + shader.vertexShader
+      .replace('#include <begin_vertex>', soilPose)
+      .replace('#include <shadowmap_vertex>', `
+        #ifdef USE_SHADOWMAP
+          worldPosition.y = transformed.y - vSoil.y + .01 * vPlate.w;
+        #endif
+        #include <shadowmap_vertex>`);
+    // Map-specific paint, wear, sand and trails have already been applied.
+    shader.fragmentShader = varyings + 'float quakeSand = 0.;\n' + shader.fragmentShader
+      .replace('#include <alphamap_fragment>', soilColor + '\n#include <alphamap_fragment>')
+      .replace('#include <normal_fragment_begin>', `
+        #include <normal_fragment_begin>
+        // A paper-thin bevel still has a steep normal. Level its lighting
+        // as loose grains fill the joint, before applying the map's bump.
+        normal = normalize(mix(viewMatrix[1].xyz, normal, smoothstep(.0,.32,vPlate.w)));
+      `);
+  };
+  mat.customProgramCacheKey = () => key + '|quake-patch';
+  return mat;
+}
+
 export function createQuake(scene, shared, quality) {
   const low = quality.tier === 'low';
   const random = mulberry32(77651);
@@ -83,31 +125,14 @@ export function createQuake(scene, shared, quality) {
   group.name = 'gempa';
   group.visible = false;
   const uniforms = {
-    ...pickUniforms(shared, [...GROUND_UNIFORM_NAMES, 'uWind', 'uNight']),
+    ...pickUniforms(shared, ['uNoise', 'uWind', 'uNight']),
     uAge:{value:0}, uPixels:{value:1},
   };
-  const mat = new THREE.MeshStandardMaterial({ roughness:1, flatShading:true, side:THREE.DoubleSide });
-  mat.onBeforeCompile = shader => {
-    Object.assign(shader.uniforms, uniforms);
-    const varyings = 'varying vec3 vSoil; varying vec4 vPlate;\n';
-    shader.vertexShader = quakeProfile + varyings + 'attribute vec4 aChip; attribute float aTone;\n' + shader.vertexShader
-      .replace('#include <begin_vertex>', soilPose)
-      .replace('#include <shadowmap_vertex>', `
-        #ifdef USE_SHADOWMAP
-          worldPosition.y = .01;
-        #endif
-        #include <shadowmap_vertex>`);
-    shader.fragmentShader = shader.fragmentShader.replace('#include <common>', `
-      #include <common>
-      #define GSAMPLE(t, uv) texture(t, uv)
-      #define QUAKE_PROFILE
-      ${quakeProfile}
-      ${GROUND_PARS}
-      ${varyings}
-    `).replace('#include <color_fragment>', soilColor);
-  };
-  mat.customProgramCacheKey = () => 'quake-earth';
-  const terrain = new THREE.Mesh(ground,mat);
+  const surface = scene.getObjectByName('ground');
+  const terrain = new THREE.Mesh(ground, fractureMaterial(surface?.material ?? createGroundMaterial(shared)));
+  // The coast material reads the sea mirror. Like grass, exclude the patch
+  // from the layer-0 reflection camera to avoid sampling its own target.
+  if (surface?.userData.excludeFromReflection) terrain.layers.set(2);
   terrain.name = 'quake-terrain';
   // VSM includes receiving surfaces in the depth pass. The unbroken
   // plane above would shadow the entire depression.

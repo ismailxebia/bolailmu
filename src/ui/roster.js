@@ -10,7 +10,7 @@ export function rivalOf(id) {
   return id === 'opponent' ? 'player' : 'opponent';
 }
 
-export function choosePlayer(selected = 'player', lastTeam = 'yellow') {
+export function choosePlayer(selected = 'player', lastTeam = null) {
   let team = lastTeam || 'yellow';
   let full = lastTeam !== null;
   const keys = Object.keys(roster);

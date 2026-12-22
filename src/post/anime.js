@@ -43,6 +43,9 @@ uniform vec4 uCoolBounce, uWarmBounce;
 uniform float uVenom;
 uniform sampler2D uCloudNoise;
 uniform float uTime;
+#ifdef USE_ATMOS
+uniform sampler2D tAtmos; // a map's volumetric fog: transmittance in alpha
+#endif
 varying vec2 vUv;
 
 #define STEPS ${TAG_STEP}.0
@@ -94,6 +97,14 @@ void main() {
   vec3 col = c0.rgb;
   float tag = c0.a;
   float zc = linZ(vUv);
+#ifdef USE_ATMOS
+  // things deep in the fog lose their ink and the ground effects
+  // ink lines go before the colour does: an outline floating in thick fog
+  // reads as a drawing, not as a figure in the mist
+  float clear = smoothstep(0.38, 0.95, texture2D(tAtmos, vUv).a);
+#else
+  float clear = 1.0;
+#endif
 
   // ---- line art ----------------------------------------------------------------
   float line = 0.0;
@@ -115,7 +126,7 @@ void main() {
     float h = 0.25 / STEPS;
     float same = step(abs(tl - tag), h) + step(abs(tr - tag), h) + step(abs(td - tag), h) + step(abs(tu - tag), h);
     float e = max(max(edgeTo(tag, tl, zl, zr), edgeTo(tag, tr, zr, zl)), max(edgeTo(tag, td, zd, zu), edgeTo(tag, tu, zu, zd)));
-    line = e * purity(tag) * step(1.5, same) * (1.0 - smoothstep(120.0, 280.0, zc));
+    line = e * purity(tag) * step(1.5, same) * (1.0 - smoothstep(120.0, 280.0, zc)) * clear;
     // A rolling ball and the centre mark can be nearly coplanar. Keep a
     // fine silhouette even when the depth threshold misses the boundary.
     if (abs(tag - ${0.5 + BALL_ID / TAG_STEP}) < 0.4 / STEPS && same < 3.5)
@@ -132,12 +143,13 @@ void main() {
   if (world.y < 0.45 && tag < ${0.5 + (TERRAIN_ID + 0.4) / TAG_STEP}) {
     float shade = 0.;
     for (int i = 0; i < CONTACT_COUNT; ++i) shade = max(shade, contact(world.xz, uContacts[i]));
+    shade *= clear;
     col *= 1. - shade * vec3(1., 0.94, 0.78);
     // Slow, world-anchored breaks in the cloud cover. Keep white chalk
     // and the bare centre spot legible even in the darkest band.
     vec2 uv = world.xz * vec2(0.015, 0.024) + uTime * vec2(-0.0024, 0.0012);
     float opening = smoothstep(0.36, 0.63, texture2D(uCloudNoise, uv).g);
-    col *= mix(vec3(1.), mix(vec3(0.79, 0.855, 1.025), vec3(1.115, 1.065, 1.01), opening), day);
+    col *= mix(vec3(1.), mix(vec3(0.79, 0.855, 1.025), vec3(1.115, 1.065, 1.01), opening), day * clear);
     // Preserve the blade texture and the shadows at the soles.
     vec3 reflectance = min(col * 1.25 + 0.42, 1.3) * (1. - shade);
     if (uWarmBounce.w > 0.) col += reflectance * vec3(0.64, 0.135, 0.022) * bounce(world, uWarmBounce);
@@ -153,8 +165,8 @@ void main() {
   float distanceFog = smoothstep(9., 42., zc) * (1. - smoothstep(75., 220., zc));
   vec3 air = mix(vec3(0.255, 0.425, 0.66), uSunColor * 0.54, smoothstep(0.18, 0.86, sv));
   float horizon = 1. - smoothstep(0.02, 0.38, -ray.y);
-  if (!actor) col = mix(col, air, 0.115 * distanceFog * horizon * day);
-  col += uSunColor * haze * (0.15 + 0.6 * far) * day * (actor ? 0.35 : 1.);
+  if (!actor) col = mix(col, air, 0.115 * distanceFog * horizon * day * clear);
+  col += uSunColor * haze * (0.15 + 0.6 * far) * day * (actor ? 0.35 : 1.) * clear;
   if (uSun.z > 0.5 && sv > 0.2 && uSun.w * day > 0.01) {
     float aspect = uRes.x / uRes.y;
     vec2 toSun = (uSun.xy - vUv) * vec2(aspect, 1.0);
@@ -182,8 +194,12 @@ void main() {
 `;
 
 export class AnimePass extends Pass {
-  constructor(camera, quality, shared) {
+  // atmos: optional { value: texture } with a fog transmittance in alpha;
+  // depthRef: optional { value: depthTexture } to read the scene depth from
+  // (when a pass before this one does not carry the depth on)
+  constructor(camera, quality, shared, atmos = null, depthRef = null) {
     super();
+    this.depthRef = depthRef;
     this.camera = camera;
     this.needsSwap = true;
     this.uniforms = {
@@ -208,6 +224,7 @@ export class AnimePass extends Pass {
       uCloudNoise: shared.uNoise,
       uTime: shared.uTime,
     };
+    if (atmos) this.uniforms.tAtmos = atmos;
     this.material = new THREE.ShaderMaterial({
       name: 'AnimeStyleShader',
       uniforms: this.uniforms,
@@ -217,6 +234,7 @@ export class AnimePass extends Pass {
         CONTACT_COUNT: shared.uContacts.value.length,
         RAY_STEPS: quality.tier === 'low' ? 6 : 12,
         RAY_FALLOFF: quality.tier === 'low' ? 0.80 : 0.895,
+        ...(atmos ? { USE_ATMOS: 1 } : {}),
       },
       depthTest: false,
       depthWrite: false,
@@ -240,7 +258,7 @@ export class AnimePass extends Pass {
   render(renderer, writeBuffer, readBuffer) {
     const u = this.uniforms;
     u.tDiffuse.value = readBuffer.texture;
-    u.tDepth.value = readBuffer.depthTexture;
+    u.tDepth.value = this.depthRef?.value || readBuffer.depthTexture;
     u.uNear.value = this.camera.near;
     u.uFar.value = this.camera.far;
     // the sun in view space, and where it is on screen (it may be off-screen:

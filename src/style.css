@@ -105,6 +105,69 @@ body {
 .pill[hidden] {
   display: none;
 }
+#btn-map::after {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: translateY(-2px) rotate(45deg);
+}
+#btn-map[aria-expanded="true"]::after {
+  transform: translateY(2px) rotate(225deg);
+}
+#btn-map span {
+  max-width: 13vw;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#map-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  width: min(232px, 94vw);
+  max-height: calc(100dvh - 84px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  pointer-events: auto;
+  padding: 6px;
+  border-radius: 19px;
+  background: rgba(255, 252, 243, .97);
+  box-shadow: var(--shadow);
+  z-index: 2;
+}
+#map-menu button {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 13px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 750;
+  text-align: left;
+  cursor: pointer;
+}
+#map-menu button:hover { background: #e8eddf; }
+#map-menu button:focus-visible { outline: 2px solid #edae36; outline-offset: -2px; }
+#map-menu [aria-checked="true"] { background: var(--ink); color: #fffdf2; }
+#map-menu [aria-checked="true"]::after {
+  content: '';
+  width: 6px;
+  height: 11px;
+  border: solid #ffdc73;
+  border-width: 0 2px 2px 0;
+  transform: translateY(-1px) rotate(45deg);
+}
+.hud:is(.cinematic, .choosing-save, .duel-cast) #map-menu { visibility: hidden; }
+@media (max-width: 820px), (pointer: coarse) {
+  #btn-map::after { display: none; }
+}
 #btn-guide[aria-pressed='true'] .off {
   display: none;
 }

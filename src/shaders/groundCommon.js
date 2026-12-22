@@ -127,10 +127,6 @@ vec3 scorchTurf(vec3 base, vec2 p, float tip, float wetness) {
 // stays fairly even (light/yellow variation only) so that the dark areas on
 // the pitch read as real tree shadows, not as colour blotches.
 vec3 grassAlbedo(vec2 p, out float wear, out vec4 pm) {
-  #ifndef QUAKE_PROFILE
-    vec2 offset = p - uQuake.xy;
-    if (uQuake.w > 0. && dot(offset,offset) < 4.14*4.14) discard;
-  #endif
   vec4 n1 = GSAMPLE(uNoise, p * 0.0141);
   vec4 n2 = GSAMPLE(uNoise, p * 0.0437 + vec2(0.37, 0.11));
   vec4 n3 = GSAMPLE(uNoise, p * 0.149 + vec2(0.71, 0.53));

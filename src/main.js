@@ -389,7 +389,7 @@ async function init(saved = {}) {
 
   // Choose samples at startup. Keep them stable across adaptive resizes.
   const startStyle = matchStyle(saved.style || params.get('style'));
-  const post = await createPost(renderer, scene, camera, { ...quality, msaa }, env, shared, startStyle);
+  const post = await createPost(renderer, scene, camera, { ...quality, msaa }, env, shared, startStyle, world.atmosphere);
   env.hooks.onApply = (s) => {
     renderer.toneMappingExposure = s.exposure;
     world.onEnv?.(s);

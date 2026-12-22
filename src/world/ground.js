@@ -4,10 +4,7 @@ import { pickUniforms, GROUND_UNIFORM_NAMES } from './shared.js';
 
 // Big ground plane. Its colour comes from the same function as the grass
 // blades, plus painted field markings (analytic SDF => crisp at any zoom).
-export function createGround(shared, detailTex) {
-  const geo = new THREE.PlaneGeometry(700, 700, 1, 1);
-  geo.rotateX(-Math.PI / 2);
-
+export function createGroundMaterial(shared, detailTex) {
   const mat = new THREE.MeshLambertMaterial({ color: 0xffffff });
   const uniforms = { ...pickUniforms(shared, GROUND_UNIFORM_NAMES), uDetail: { value: detailTex } };
 
@@ -61,8 +58,13 @@ ${GROUND_PARS}`
       );
   };
   mat.customProgramCacheKey = () => 'park-ground-v8';
+  return mat;
+}
 
-  const mesh = new THREE.Mesh(geo, mat);
+export function createGround(shared, detailTex) {
+  const geo = new THREE.PlaneGeometry(700, 700, 1, 1);
+  geo.rotateX(-Math.PI / 2);
+  const mesh = new THREE.Mesh(geo, createGroundMaterial(shared, detailTex));
   mesh.receiveShadow = true;
   mesh.name = 'ground';
   return mesh;
