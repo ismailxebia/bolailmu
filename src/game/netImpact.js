@@ -4,6 +4,11 @@ import { spinStreaks, stretchNet } from '../world/goalNet.js';
 const { clamp, smoothstep } = MathUtils;
 export const NET_SHOT_END = 1.55;
 const RELEASE = 1.21;
+// Behind the shark a whole wave runs into the cords. Hold the blow back until
+// it has climbed the net, then let it all fall at its own pace.
+const HEAVY = 0.34, HEAVY_FROM = 0.34, HEAVY_FADE = 0.5;
+const HEAVY_LAG = (1 - HEAVY) * (HEAVY_FROM + HEAVY_FADE / 2);
+export const WAVE_NET_END = NET_SHOT_END + HEAVY_LAG + 0.22; // the ball drops into the pool
 
 // Only run after the glove and shield sweeps have accepted the goal. Preserve
 // the incoming vector even if the physics step has already hit the back panel.
@@ -56,13 +61,19 @@ export class NetImpact {
     this.cameraSide = Math.abs(center.z) > .18 ? Math.sign(center.z) : Math.sign(dir.z) || ball.goalSide;
     this.net = stretchNet(mesh, ball, center, normal);
     this.streaks = spinStreaks(ball, this.axis);
+    this.dir = dir;
+    this.normal = normal;
+    this.wave = ball.goalEntry.carried === 'shark';
+    this.end = this.wave ? WAVE_NET_END : NET_SHOT_END;
+    this.age = 0; // seconds since the ball reached the cords, on their clock
+    this.rate = 1; // of that clock
     this.spin = 0;
     // The ground drives keep one lens across the line. Complete the last
     // stretch at the incoming screen speed before loading the cords.
     this.arrival = 0;
     if (ball.goalEntry.carried && !ball.impact) {
       this.entry = ball.pos.clone();
-      this.arrival = Math.min(.18, center.distanceTo(this.entry) / Math.max(1, vel.length() * ball.goalEntry.entryRate));
+      this.arrival = Math.min(this.wave ? .26 : .18, center.distanceTo(this.entry) / Math.max(1, vel.length() * ball.goalEntry.entryRate));
     }
     ball.goalEntry.held = true;
     if (!this.arrival) ball.pos.copy(center);
@@ -78,9 +89,17 @@ export class NetImpact {
       const spin = this.speed * t;
       b.mesh.rotateOnWorldAxis(this.axis, spin - this.spin);
       this.spin = spin;
+      this.rate = b.goalEntry.entryRate;
       return;
     }
     t -= this.arrival;
+    if (this.wave) {
+      const x = clamp((t - HEAVY_FROM) / HEAVY_FADE, 0, 1);
+      this.rate = HEAVY + (1 - HEAVY) * x * x * (3 - 2 * x);
+      // the integral of that rate, so every frame rate sees the same net
+      t = HEAVY * t + (1 - HEAVY) * (HEAVY_FADE * (x * x * x - 0.5 * x ** 4) + Math.max(0, t - HEAVY_FROM - HEAVY_FADE));
+    }
+    this.age = t;
     // A fast initial stretch, two damped waves, then the elastic return.
     const tension = (1 - Math.exp(-9 * t) * Math.cos(16 * t)) * (1 - smoothstep(t, .67, RELEASE));
     this.streaks.material.opacity = .86 * (1 - smoothstep(t, .16, 1.07));

@@ -636,6 +636,76 @@ void main() {
 }
 `;
 
+// ---- the skin of water round the ball ------------------------------------------------------
+export const coatVertex = /* glsl */ `
+uniform sampler2D uNoise;
+uniform vec3 uBall, uTrail, uAxis;
+uniform float uTime, uRadius, uCoat, uFling, uTurn;
+varying vec3 vWorld, vN, vSkin;
+varying float vDeep;
+vec3 turned(vec3 p, float a) {
+  float c = cos(a);
+  return p * c + cross(uAxis, p) * sin(a) + uAxis * dot(uAxis, p) * (1. - c);
+}
+// Depth of the water out from the leather in the direction n. The lumps go
+// round with the ball, the tail hangs back from where it is going.
+float deep(vec3 n) {
+  vec3 p = turned(n, -uTurn);
+  vec3 w = textureLod(uNoise, p.xy * 0.23 + p.z * 0.31 + uTime * 0.11, 0.).rgb;
+  vec3 v = textureLod(uNoise, p.zy * 0.47 - p.x * 0.4 - uTime * 0.17, 0.).rgb;
+  float back = max(0., -dot(n, uTrail));
+  float belt = 1. - pow(dot(n, uAxis), 2.);
+  return uCoat * (0.012 + 0.05 * w.r + 0.03 * v.g + 0.3 * back * back * back * (0.7 + 0.6 * v.b) + 0.05 * uFling * belt * belt * v.r);
+}
+void main() {
+  vec3 n = normalize(position);
+  vec3 t = normalize(cross(n, abs(n.y) < 0.9 ? vec3(0., 1., 0.) : vec3(1., 0., 0.))), b = cross(t, n);
+  vDeep = deep(n);
+  vec3 p = n * (uRadius + vDeep);
+  vec3 m = normalize(n + t * 0.09), k = normalize(n + b * 0.09);
+  vN = normalize(cross(k * (uRadius + deep(k)) - p, m * (uRadius + deep(m)) - p));
+  if (dot(vN, n) < 0.) vN = -vN;
+  vSkin = turned(n, -uTurn);
+  vWorld = uBall + p;
+  gl_Position = projectionMatrix * viewMatrix * vec4(vWorld, 1.);
+}
+`;
+export const coatFragment = liquid + /* glsl */ `
+uniform vec3 uAxis;
+uniform float uCoat, uFling;
+varying vec3 vWorld, vN, vSkin;
+varying float vDeep;
+void main() {
+  if (vWorld.y < 0.) discard;
+  vec3 p = normalize(vSkin);
+  float lat = dot(p, uAxis);
+  vec3 side = normalize(cross(uAxis, vec3(0.13, 1., 0.07))), up = cross(side, uAxis);
+  // whole turns of a texture that repeats: no seam round the back
+  float turn = atan(dot(p, up), dot(p, side)) / 6.2832;
+  vec3 a = textureLod(uNoise, vec2(turn - 0.2 * uTime, lat * 0.62), 1.).rgb;
+  vec3 b = textureLod(uNoise, vec2(turn * 2. + 0.3 * lat - 0.5 * uTime, lat * 1.5 + 0.1 * a.r), 1.).rgb;
+  vec3 c = textureLod(uNoise, vec2(turn * 3. + 0.5 * lat - 0.8 * uTime, lat * 3.7 + 0.1 * b.g), 0.).rgb;
+  // Where it gets thin the leather comes through.
+  float open = 0.5 * a.r + 0.5 * b.g - 0.62 + 0.5 * smoothstep(0., 0.6, uCoat) + 2.2 * vDeep;
+  if (open < 0.) discard;
+  vec3 V = normalize(cameraPosition - vWorld), N = normalize(vN);
+  if (dot(N, V) < 0.) N = -N;
+  vec3 T = normalize(cross(uAxis, N) + 1e-4), B = cross(N, T);
+  vec2 r = (a.rg - 0.5) * 0.7 + (b.gb - 0.5) * 0.7 + (c.br - 0.5) * 0.35;
+  N = normalize(N + (T * r.x * 0.6 + B * r.y) * 0.8);
+  float nv = max(dot(N, V), 0.1);
+  float thick = min(0.4, vDeep * (0.7 + 0.7 / nv));
+  float edge = 1. - smoothstep(0.05, 0.62, nv);
+  float bead = 1. - smoothstep(0., 0.07, open);
+  float streak = smoothstep(0.5, 0.7, 0.55 * b.r + 0.45 * c.g + 0.1 * uFling);
+  float lace = clamp(froth(b, c, clamp(0.25 * edge + 3.4 * max(0., vDeep - 0.07) + 0.3 * bead, 0., 1.)) + streak * (0.12 + 0.2 * uFling), 0., 0.86);
+  float d = -(viewMatrix * vec4(vWorld, 1.)).z;
+  vec3 col = shade(vWorld, N, d, thick, lace, 0.);
+  col += mix(uHorizon, uZenith, 0.35) * vec3(0.5, 0.85, 1.) * (0.34 * edge + 0.12 * bead) * (1. - lace);
+  gl_FragColor = vec4(col, smoothstep(0., 0.05, open));
+}
+`;
+
 // ---- the fin -----------------------------------------------------------------------------
 export const finVertex = /* glsl */ `
 attribute float beam;

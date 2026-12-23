@@ -858,7 +858,7 @@ async function init(saved = {}) {
     if (snake && (shot.stage === 'idle' || (shot.stage === 'windup' && !shot.cinematic)
         || (shot.stage === 'outro' && !shot.flightTime))) ambience.stopAnacondaCast();
     if (snake) drawShot(shot, post.target.height, stamps);
-    else drawShot(shot, realDt);
+    else drawShot(shot, realDt, celebration?.impact);
     drawDefense(defense, post.target.height);
     drawWaterShield(waterShield, realDt, post.target.height);
     drawFireTornado(fireTornado, realDt, post.target.height);

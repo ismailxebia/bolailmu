@@ -850,11 +850,16 @@ test('a breakthrough from either wing keeps playing to the net and the keeper re
       assert.equal(shot.breakthroughChance, 0.75);
       let splashX = null;
       shot.onSplash = () => { splashX = shot.position.x; };
+      let entry;
       const path = new Set();
       for (let i = 0; i < 20 * 12 && !keeper.stats.throws; i++) {
         tick(20);
         path.add(keeper.state);
+        if (keeper.state === 'knockback' && ball.goalEntry) entry ??= ball.goalEntry.vel.clone().setLength(1);
       }
+      // It passes on the side of the lens (+Z), but clear of that upright.
+      // From the near wing it bends back, from the far one it goes no wider.
+      assert.ok(entry && (side > 0 ? entry.z > -.45 : entry.z > .3 && entry.z < .62));
       assert.equal(keeper.stats.ultimateBreakthroughs, 1);
       assert.equal(keeper.stats.goals, 1);
       assert.equal(keeper.stats.saves, 0);

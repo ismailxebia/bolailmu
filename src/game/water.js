@@ -217,9 +217,17 @@ export function createWater(shared, sky, { goal } = {}) {
         }
       }
     }
-    if (!ball || ball.pos.y > ball.R + 0.12) return;
+    if (!ball) return;
+    if (ball.pos.y > ball.R + 0.12) {
+      fell = Math.max(fell, ball.pos.y - ball.R);
+      return;
+    }
     const speed = Math.hypot(ball.vel.x, ball.vel.z);
     const depth = depthAt(ball.pos.x, ball.pos.z);
+    if (fell && ball.pos.y < ball.R + 0.05) {
+      if (depth > 0.006) plop(ball.pos, Math.min(1, 0.3 + fell * 0.9) * Math.min(1, depth * 45));
+      fell = 0;
+    }
     if (depth < 0.005 || speed < 0.15) return;
     for (const { field } of pools) {
       if (field.wet) field.push(ball.pos.x, ball.pos.z, 0.26, ball.vel.x * 0.5, ball.vel.z * 0.5, Math.min(1, dt * 20), 0.3 + 0.08 * speed);
@@ -235,6 +243,18 @@ export function createWater(shared, sky, { goal } = {}) {
     }
   }
   let rolled = 0, trickle = 0;
+  let fell = 0; // how high the ball was since it last touched the ground
+
+  // It lands in a puddle: a low crown, and rings running outwards.
+  function plop({ x, z }, force) {
+    crown(x, 0.03, z, 0.13, 1.5 * force, 2.3 * force, 0, 0, 0.55);
+    for (const { field } of pools) if (field.wet) field.push(x, z, 0.5, 0, 0, 0.8, 1.6 * force);
+    ripple(x, z, 0.9 * force);
+    for (let i = 0; i < 90 * force; i++) {
+      const a = spray.random() * 6.283, c = Math.cos(a), s = Math.sin(a), q = 0.5 + 0.7 * spray.random();
+      (i % 2 ? spray : drops).emit(x + c * 0.13, 0.04, z + s * 0.13, c * 1.3 * q * force, 2.2 * q * force, s * 1.3 * q * force, 0.005 + 0.006 * spray.random(), 0.7, 0.8);
+    }
+  }
 
   // dt: seconds of the water's own clock.
   function update(dt, { people = [], ball = null, soak = 0.012 } = {}) {

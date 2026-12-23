@@ -54,6 +54,13 @@ export class WaterDrops {
     this.caught[i] = 0;
   }
 
+  // A drop that sits on the cords of the net and slowly runs down them.
+  hang(x, y, z, radius, foam, life) {
+    const i = this.count < this.max ? this.count : this.next;
+    this.emit(x, y, z, 0, 0, 0, radius, foam, life);
+    this.caught[i] = 1;
+  }
+
   #remove(i) {
     const last = --this.count;
     if (i === last) return;

@@ -1,7 +1,9 @@
 // Directs the water of the Sharky Shot. A spring wells up round the ball, two
 // fins circle in it and draw it together, and the boot sends one great fin
-// off behind the ball. From there on it only hands out water, where and how
-// fast it leaves the fin, the gloves or the net. The rest is up to water.js.
+// off behind the ball. Past the gloves it turns after the ball and runs on
+// into the net, where it breaks. From the boot on the ball wears a skin of
+// water, which its spin in the cords throws off again. All of this only hands
+// out water, where and how fast it leaves. The rest is up to water.js.
 import * as THREE from 'three';
 import { finGeometry, finPoint, FIN_LENGTH } from './sharkGeometry.js';
 
@@ -43,6 +45,20 @@ export function createSharkEffect(water) {
   fin.name = 'fin';
   school.name = 'kawanan';
 
+  // The skin of water round the ball.
+  const skin = {
+    uBall: { value: new THREE.Vector3() }, uRadius: { value: 0.13 }, uCoat: { value: 0 }, uFling: { value: 0 },
+    uTrail: { value: new THREE.Vector3() }, uAxis: { value: new THREE.Vector3(0, 0, -1) }, uTurn: { value: 0 },
+  };
+  const coat = new THREE.Mesh(new THREE.SphereGeometry(1, 48, 32), water.material('coat', 'coat', {
+    ...water.over(), depthWrite: true, defines: { MIRROR: 0 },
+  }));
+  coat.material.uniforms = { ...uniforms, ...skin };
+  coat.name = 'selubung';
+  water.add(water.scenes.surface, coat, 3.2);
+  water.shapes.push(coat);
+  coat.visible = false;
+
   // The shot's own frame: a along it, b to its right, y up.
   let X = 0, Z = 0, dx = 1, dz = 0;
   const wx = (a, b) => X + dx * a - dz * b;
@@ -75,6 +91,11 @@ export function createSharkEffect(water) {
   let burst = -1; // seconds since the fin let go, on the water's clock
   let clashed = false;
   const point = new THREE.Vector3(), glove = new THREE.Vector3();
+  const heading = new THREE.Vector3(1, 0, 0); // of the fin: it turns after the ball
+  let net = null; // the goal it ran into, while the cords hold the ball
+  let loose = false; // past the gloves
+  let armed = 0; // turns of the ball that already threw their water
+  const arms = [0, 0, 0, 0];
 
   function begin(shot) {
     const { x, z } = shot.ball.pos;
@@ -83,13 +104,18 @@ export function createSharkEffect(water) {
     water.level = pool;
     poured = travel = beat = puffed = laid = fanned = 0;
     burst = -1;
-    clashed = false;
+    clashed = loose = false;
+    armed = 0;
+    skin.uCoat.value = skin.uFling.value = 0;
+    skin.uTrail.value.set(0, 0, 0);
+    heading.copy(shot.dir);
     for (const k in debt) debt[k] = 0;
   }
   function release() {
     if (pool) pool.held = false;
     pool = null;
-    water.busy = fin.visible = school.visible = false;
+    net = null;
+    water.busy = fin.visible = school.visible = coat.visible = false;
     water.rate = 1;
     stage = 'idle';
   }
@@ -276,69 +302,258 @@ export function createSharkEffect(water) {
     if (due('haze', 26 * dt)) puff(-0.1, y + 0.3 * R(), 0.3 * S(), -0.6, 1 + R(), 2.4 * S(), 0.8, 0.14);
   }
 
-  // The fin is water, and that is what it turns back into. through: it goes
-  // on with the ball into the net, otherwise it stands up against the keeper
-  // and falls.
-  function shatter(through, shot) {
+  // The gloves give way. What was dammed up behind them bursts out round the
+  // keeper, and the fin goes on after the ball.
+  function breakOut(shot) {
+    const y = Math.max(0.16, shot.position.y);
+    water.crown(wx(-0.5, 0), 0.03, wz(-0.5, 0), 0.42, 3.0, 3.1, dx * 1.6, dz * 1.6, 0.95);
+    water.crown(wx(-0.25, 0), y, wz(-0.25, 0), 0.2, 3.6, 1.9, dx * 1.2, dz * 1.2, 0.7);
+    const n = 900;
+    for (let i = 0; i < n; i++) {
+      // in tongues, not in a ball
+      const a = i / n * TAU * 4, q = R(), c = Math.cos(a), s = Math.sin(a);
+      const finger = 0.4 + 0.95 * ragged(a / TAU * 11, 53 + (i * 4 / n | 0));
+      const up = Math.abs(s) * (s < 0 && y < 0.4 ? 0.5 : 1);
+      toss(i % 3 ? drops : spray, -0.12 - 0.3 * q, y + 0.14 * up, c * 0.18, lerp(3.4, -1.6, R()), (1 + 4.2 * up) * finger, c * lerp(2.4, 5.4, q) * finger,
+        i % 3 ? lerp(0.017, 0.007, q) : 0.004 + 0.007 * R(), 0.3 + 0.6 * q, 1.2);
+    }
+    pool.field.push(wx(-0.3, 0), wz(-0.3, 0), 1.3, dx * 3, dz * 3, 0.8, 2.6);
+    for (let i = 0; i < 7; i++) puff(-0.3 + 0.4 * S(), 0.3 + 0.6 * R(), S() * 0.4, 1 + 2 * R(), 1.2 + R(), S() * 2.6, 0.75, 0.08, 0.9);
+  }
+
+  // The gloves threw it back: it stands up against the keeper and falls.
+  function shatter() {
     const { field } = pool;
     burst = 0;
     const rise = own.uRise.value;
-    if (through) {
-      water.crown(wx(-0.5, 0), 0.03, wz(-0.5, 0), 0.4, 2.0, 2.5, dx * 3.4, dz * 3.4, 0.85);
-      water.crown(wx(-0.2, 0), 0.1, wz(-0.2, 0), 0.25, 1.1, 2.6, dx * 5.2, dz * 5.2, 0.8, 0.02);
-      water.crown(wx(-1.1, 0), 0.03, wz(-1.1, 0), 0.4, 2.5, 3.2, dx * 3, dz * 3, 1, 0.03);
-    } else {
-      water.crown(wx(-0.45, 0), 0.03, wz(-0.45, 0), 0.45, 3.4, 3.3, 0, 0, 1);
-      water.crown(wx(-0.55, 0), 0.05, wz(-0.55, 0), 0.35, 1.9, 5.0, -dx * 0.4, -dz * 0.4, 1.15, 0.04);
-      water.crown(wx(-0.6, 0), 0.1, wz(-0.6, 0), 0.22, 0.8, 6.1, -dx * 0.5, -dz * 0.5, 1.25, 0.09);
-    }
+    water.crown(wx(-0.45, 0), 0.03, wz(-0.45, 0), 0.45, 3.4, 3.3, 0, 0, 1);
+    water.crown(wx(-0.55, 0), 0.05, wz(-0.55, 0), 0.35, 1.9, 5.0, -dx * 0.4, -dz * 0.4, 1.15, 0.04);
+    water.crown(wx(-0.6, 0), 0.1, wz(-0.6, 0), 0.22, 0.8, 6.1, -dx * 0.5, -dz * 0.5, 1.25, 0.09);
     const n = Math.round(3200 * (0.3 + 0.7 * rise));
     for (let i = 0; i < n; i++) {
       const t = R() ** 1.25, side = S();
       finPoint(t, 0.04 + 0.92 * R(), side, point);
       const m = ragged(point.x * 3.1 + point.y * 2.3, 23);
       const r = lerp(0.021, 0.01, t) * (0.6 + 0.7 * R());
-      if (through) {
-        // Fast in the middle, so it stretches into tongues on its way.
-        const v = lerp(2.5, 8.5, R() ** 0.8) * (0.7 + 0.5 * m);
-        toss(drops, point.x * rise, 0.05 + point.y * rise, point.z * 1.6, v, 0.4 + 2.6 * m * (0.4 + t), side * (0.5 + 1.3 * R()), r, 0.2 + 0.45 * t, 1.5);
-      } else {
-        const up = 1.6 + 4.2 * m * (0.35 + R());
-        toss(drops, point.x * rise, 0.05 + point.y * rise, point.z * 2.2, lerp(5.6, -0.9, R()), up, side * (0.8 + 3 * R()), r, 0.25 + 0.4 * t, 1.6);
-      }
+      const up = 1.6 + 4.2 * m * (0.35 + R());
+      toss(drops, point.x * rise, 0.05 + point.y * rise, point.z * 2.2, lerp(5.6, -0.9, R()), up, side * (0.8 + 3 * R()), r, 0.25 + 0.4 * t, 1.6);
     }
-    const crown = through ? 220 : 520;
+    const crown = 520;
     for (let i = 0; i < crown; i++) {
       const a = i / crown * TAU * 5, q = R();
       const c = Math.cos(a), s = Math.sin(a), r = 0.35 + 0.2 * R();
       const finger = 0.5 + 0.85 * ragged(a / TAU * 15, 31 + (i * 5 / crown | 0));
       const out = lerp(3.7, 2.2, q), up = lerp(0.9, 4.9, q) * finger;
-      toss(drops, c * r - 0.4, 0.05, s * r, c * out + (through ? 3 : 0.2), up, s * out, lerp(0.02, 0.009, q), 0.25 + 0.55 * q, 1.5);
-      if (i % 2) toss(spray, c * r - 0.4, 0.1, s * r, c * out * 1.35 + (through ? 3 : 0), up * 1.3, s * out * 1.35, 0.005 + 0.009 * R(), 1, 1.2);
+      toss(drops, c * r - 0.4, 0.05, s * r, c * out + 0.2, up, s * out, lerp(0.02, 0.009, q), 0.25 + 0.55 * q, 1.5);
+      if (i % 2) toss(spray, c * r - 0.4, 0.1, s * r, c * out * 1.35, up * 1.3, s * out * 1.35, 0.005 + 0.009 * R(), 1, 1.2);
     }
     // the swell it ran on arrives as well
-    field.pour(wx(-0.5, 0), wz(-0.5, 0), 1.05, 0.2, dx * (through ? 5.5 : 2.4), dz * (through ? 5.5 : 2.4), 0.95);
-    field.push(wx(-0.35, 0), wz(-0.35, 0), 1.5, dx * (through ? 4.5 : 0.6), dz * (through ? 4.5 : 0.6), 0.85, through ? 1.4 : 3.3);
+    field.pour(wx(-0.5, 0), wz(-0.5, 0), 1.05, 0.2, dx * 2.4, dz * 2.4, 0.95);
+    field.push(wx(-0.35, 0), wz(-0.35, 0), 1.5, dx * 0.6, dz * 0.6, 0.85, 3.3);
     for (let i = 0; i < 13; i++) {
       const s = S();
-      puff(-0.4 + 0.6 * S(), 0.3 + 0.9 * R(), s * 0.4, through ? 4 + 4 * R() : 0.8 * S(), 1.2 + 1.4 * R(), s * 2.4, 0.8 + 0.4 * R(), 0.07, 1.1);
+      puff(-0.4 + 0.6 * S(), 0.3 + 0.9 * R(), s * 0.4, 0.8 * S(), 1.2 + 1.4 * R(), s * 2.4, 0.8 + 0.4 * R(), 0.07, 1.1);
     }
   }
 
-  // Step the water as well: the shot sets its clock.
-  return function update(shot, realDt) {
-    if (shot.stage === 'idle' || (shot.stage === 'outro' && !shot.flightTime)) {
+  // The net where it is hit: n points out of the goal, l along the net and
+  // level, u up it. World space from here on.
+  const n = new THREE.Vector3(), l = new THREE.Vector3(), u = new THREE.Vector3(), spot = new THREE.Vector3();
+  function throwAt(pool, x, y, z, vn, vl, vu, radius, foam, life) {
+    pool.emit(x, y, z, n.x * vn + l.x * vl + u.x * vu, n.y * vn + u.y * vu, n.z * vn + l.z * vl + u.z * vu, radius, foam, life);
+  }
+  function sheetAt(strip, s, later, life, al, au, an, ol, ou, on, up, carry = 0) {
+    sheets.add(strip, s, uniforms.uTime.value + frame + later, life,
+      spot.x + l.x * al + u.x * au + n.x * an, Math.max(0.03, spot.y + u.y * au + n.y * an), spot.z + l.z * al + u.z * au + n.z * an,
+      l.x * ol + u.x * ou + n.x * on, u.y * ou + n.y * on, l.z * ol + u.z * ou + n.z * on,
+      u.x * up, u.y * up, u.z * up, n.x * carry, 0, n.z * carry);
+  }
+
+  // A wave running into a net: it spreads over the mesh, climbs it on both
+  // sides of the ball, and part of it goes straight on through the holes.
+  function crash(shot) {
+    burst = 0;
+    const { ball } = shot;
+    const rise = own.uRise.value;
+    spot.copy(net ? net.center : shot.position);
+    if (net && Math.abs(net.normal.y) < 0.9) n.copy(net.normal);
+    else n.copy(heading);
+    const flat = Math.hypot(n.x, n.z);
+    l.set(-n.z / flat, 0, n.x / flat);
+    u.set(-n.x / flat * n.y, flat, -n.z / flat * n.y);
+
+    // Rings along the mesh. The turf turns their lower half upwards.
+    for (const [wide, back, later, life, from] of [[4.5, 0.8, 0, 0.66, 0.12], [2.9, 2.1, 0.03, 0.78, 0.16], [6.1, 0.2, 0.05, 0.46, 0.2]]) {
+      const strip = sheets.begin(), start = R() * 9, turn = R() * TAU;
+      for (let i = 0; i <= 44; i++) {
+        const a = turn + i / 44 * TAU, c = Math.cos(a), s = Math.sin(a), low = s < 0 ? -0.42 : 1;
+        sheetAt(strip, start + Math.abs(i / 44 - 0.5) * 4.4, later, life, c * from, s * from, -0.06, c * wide, s * low * wide, -back, 0.7);
+      }
+    }
+    // The wave itself slaps up against it, parted by the ball.
+    for (const [high, wide, later, life] of [[5.2, 1.45, 0, 0.92], [6.7, 1.0, 0.06, 1]]) {
+      for (const side of [-1, 1]) {
+        const strip = sheets.begin(), start = R() * 9;
+        for (let i = 0; i <= 13; i++) {
+          const q = i / 13, a = side * lerp(0.34, wide, q);
+          const up = high * smoothstep(q, -0.12, 0.3) * (1 - 0.66 * q * q);
+          sheetAt(strip, start + q * wide, later + 0.05 * q, life, a, -spot.y + 0.03, -0.3 + 0.1 * q, side * (0.5 + 1.5 * q), 0, -1.1 - 0.5 * q, up);
+        }
+      }
+    }
+    const count = Math.round(2900 * (0.3 + 0.7 * rise));
+    for (let i = 0; i < count; i++) {
+      const t = R() ** 1.2, side = S(), q = R();
+      finPoint(t, 0.04 + 0.92 * R(), side, point);
+      const m = ragged(point.x * 3.1 + point.y * 2.3, 23);
+      const r = lerp(0.019, 0.009, t) * (0.6 + 0.7 * R());
+      const a = point.x * rise, y = 0.05 + point.y * rise, b = point.z * 1.6;
+      if (q < 0.46) toss(drops, a, y, b, lerp(5, 11, R()), 0.5 + 3 * m * (0.4 + t), side * (0.6 + 1.6 * R()), r, 0.25 + 0.45 * t, 1.5);
+      else if (q < 0.82) toss(drops, a * 0.6, y, b, lerp(2, 4.6, R()), 2.4 + 4.6 * m * (0.3 + R()), side * (0.8 + 2.6 * R()), r, 0.3 + 0.4 * t, 1.6);
+      else toss(drops, a * 0.4, y, b, lerp(-3.4, 0.4, R()), 1.2 + 3 * m, side * (1 + 2.4 * R()), r, 0.4, 1.5);
+    }
+    // fingers racing outwards over the cords
+    for (let i = 0; i < 620; i++) {
+      const a = i / 620 * TAU * 5, q = R(), c = Math.cos(a), s = Math.sin(a) * (Math.sin(a) < 0 ? -0.5 : 1);
+      const v = lerp(1.8, 6.6, q) * (0.45 + 0.9 * ragged(a / TAU * 17, 61 + (i * 5 / 620 | 0)));
+      throwAt(i % 4 ? drops : spray, spot.x + l.x * c * 0.16 - n.x * 0.09, Math.max(0.06, spot.y + s * 0.16), spot.z + l.z * c * 0.16 - n.z * 0.09,
+        -lerp(0.3, 2.4, R()), c * v, s * v + 0.6, i % 4 ? lerp(0.015, 0.006, q) : 0.005 + 0.006 * R(), 0.35 + 0.5 * q, 1.3);
+    }
+    // jets through the mesh, each its own way
+    for (let k = 0; k < 22; k++) {
+      const a = k * 2.39996, wide = 0.9 * Math.sqrt((k + 0.5) / 22), v = lerp(8.5, 3.6, wide) * (0.7 + 0.5 * R());
+      const al = Math.cos(a) * wide * 0.55, au = Math.max(0.06 - spot.y, Math.sin(a) * wide * 0.6);
+      for (let i = 0; i < 26; i++) {
+        const f = 1 - 0.62 * R();
+        throwAt(spray, spot.x + l.x * al + u.x * au + n.x * 0.14, spot.y + u.y * au, spot.z + l.z * al + u.z * au + n.z * 0.14,
+          v * f, Math.cos(a) * wide * 2.6 * f + 0.25 * S(), (Math.sin(a) * wide * 2 + 1.5) * f + 0.25 * S(), 0.004 + 0.007 * R() ** 2, 1, 1.1);
+      }
+    }
+    for (let i = 0; i < 16; i++) {
+      const side = S(), through = i < 6 ? 1 : -0.35;
+      water.puff(spot.x + l.x * side * 0.7 + n.x * 0.2 * through, 0.3 + 0.9 * R(), spot.z + l.z * side * 0.7 + n.z * 0.2 * through,
+        n.x * 2.4 * through + l.x * side * 2, 1.1 + 1.5 * R(), n.z * 2.4 * through + l.z * side * 2, 0.75 + 0.4 * R(), 0.075, 1.2);
+    }
+    // The swell under it fills the goal and runs back out of it.
+    const bx = spot.x - n.x * 0.35, bz = spot.z - n.z * 0.35;
+    if (!pool.field.holds(bx, bz, 8)) {
+      pool.held = false;
+      pool = water.poolAt(bx, bz, heading.x, heading.z, true);
+      pool.held = true;
+      water.level = pool;
+    }
+    for (let k = -3; k <= 3; k++) {
+      const a = 0.42 * k + 0.12 * S(), back = 0.5 * R();
+      pool.field.pour(bx + l.x * a - n.x * back, bz + l.z * a - n.z * back, 0.45 + 0.35 * R(), 0.036, l.x * a * 1.5, l.z * a * 1.5, 0.3 + 0.55 * R());
+    }
+    pool.field.push(bx, bz, 1.4, -n.x * 0.8, -n.z * 0.8, 0.9, 1.7);
+    armed = net ? net.spin : 0;
+    for (let k = 0; k < 4; k++) arms[k] = sheets.begin();
+    for (const k in debt) debt[k] = 0;
+    skin.uRadius.value = ball.R;
+  }
+
+  // The ball goes on spinning in the cords and wrings its water out, like a
+  // wheel in the wet.
+  const e = new THREE.Vector3(), along = new THREE.Vector3(), over = new THREE.Vector3(), tangent = new THREE.Vector3();
+  function wring(dt) {
+    const { ball, axis } = net;
+    const force = net.speed / 24 * Math.exp(-1.2 * net.age) * smoothstep(net.age, 0, 0.05) * (1 - smoothstep(net.age, 0.95, 1.2));
+    skin.uFling.value = force;
+    if (force < 0.02) {
+      armed = net.spin;
+      return force;
+    }
+    along.set(axis.z, 0, -axis.x).normalize();
+    over.crossVectors(along, axis).normalize();
+    if (over.y < 0) over.negate();
+    const { x, y, z } = ball.pos;
+    // round by a, in the sense the ball turns
+    const round = (a) => {
+      e.copy(along).applyAxisAngle(axis, a);
+      tangent.crossVectors(axis, e);
+    };
+    // Two hollow cones, one off either side of it, so the ball stays in view
+    // between them from the front and inside them from the side.
+    const v = 1.2 + 3.2 * force;
+    const total = Math.max(1e-4, net.spin - armed);
+    for (const from = armed; armed < net.spin; armed += 0.19) {
+      const late = dt * (1 - (armed - from) / total);
+      for (let k = 0; k < 4; k++) {
+        round(armed + (k >> 1) * Math.PI);
+        const side = k & 1 ? 1 : -1, lean = side * v * 0.62, off = side * 0.085;
+        sheets.add(arms[k], armed * 0.24 + k * 31, uniforms.uTime.value + frame - late, 0.16 + 0.24 * force,
+          x + e.x * ball.R + axis.x * off, Math.max(0.05, y + e.y * ball.R + axis.y * off), z + e.z * ball.R + axis.z * off,
+          tangent.x * v + e.x * v * 0.5 + axis.x * lean, tangent.y * v + e.y * v * 0.5 + axis.y * lean, tangent.z * v + e.z * v * 0.5 + axis.z * lean,
+          0, 0, 0, 0, 0, 0);
+      }
+    }
+    for (let i = due('wheel', 2100 * dt * force); i > 0; i--) {
+      // off the ridges of the skin, so it leaves in curls
+      const arm = Math.floor(R() * 5), q = R(), fine = R() < 0.42;
+      round(net.spin + arm * TAU / 5 + 0.3 * S());
+      const w = v * lerp(0.7, 1.5, q), off = 0.11 * (R() < 0.5 ? -1 : 1) * (0.4 + 0.6 * R());
+      const px = x + e.x * ball.R * 1.1 + axis.x * off, py = y + e.y * ball.R * 1.1 + axis.y * off, pz = z + e.z * ball.R * 1.1 + axis.z * off;
+      (fine ? spray : drops).emit(px, Math.max(0.05, py), pz, tangent.x * w + e.x * w * 0.4 + axis.x * off * 9, tangent.y * w + e.y * w * 0.4 + axis.y * off * 9,
+        tangent.z * w + e.z * w * 0.4 + axis.z * off * 9, fine ? 0.004 + 0.005 * R() : lerp(0.012, 0.006, q), 0.3 + 0.5 * q, 0.9);
+    }
+    return force;
+  }
+
+  // The cords stay wet for a while. It gathers on them and runs down.
+  function drip(dt, ball) {
+    const { goal: f, goalSide: side } = ball;
+    if (!side) return;
+    // and gathers again where the net meets the turf
+    const run = 0.11 * dt * smoothstep(burst, 0.25, 0.6) * (1 - smoothstep(burst, 1.1, 1.9));
+    if (run > 0) pool.field.pour(ball.pos.x - n.x * 0.15, ball.pos.z - n.z * 0.15, 0.8, run, 0, 0, 0.12);
+    const slope = (f.goalDepthBottom - (f.netDepthTop ?? f.goalDepthTop)) / f.goalHeight;
+    for (let i = due('drip', 210 * dt * (1 - smoothstep(burst, 0.5, 2.6))); i > 0; i--) {
+      const y = 0.12 + (f.goalHeight - 0.35) * R() ** 1.3;
+      const z = clamp(spot.z + 1.25 * S() * (0.4 + 0.6 * R()), -f.goalHalfWidth, f.goalHalfWidth);
+      drops.hang(side * (f.halfLength + f.goalDepthBottom - slope * y - 0.02), y, z, 0.005 + 0.006 * R(), 0.25, 0.6 + 0.5 * R());
+    }
+  }
+
+  // Seconds behind for the skin: it grows, thins out and is gone smoothly.
+  function dress(dt, shot, force) {
+    const { ball } = shot;
+    const held = net ? !!ball.goalEntry?.held : false;
+    let want = 0, stretch = 0;
+    if (net) {
+      if (held) want = burst < 0 ? 1 : 0.42 + 0.58 * Math.min(1, force * 1.3);
+      stretch = burst < 0 ? 1 : 0;
+    } else if (shot.stage === 'flight') {
+      want = shot.resisting ? 0.55 : shot.clash && !shot.clash.through ? 0 : loose ? 1 : 0.72;
+      stretch = shot.resisting ? 0.1 : 1;
+    }
+    const k = 1 - Math.exp(-dt * (want < skin.uCoat.value ? 9 : 16));
+    skin.uCoat.value += (want - skin.uCoat.value) * k;
+    skin.uTrail.value.lerp(point.copy(heading).multiplyScalar(stretch), 1 - Math.exp(-dt * 20));
+    skin.uBall.value.copy(ball.pos);
+    skin.uRadius.value = ball.R;
+    if (net) skin.uAxis.value.copy(net.axis);
+    else skin.uAxis.value.set(heading.z, 0, -heading.x);
+    skin.uTurn.value = net ? net.spin : (shot.travel / ball.R) % TAU;
+    if (!net || burst < 0) skin.uFling.value = 0;
+    coat.visible = skin.uCoat.value > 0.04;
+  }
+
+  // Step the water as well: the shot sets its clock. goal: the cords holding
+  // the ball (NetImpact), which outlast the shot.
+  return function update(shot, realDt, goal = null) {
+    if (goal !== net) net = goal && stage !== 'idle' ? goal : null;
+    if (!net && (shot.stage === 'idle' || (shot.stage === 'outro' && !shot.flightTime))) {
       if (stage !== 'idle') release();
       return;
     }
     const wind = shot.stage === 'windup';
-    if (stage === 'idle' || (wind && stage !== 'windup')) begin(shot);
-    ({ x: X, z: Z } = shot.position);
-    ({ x: dx, z: dz } = shot.dir);
+    if (!net && (stage === 'idle' || (wind && stage !== 'windup'))) begin(shot);
+    ({ x: X, z: Z } = net ? shot.ball.pos : shot.position);
     // Heavy water is slow water: it lags behind the picture at the blow and
     // catches up while it falls.
-    const heavy = burst < 0 ? (clashed ? 0.62 : 1) : lerp(0.52, 1, smoothstep(burst, 0.25, 1));
-    water.rate = wind ? 1 : lerp(0.42, 1, shot.rate) * heavy;
+    const heavy = net || burst < 0 ? (clashed && !loose ? 0.62 : 1) : lerp(0.52, 1, smoothstep(burst, 0.25, 1));
+    water.rate = wind ? 1 : lerp(0.42, 1, net ? net.rate : shot.rate) * heavy;
     const dt = realDt * water.rate;
     water.centre.x = X;
     water.centre.z = Z;
@@ -346,6 +561,13 @@ export function createSharkEffect(water) {
     if (dt <= 0) return;
     beat += dt * 11;
     own.uBeat.value = beat;
+    // Free of the gloves the ball takes a new line. The fin swings round
+    // after it like a boat, it does not jump onto it.
+    const free = net || (shot.clash?.through && !shot.resisting);
+    if (free) heading.lerp(point.copy(shot.ball.goalEntry?.vel ?? shot.ball.vel).setY(0).normalize(), 1 - Math.exp(-dt * 24)).normalize();
+    else heading.copy(shot.dir);
+    ({ x: dx, z: dz } = heading);
+    let force = 0;
 
     if (wind) {
       windUp(dt, shot);
@@ -356,27 +578,37 @@ export function createSharkEffect(water) {
       const gap = (X - runner.x) * dx + (Z - runner.z) * dz;
       const length = clamp(Math.min(shot.travel, gap - 0.6), 0, 6);
       const rise = clamp((length - 0.1) / (FIN_LENGTH - 0.1), 0, 1);
-      if (burst < 0) own.uRise.value = Math.max(own.uRise.value * (stage === 'flight' ? 1 : 0), rise);
+      if (burst < 0) own.uRise.value = Math.max(own.uRise.value * (stage === 'windup' ? 0 : 1), rise);
       if (shot.resisting) {
         clashed = true;
         press(dt, shot);
       } else if (burst < 0) {
+        if (free && !loose) {
+          loose = true;
+          if (shot.clash) breakOut(shot);
+        }
         run(dt, shot, own.uRise.value);
-        const over = shot.clash || shot.stage === 'outro' || shot.remaining < 0;
-        if (over) shatter(shot.clash ? shot.clash.through : shot.remaining < 1.2, shot);
+        const { goalEntry, impact } = shot.ball;
+        if (net ? impact : goalEntry && shot.stage === 'outro') crash(shot);
+        else if (!net && (shot.stage === 'outro' || (shot.clash && !shot.clash.through))) shatter();
       }
+      if (net && burst >= 0) force = wring(dt);
+      if (loose && burst >= 0) drip(dt, shot.ball);
     }
     if (burst >= 0) burst += dt;
-    stage = shot.stage;
+    dress(dt, shot, force);
+    stage = net ? 'net' : shot.stage;
     own.uSwell.value = shot.swell;
     own.uLoad.value = shot.pressure;
     own.uBurst.value = burst < 0 ? 0 : clamp(burst / 0.26, 0, 1);
     school.visible = wind && shot.charge > 0 && shot.charge < 1;
     fin.visible = !wind && own.uRise.value > 0.02 && own.uBurst.value < 1;
+    // It falls forward over the ball as it breaks.
+    const lunge = loose ? 0.55 * own.uBurst.value : 0;
     for (const mesh of [fin, school]) {
-      mesh.position.set(X, 0, Z);
+      mesh.position.set(X + dx * lunge, 0, Z + dz * lunge);
       mesh.rotation.y = -Math.atan2(dz, dx);
     }
-    water.busy = fin.visible || school.visible || wind;
+    water.busy = fin.visible || school.visible || coat.visible || wind;
   };
 }

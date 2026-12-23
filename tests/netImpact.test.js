@@ -4,7 +4,9 @@ import { Object3D, PerspectiveCamera, Vector3 } from 'three';
 import { Ball } from '../src/game/ball.js';
 import { goalColliders } from '../src/game/colliders.js';
 import { GoalCelebration, CELEB_HERO_START } from '../src/game/celebration.js';
-import { markUltimateGoal, NET_SHOT_END } from '../src/game/netImpact.js';
+import { markUltimateGoal, NetImpact, NET_SHOT_END, WAVE_NET_END } from '../src/game/netImpact.js';
+import { createWater } from '../src/game/water.js';
+import { createSharkEffect } from '../src/game/sharkEffect.js';
 import { ShotCamera } from '../src/camera/shotCamera.js';
 import { AnacondaShot } from '../src/game/anacondaShot.js';
 import { SharkShot } from '../src/game/sharkShot.js';
@@ -238,4 +240,92 @@ test('saves, stale effects, normal goals and reduced motion leave net physics al
   assert.ok(ball.interceptAt(-field.halfLength + .1));
   assert.equal(ball.goalEntry, null);
   assert.equal(ball.goalSide, 0);
+});
+
+// A Sharky Shot that just slipped past the gloves, on its way over the line.
+function sharkGoal(side = 1, z = .2, vz = 6) {
+  const at = setup(side, .22, z, vz);
+  const { ball, scene } = at;
+  const shot = new SharkShot(scene.player, ball, 0, side);
+  ball.pos.copy(ball.goalEntry.pos);
+  ball.vel.copy(ball.goalEntry.vel);
+  ball.impact = null;
+  shot.cinematic = true;
+  shot.stage = 'flight';
+  shot.dir.set(side, 0, 0);
+  shot.position.copy(ball.pos);
+  shot.origin.copy(ball.pos).addScaledVector(shot.dir, -11);
+  shot.travel = 11;
+  shot.age = shot.flightTime = 1.2;
+  shot.clash = { age: .8, releasedAt: .4, through: true, point: ball.pos.clone() };
+  return { ...at, shot };
+}
+
+test('the shark breaks in the net and the ball keeps its water until it drops into the pool', () => {
+  for (const side of [-1, 1]) {
+    for (const fps of [30, 60, 120]) {
+      const { ball, net, scene, shot } = sharkGoal(side);
+      const water = createWater({}, {}, { goal: field });
+      const draw = createSharkEffect(water);
+      const [fin, coat] = ['fin', 'selubung'].map(name => water.scenes.surface.getObjectByName(name));
+      const run = (goal) => {
+        draw(shot, 1 / fps, goal);
+        water.update(water.rate / fps, { ball });
+      };
+      scene.player.pos.set(-side * 5, 0, 0);
+      run(null);
+      assert.ok(fin.visible, 'it is not gone at the gloves');
+      markUltimateGoal(ball, shot, {});
+      scene.trigger(ball.pos, true, { ball, goalNet: net, side });
+      assert.equal(scene.heroStart, WAVE_NET_END);
+      let hit = -1, before = 0, broken = -1, dropped = false, beyond = 0;
+      while (scene.active && scene.age + 1 / fps < scene.heroStart) {
+        scene.update(1 / fps, ball);
+        if (!ball.goalEntry.held) ball.update(1 / fps);
+        shot.update(1 / fps, 1 / fps);
+        run(scene.impact);
+        if (hit < 0) {
+          assert.ok(fin.visible);
+          const gap = fin.position.clone().sub(ball.pos).setY(0).length();
+          assert.ok(gap < 1e-6 || ball.impact, 'the fin runs on right behind the ball');
+          if (ball.impact) {
+            hit = scene.age;
+            assert.ok(water.drops.count + water.spray.count > before + 2500, 'the whole wave breaks on the cords');
+          }
+          before = water.drops.count + water.spray.count;
+        } else if (broken < 0 && !fin.visible) broken = scene.age - hit;
+        if (ball.goalEntry.held) assert.ok(coat.visible, 'the ball never hangs there dry');
+        const { count, place } = water.spray;
+        for (let i = 0; i < count; i++) beyond = Math.max(beyond, side * place[i * 4] - field.halfLength - field.goalDepthBottom);
+        if (hit > 0 && !ball.goalEntry.held && ball.pos.y < ball.R + .04) dropped ||= water.depthAt(ball.pos.x, ball.pos.z) > .006;
+      }
+      assert.ok(hit > 0 && broken > .1 && broken < .9, `broke in ${broken} s`);
+      assert.ok(beyond > 1, 'part of it goes on through the mesh');
+      assert.ok(dropped, 'and the ball lands in what ran down');
+      scene.skip();
+      run(null);
+      assert.ok(!fin.visible && !coat.visible && !water.busy);
+      assert.equal(water.rate, 1);
+      water.dispose();
+    }
+  }
+});
+
+test('the slow blow in the cords is the same at any frame rate and catches up again', () => {
+  const ages = [20, 60, 144].map((fps) => {
+    const { ball, net, shot } = sharkGoal();
+    markUltimateGoal(ball, shot, {});
+    const impact = new NetImpact(ball, net);
+    const seen = [];
+    for (const until of [.3, .8, 1.4]) {
+      const steps = Math.round((until + impact.arrival) * fps);
+      for (let i = 0; i <= steps; i++) impact.update((until + impact.arrival) * i / steps);
+      seen.push(impact.age, ball.pos.x);
+      if (until === .3) assert.ok(impact.rate < .4 && impact.age < .15);
+      if (until === 1.4) assert.equal(impact.rate, 1);
+    }
+    impact.dispose();
+    return seen;
+  });
+  for (const seen of ages) seen.forEach((v, i) => assert.ok(Math.abs(v - ages[0][i]) < 1e-9));
 });

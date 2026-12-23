@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { CELEBRATION_TEMPLATES } from './celebrationTemplates.js';
 import { resolveCollisions, clampToBounds } from './colliders.js';
-import { NetImpact, NET_SHOT_END } from './netImpact.js';
+import { NetImpact } from './netImpact.js';
 
 const clamp = THREE.MathUtils.clamp;
 const lerp = THREE.MathUtils.lerp;
@@ -47,6 +47,7 @@ export class GoalCelebration {
     this.cinematic = false;
     this.impact = null;
     this.ultimate = false;
+    this.netEnd = 0; // when the net shot hands over to the scorer
     this.goalPos = new THREE.Vector3(field.halfLength, 0.5, 0);
     this.slideDir = new THREE.Vector3();
     this.startYaw = 0;
@@ -70,7 +71,7 @@ export class GoalCelebration {
   }
 
   get style() { return this.template.id; }
-  get heroStart() { return Math.max(CELEB_HERO_START + this.landingTime, this.ultimate ? NET_SHOT_END : 0); }
+  get heroStart() { return Math.max(CELEB_HERO_START + this.landingTime, this.netEnd); }
 
   get camYaw() { return this.runYaw; }
 
@@ -96,6 +97,7 @@ export class GoalCelebration {
     this.goalPos.copy(ballPos);
     this.ultimate = !!(allowCinema && goalNet && ball?.goalSide === side && ball.goalEntry?.ultimate);
     if (this.ultimate) this.impact = new NetImpact(ball, goalNet);
+    this.netEnd = this.impact?.end ?? 0;
 
     // Choose a lane once. A nearby point can be passed before the run
     // timer ends, which would make a steering controller keep turning back.

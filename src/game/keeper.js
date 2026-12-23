@@ -757,9 +757,15 @@ export class Goalkeeper {
       const crossZ = contactPos.z + dx * shot.dir.z / Math.max(Math.abs(shot.dir.x), 0.001);
       // Leave a shot already headed for a corner on its original line.
       const room = this.field.goalHalfWidth - Math.abs(crossZ);
-      const slip = (Math.sign(shot.dir.z) || sideBias) * smooth(0.32, 1.2, room);
+      // The shark always slips past on the near side, so he is thrown clear of
+      // the lens instead of falling in front of the ball it follows.
+      const way = shot.kind === 'anaconda' ? Math.sign(shot.dir.z) || sideBias : 1;
+      const slip = way * smooth(0.32, 1.2, room);
       // Restore the full ground drive, keeping its small sideways deflection.
-      ball.launch(shot.dir.x, shot.dir.z + slip * 0.37 * Math.abs(shot.dir.x), shot.speed ?? SHARK_SPEED, 0.65);
+      let line = shot.dir.z / Math.max(Math.abs(shot.dir.x), 0.001) + slip * 0.37;
+      // Well inside the near upright, which would stand in front of it.
+      if (shot.kind !== 'anaconda') line = Math.min(line, (this.field.goalHalfWidth * 0.48 - contactPos.z) / (dx + this.field.goalDepthBottom));
+      ball.launch(shot.dir.x, line * Math.abs(shot.dir.x), shot.speed ?? SHARK_SPEED, 0.65);
       this.stats.ultimateBreakthroughs++;
       this._startKnockback(this.side * Math.max(0.6, Math.abs(shot.dir.x)), shot.dir.z * 0.52 - slip * 0.26,
         lerp(4.8, 7.6, power), sideBias, true);

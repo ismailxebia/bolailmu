@@ -10,9 +10,21 @@ import { CAST, castHead } from '../game/serpentPath.js';
 
 const { smoothstep, lerp, degToRad, clamp } = THREE.MathUtils;
 
-// 0..1 as a shot runs into the depth of the pitch. The lens is always on the
-// near touchline, at +Z.
-const awayFromLens = (v) => 1 - smoothstep(v.z / (Math.hypot(v.x, v.z) || 1), -0.12, 0.12);
+// How far behind the ball the lens stands as it runs into the goal: 0 is
+// level with it, PI / 2 straight behind. Clear of the fin at the back of the
+// ball, in front of the cords, and never looking past the near upright.
+function besideBall(goal, pos, vel, range, turn = 0) {
+  const side = Math.sign(vel.x) || 1;
+  const across = Math.asin(clamp(vel.z / (Math.hypot(vel.x, vel.z) || 1), -1, 1));
+  // Where the cords will have carried it, from the first metre on: the lens
+  // takes its place early and has no post to dodge once the ball is in.
+  const slope = (goal.goalDepthBottom - (goal.netDepthTop ?? goal.goalDepthTop)) / goal.goalHeight;
+  const deep = goal.goalDepthBottom - slope * pos.y + 0.55;
+  const z = pos.z + vel.z / Math.max(0.2, Math.abs(vel.x)) * Math.max(0, goal.halfLength + deep - side * pos.x);
+  const room = Math.max(0.05, goal.goalHalfWidth - 0.44 - z);
+  const least = Math.max(Math.asin(clamp((deep - 0.2) / range, 0, 1)), Math.atan2(deep, room) + 0.24);
+  return Math.min(1.5, Math.max(clamp(1.08 + across, 0.5, 1.42) - turn, least));
+}
 
 // A temporary dolly over the regular tracking camera. Its pose is restored
 // after rendering, so steering always uses the player's original camera axes.
@@ -277,8 +289,9 @@ export class ShotCamera {
   // One continuous move from the open grass to the cords. The lens drops to
   // the water just ahead of the ball, the fin bears down on it, overtakes and
   // runs on to the goal while the lens turns after it. It presses in on the
-  // gloves, then lets the ball run away from it towards the net. The angle
-  // only ever turns one way, so left and right stay where they were.
+  // gloves, then runs beside the ball into the goal, low and level with it, so
+  // the fin stays in profile behind it and the cords bulge away in profile
+  // ahead. The angle only ever turns one way: left and right stay put.
   frameShark(cam, shot, amount) {
     if (shot.stage !== 'flight') return;
     const { dir, clash } = shot;
@@ -300,32 +313,33 @@ export class ShotCamera {
     const press = clash ? smoothstep(age, 0, 0.36) : 0;
     const parry = clash && !clash.through && clash.releasedAt != null;
     const escape = smoothstep(shot.releaseAge, 0, parry ? 0.45 : 0.34);
+    const entering = parry ? 0 : clash ? escape : 1 - smoothstep(shot.remaining, 0, 2.4);
     // the blow travels through the camera, once at the gloves and once free
     const recoil = clash ? 0.05 * Math.exp(-11 * age) * Math.sin(42 * age)
       + (shot.releaseAge > 0 ? 0.05 * Math.exp(-9 * shot.releaseAge) * Math.sin(38 * shot.releaseAge) : 0) : 0;
     // Keep the same angle to the line of the shot from either wing, so the
     // fin stands behind the ball and never between it and the lens.
-    // The keeper goes down on the line. Past him the lens swings in behind
-    // the ball, further when it slips by on the side away from the lens.
-    const past = -0.98 - 0.32 * awayFromLens(shot.ball.goalEntry?.vel ?? shot.ball.vel);
-    const angle = lerp(clamp(-Math.asin(dir.z) - 0.46, -0.84, -0.06) - 0.15 * press, past, parry ? 0 : escape);
     const pitch = 0.17 + 0.05 * press + 0.1 * escape + recoil * 0.3;
     const fov = (this.wide ? 34 : clamp(26 / cam.aspect, 36, 54)) + 7 * press;
     const height = 3.25 - 0.24 * press + (parry ? 1.1 : 0.5) * escape + recoil;
     const width = 4.3 - 1.0 * press + (parry ? 1.4 : 0.5) * escape;
     const range = Math.max(height, width / cam.aspect) * 0.5 / Math.tan(degToRad(fov * 0.5));
+    const past = -besideBall(shot.ball.goal, shot.position, shot.ball.goalEntry?.vel ?? shot.ball.vel, range * Math.cos(pitch));
+    // Start the turn while the keeper still holds it, unless the fin is
+    // about to come in between: on a tight angle it lies along the lens.
+    const hold = clamp(-Math.asin(dir.z) - 0.46, -0.84, -0.06);
+    const edge = Math.min(hold - 0.15 * press, 0.74 - Math.PI / 2 - Math.asin(dir.z));
+    const angle = lerp(Math.max(hold - 0.3 * press, edge), past, entering);
     this.target.copy(shot.position).addScaledVector(dir, lerp(-0.15, 0.2, press));
     if (clash?.releasedAt != null) {
       // Hold the keeper in the frame while the ball draws the lens on.
-      this.target.lerp(clash.point, parry ? 1 - 0.5 * escape : 0.36 * (1 - 0.6 * escape));
+      this.target.lerp(clash.point, parry ? 1 - 0.5 * escape : 0.36 * smoothstep(shot.releaseAge, 0, 0.12) * (1 - escape));
     }
     this.target.y = 0.74 + 0.05 * press * (1 - escape) + recoil;
     this.moveLens(cam, near * amount, side * angle, pitch, range, fov);
-    // The upright only comes between them once the ball is on its way past
-    // it. Squeezing in any earlier would push the lens into the fin.
-    const weight = (1 - smoothstep(shot.remaining, 0.1, 2.6)) * (clash ? escape : 1) * near;
-    this.carryIntoNet(cam, shot, weight);
-    this.clearPost(cam, shot.ball, weight * amount * (parry ? 1 - escape : 1));
+    this.carryIntoNet(cam, shot, 0);
+    // Only a ball coming back out can still have the upright in front of it.
+    if (parry) this.clearPost(cam, shot.ball, (1 - smoothstep(shot.remaining, 0.1, 2.6)) * escape * (1 - escape) * near * amount);
   }
 
   // The goal director takes over on the frame after the crossing. Hand it
@@ -487,29 +501,31 @@ export class ShotCamera {
       const push = smoothstep(u, 0, .47);
       const pull = smoothstep(u, .94, celebration.heroStart - arrival);
       const corner = carry ? 1 - smoothstep(goal.goalHalfWidth - celebration.impact.center.z, .18, 1.62) : 0;
-      // The wave follows the ball in. Stand back from it until it has
-      // fallen, then move up to the ball hanging in the wet net.
+      // The wave breaks in the net behind the ball. Stand back from it until
+      // it has climbed the cords, then move up to the ball as it wrings its
+      // water out, and drop with it into the pool.
       const wave = carry && view.entry.carried === 'shark';
-      const settle = wave ? smoothstep(u, .3, 1.45) : 0;
-      const azimuth = wave ? Math.PI / 2 + .98 + .32 * awayFromLens(view.entry.vel) + .22 * corner - .1 * settle
+      const settle = wave ? smoothstep(u, .46, 1.6) : 0;
+      const radius = wave ? (this.wide ? 3.55 : 4.9) - (this.wide ? 1.2 : 1.6) * settle : 1.48 - .51 * push + .69 * pull;
+      const azimuth = wave ? Math.PI / 2 + besideBall(goal, celebration.impact.center,
+        view.entry.vel, radius, .16 * settle)
         : carry ? 1.89 + 1.25 * corner + .58 * smoothstep(u, .51, 1.49)
           : 1.42 - .98 * smoothstep(t, .12, celebration.heroStart);
-      const radius = wave ? (this.wide ? 3.5 : 4.2) - 1.25 * settle : 1.48 - .51 * push + .69 * pull;
       fx = ball.pos.x;
       fy = ball.pos.y;
       fz = ball.pos.z;
       ex = fx + side * radius * Math.cos(azimuth);
       ez = fz + (carry ? 1 : cameraSide) * radius * Math.sin(azimuth);
-      ey = wave ? fy + .98 - .2 * settle
+      ey = wave ? fy + .62 - .1 * settle
         : fy + .32 - .16 * push + .38 * pull + .34 * (1 - smoothstep(fy, .13, .55));
-      targetFov = this.wide ? 33 : clamp(26 / cam.aspect, 38, 58);
+      targetFov = this.wide ? (wave ? 38 : 33) : clamp(26 / cam.aspect, 38, 58);
       shiftY = this.wide ? .19 : .12;
       if (carry) {
         const follow = smoothstep(t, 0, arrival + .57);
         const offset = view.offset;
         const start = this.eye.copy(view.eye);
-        // Leave headroom for the splash while it stands.
-        const lift = wave ? .3 * (1 - settle) : 0;
+        // Leave headroom for the splash while it stands, and take the blow.
+        const lift = wave ? .66 * (1 - settle) + .055 * Math.exp(-7 * u) * Math.sin(44 * u) : 0;
         const end = this.target.set(ex - fx, ey - fy - lift, ez - fz);
         const range = start.length() * Math.pow(end.length() / start.length(), sweep);
         start.normalize().lerp(end.normalize(), sweep).normalize();
@@ -519,7 +535,7 @@ export class ShotCamera {
         ex = fx + start.x * range;
         ey = fy + start.y * range;
         ez = fz + start.z * range;
-        targetFov = lerp(view.fov, targetFov, sweep);
+        targetFov = lerp(view.fov, targetFov, sweep) + (wave ? 7 * Math.exp(-5 * u) * (1 - Math.exp(-30 * u)) : 0);
         shiftY *= sweep;
       }
     } else if (!inHero) {
@@ -576,8 +592,8 @@ export class ShotCamera {
     cam.updateProjectionMatrix();
     if (carry) {
       const weight = lerp(this.netView.postWeight, 1, smoothstep(t, 0, .25));
-      // The wave shot stays wide, so its rail stays inside the post as well.
-      const hold = view.entry.carried === 'shark' ? 1 : 1 - smoothstep(t, .36, .83);
+      // The wave shot already stands where the upright cannot get in between.
+      const hold = view.entry.carried === 'shark' ? 0 : 1 - smoothstep(t, .36, .83);
       this.clearPost(cam, celebration.impact.ball, weight * hold);
     }
     cam.projectionMatrix.elements[9] -= shiftY;
